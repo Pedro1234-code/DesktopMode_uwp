@@ -742,6 +742,7 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
         { SetError(error, L"Could not register the guest process and its main thread."); return false; }
         rootProcess.SetProcessDetails(mainThread, imagePath);
     }
+    mainThread.BindHostThread();
     const GuestProcessRegistration process({ this, m_windows.get(), m_processId, imagePath, m_modules,
         reinterpret_cast<HMODULE>(m_runtime.Base()), static_cast<DWORD>(m_runtime.Size()), m_metadata.entryPointRva });
     {
@@ -759,7 +760,7 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
         // The main thread may have left a synchronous window call while
         // exiting. Its callers must be released before we drain the workers.
         if (m_windows) m_windows->InterruptGuestThreadMessages(mainThreadId, true);
-        m_kernel->Timers().StopAll();
+        m_kernel->StopThreadpoolCallbacks();
         WaitForWorkers();
         cleaned = true;
         {
@@ -792,6 +793,7 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
         ReleaseGuestFileMappingViews();
         if (m_storage) m_storage->CloseAll();
         kernelScope.AbandonOwnedMutexes();
+        m_registry->EndNotificationProcess(m_processId);
         mainThread.Finish(mainThreadExitCode);
         m_kernel->CloseAll();
         rootProcess.Finish(static_cast<DWORD>(*exitCode));
@@ -1182,7 +1184,6 @@ bool GuestRuntime::LaunchChildProcess(
             L"PROCESS FAILED: child preparation failed for " + logicalPath + L": " + prepareError);
         return false;
     }
-    child->SetRegistryContext(m_registry);
     try
     {
         child->SetStartupInfo(startupInfo);
@@ -1418,6 +1419,7 @@ HANDLE GuestRuntime::LaunchThread(
                     GuestWindowScope windowScope(windows.get(), false);
                     CurrentGuestRuntimeScope runtimeScope(runtime);
                     GuestCommandLineScope commandLineScope(commandLine, processId, assignedThreadId);
+                    threadCompletion.BindHostThread();
 
                     GuestExceptionDetails exception;
                     std::wstring tlsError;

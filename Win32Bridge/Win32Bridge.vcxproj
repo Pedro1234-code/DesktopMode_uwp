@@ -154,6 +154,8 @@
     <ClInclude Include="Bridge\ActivationContext.h" />
     <ClInclude Include="Bridge\CommonControlsShims.h" />
     <ClInclude Include="Bridge\PropertySheetShims.inl" />
+    <ClInclude Include="Bridge\ShellStringShims.inl" />
+    <ClInclude Include="Bridge\ShellRegistryShims.inl" />
     <ClInclude Include="Bridge\Comdlg32Shims.h" />
     <ClInclude Include="Bridge\FileDialogCom.inl" />
     <ClInclude Include="Bridge\DialogResources.h" />
@@ -222,7 +224,6 @@
     <ClInclude Include="Bridge\IoCompletionShims.inl" />
     <ClInclude Include="Bridge\OverlappedDiskIo.inl" />
     <ClInclude Include="Bridge\ConsoleBuffer.h" />
-    <ClInclude Include="Bridge\GuestThreadpoolTimers.h" />
     <ClInclude Include="Bridge\NativeGuestShims.inl" />
     <ClInclude Include="Bridge\ExtendedKernelShims.inl" />
     <ClInclude Include="Bridge\OptionalContracts.inl" />

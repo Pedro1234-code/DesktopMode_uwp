@@ -103,6 +103,24 @@ namespace Bridge
     DWORD WINAPI BridgeGetProcessId(HANDLE process);
     DWORD WINAPI BridgeGetThreadId(HANDLE thread);
     HANDLE WINAPI BridgeCreateToolhelp32Snapshot(DWORD flags, DWORD processId);
+    PTP_WORK WINAPI BridgeCreateThreadpoolWork(PTP_WORK_CALLBACK callback, void* context, PTP_CALLBACK_ENVIRON environment);
+    void WINAPI BridgeSubmitThreadpoolWork(PTP_WORK work);
+    void WINAPI BridgeWaitForThreadpoolWorkCallbacks(PTP_WORK work, BOOL cancel);
+    void WINAPI BridgeCloseThreadpoolWork(PTP_WORK work);
+    BOOL WINAPI BridgeTrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK callback, void* context, PTP_CALLBACK_ENVIRON environment);
+    BOOL WINAPI BridgeQueueUserWorkItem(LPTHREAD_START_ROUTINE callback, void* context, ULONG flags);
+    PTP_TIMER WINAPI BridgeCreateThreadpoolTimer(PTP_TIMER_CALLBACK callback, void* context, PTP_CALLBACK_ENVIRON environment);
+    void WINAPI BridgeSetThreadpoolTimer(PTP_TIMER timer, PFILETIME due, DWORD period, DWORD window);
+    BOOL WINAPI BridgeIsThreadpoolTimerSet(PTP_TIMER timer);
+    void WINAPI BridgeWaitForThreadpoolTimerCallbacks(PTP_TIMER timer, BOOL cancel);
+    void WINAPI BridgeCloseThreadpoolTimer(PTP_TIMER timer);
+    PTP_WAIT WINAPI BridgeCreateThreadpoolWait(PTP_WAIT_CALLBACK callback, void* context, PTP_CALLBACK_ENVIRON environment);
+    void WINAPI BridgeSetThreadpoolWait(PTP_WAIT wait, HANDLE target, PFILETIME due);
+    void WINAPI BridgeWaitForThreadpoolWaitCallbacks(PTP_WAIT wait, BOOL cancel);
+    void WINAPI BridgeCloseThreadpoolWait(PTP_WAIT wait);
+    BOOL WINAPI BridgeRegisterWaitForSingleObject(PHANDLE output, HANDLE target, WAITORTIMERCALLBACK callback,
+        void* context, ULONG milliseconds, ULONG flags);
+    BOOL WINAPI BridgeUnregisterWaitEx(HANDLE wait, HANDLE completion);
     BOOL WINAPI BridgeProcess32FirstW(HANDLE snapshot, LPVOID entry);
     BOOL WINAPI BridgeProcess32NextW(HANDLE snapshot, LPVOID entry);
     BOOL WINAPI BridgeCopyFileExW(LPCWSTR existingFileName, LPCWSTR newFileName, LPPROGRESS_ROUTINE progress, LPVOID data, LPBOOL cancel, DWORD flags);

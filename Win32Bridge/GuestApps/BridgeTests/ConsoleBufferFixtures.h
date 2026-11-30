@@ -1,8 +1,5 @@
 #pragma once
 #include "Bridge/GuestConsole.h"
-#include "Bridge/GuestThreadpoolTimers.h"
-#include <condition_variable>
-#include <mutex>
 namespace {
 BOOL WINAPI FixtureConsoleHandler(DWORD){return TRUE;}
 bool ValidateConsoleBufferFixtures(){
@@ -30,23 +27,5 @@ bool ValidateConsoleBufferFixtures(){
     handlers=console.ControlHandlers(&ignored);if(!ignored||!handlers.empty())return false;
     if(!console.FeedInput(std::wstring(1,3)))return false;DWORD code=99;
     return console.TakeControl(&code)&&code==0&&!console.TakeControl(&code);
-}
-bool ValidateThreadpoolTimerFixtures(){
-    using namespace Win32Bridge::Bridge;
-    struct State{std::mutex lock;std::condition_variable changed;unsigned count=0;} state;
-    GuestThreadpoolTimers timers;
-    auto invoke=[&](PTP_TIMER_CALLBACK,void*,PTP_TIMER){std::lock_guard<std::mutex> guard(state.lock);++state.count;state.changed.notify_all();};
-    auto callback=+[](PTP_CALLBACK_INSTANCE,PVOID,PTP_TIMER){};
-    PTP_TIMER timer=timers.Create(callback,nullptr,invoke);if(!timer)return false;
-    LARGE_INTEGER relative{};relative.QuadPart=-10000;FILETIME due{relative.LowPart,static_cast<DWORD>(relative.HighPart)};
-    if(!timers.Set(timer,&due,1))return false;
-    {std::unique_lock<std::mutex> guard(state.lock);if(!state.changed.wait_for(guard,std::chrono::seconds(2),[&]{return state.count>=2;}))return false;}
-    if(!timers.Wait(timer,true))return false;
-    unsigned afterWait;{std::lock_guard<std::mutex> guard(state.lock);afterWait=state.count;}
-    {std::unique_lock<std::mutex> guard(state.lock);if(!state.changed.wait_for(guard,std::chrono::seconds(2),[&]{return state.count>afterWait;}))return false;}
-    if(!timers.Set(timer,nullptr,0)||!timers.Wait(timer,true)||!timers.Close(timer)||timers.Set(timer,&due,0))return false;
-    timers.StopAll();unsigned before=state.count;
-    if(timers.Create(callback,nullptr,invoke))return false;
-    return state.count==before;
 }
 }

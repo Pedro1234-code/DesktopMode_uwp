@@ -3,7 +3,6 @@
 #include <windows.h>
 #include "Bridge/GuestConsole.h"
 #include "Bridge/GuestPipes.h"
-#include "Bridge/GuestThreadpoolTimers.h"
 
 #include <condition_variable>
 #include <chrono>
@@ -41,11 +40,20 @@ namespace Bridge
         public:
             explicit operator bool() const { return m_object != nullptr; }
             void Finish(DWORD exitCode) const;
+            void BindHostThread() const;
             bool WaitForStart(const GuestKernelContext& owner, DWORD* cancellationCode = nullptr) const;
             void SetProcessDetails(const Completion& thread, const std::wstring& imagePath) const;
         private:
             friend class GuestKernelContext;
             std::shared_ptr<ObjectRecord> m_object;
+        };
+
+        struct CompletionTimes
+        {
+            FILETIME creation{};
+            FILETIME exit{};
+            ULONGLONG kernelTicks = 0;
+            ULONGLONG userTicks = 0;
         };
 
         class NativeWaitHandle final
@@ -84,7 +92,6 @@ namespace Bridge
         explicit GuestKernelContext(const GuestKernelContext* parent = nullptr);
         GuestConsoleContext& Console() { return m_console; }
         GuestPipeContext& Pipes() { return m_pipes; }
-        GuestThreadpoolTimers& Timers() { return m_timers; }
         ~GuestKernelContext();
         HANDLE CreatePrivateHeap(DWORD flags, SIZE_T initialSize, SIZE_T maximumSize, DWORD* error);
         std::shared_ptr<void> RetainPrivateHeap(HANDLE heap) const;
@@ -190,6 +197,7 @@ namespace Bridge
         bool GetCompletionId(HANDLE guestHandle, bool process, LPDWORD id, DWORD* win32Error,
             DWORD requiredAccess = 0, bool ownerId = false) const;
         bool GetProcessImagePath(HANDLE process, std::wstring& path, DWORD* win32Error) const;
+        bool GetCompletionTimes(HANDLE handle, bool process, CompletionTimes& times, DWORD* win32Error) const;
         bool Owns(HANDLE guestHandle) const { return Lookup(guestHandle) != nullptr; }
         bool HandleFlags(HANDLE guestHandle, DWORD* flags, DWORD mask, bool set, DWORD* win32Error);
         bool Duplicate(HANDLE guestHandle, bool inherit, HANDLE* duplicate, DWORD* win32Error,
@@ -202,6 +210,24 @@ namespace Bridge
         bool CloseHandle(HANDLE guestHandle, DWORD* win32Error);
         void CloseAll();
         void BeginShutdown();
+        struct RegisteredWaitOptions { DWORD milliseconds; bool repeat; };
+        PTP_WAIT CreateThreadpoolWait(std::function<void(HANDLE, DWORD)> invoke, DWORD* error,
+            const RegisteredWaitOptions* registered = nullptr);
+        bool SetThreadpoolWait(PTP_WAIT wait, HANDLE target, const FILETIME* due, DWORD* error,
+            bool registered = false);
+        bool WaitForThreadpoolCallbacks(PTP_WAIT wait, bool cancelPending, DWORD* error);
+        bool CloseThreadpoolWait(PTP_WAIT wait, DWORD* error);
+        PTP_WORK CreateThreadpoolWork(std::function<void(HANDLE, DWORD)> invoke, DWORD* error);
+        bool SubmitThreadpoolWork(PTP_WORK work, bool closeAfterSubmit, DWORD* error);
+        bool CloseThreadpoolWork(PTP_WORK work, DWORD* error);
+        bool WaitForThreadpoolCallbacks(PTP_WORK work, bool cancelPending, DWORD* error);
+        PTP_TIMER CreateThreadpoolTimer(std::function<void(HANDLE, DWORD)> invoke, DWORD* error);
+        bool SetThreadpoolTimer(PTP_TIMER timer, const LONGLONG* due, DWORD period, DWORD* error);
+        bool IsThreadpoolTimerSet(PTP_TIMER timer, DWORD* error);
+        bool WaitForThreadpoolCallbacks(PTP_TIMER timer, bool cancelPending, DWORD* error);
+        bool CloseThreadpoolTimer(PTP_TIMER timer, DWORD* error);
+        DWORD UnregisterThreadpoolWait(PTP_WAIT wait, HANDLE completionEvent);
+        void StopThreadpoolCallbacks();
         bool IsStopping() const { return m_stopping.load(); }
         bool WaitForStop(DWORD milliseconds);
         ULONG RegisterTraceProvider(const GUID& id, ULONGLONG* handle);
@@ -217,7 +243,6 @@ namespace Bridge
         std::atomic<bool> m_stopping{false};
         std::mutex m_stopLock;
         std::condition_variable m_stopChanged;
-        GuestThreadpoolTimers m_timers;
         GuestConsoleContext m_console;
         GuestPipeContext m_pipes;
         mutable std::mutex m_heapsLock;
@@ -269,6 +294,8 @@ namespace Bridge
         struct ObjectRecord
         {
             explicit ObjectRecord(ObjectKind value) : kind(value) {}
+            ~ObjectRecord() { if (hostThread) ::CloseHandle(hostThread); }
+            void ReadCpuTimes(CompletionTimes& result) const;
 
             const ObjectKind kind;
             bool closed = false;
@@ -299,6 +326,11 @@ namespace Bridge
             // Parent PID for process objects and owning PID for thread objects.
             DWORD owningProcessId = 0;
             DWORD exitCode = STILL_ACTIVE;
+            CompletionTimes times;
+            HANDLE hostThread = nullptr;
+            ULONGLONG hostKernelBaseline = 0;
+            ULONGLONG hostUserBaseline = 0;
+            std::weak_ptr<ObjectRecord> timedProcess;
             DWORD startSuspendCount = 0;
             bool startCancelled = false;
             std::weak_ptr<ObjectRecord> primaryThread;
@@ -371,6 +403,43 @@ namespace Bridge
         static bool IsWaitReady(const ObjectRecord& object, std::thread::id caller);
         static DWORD AcquireWaitObjects(const WaitObjects& objects, DWORD first, DWORD last, bool waitAll,
             std::thread::id caller, DWORD* win32Error);
+
+        enum class ThreadpoolKind { Wait, RegisteredWait, Work, Timer };
+        struct ThreadpoolCallback
+        {
+            std::function<void(HANDLE, DWORD)> invoke;
+            ThreadpoolKind kind = ThreadpoolKind::Wait;
+            std::shared_ptr<ObjectRecord> target;
+            WaitDeadline deadline = (WaitDeadline::max)();
+            size_t pending = 0;
+            size_t active = 0;
+            ULONGLONG cancelGeneration = 0;
+            bool closed = false;
+            bool timerSet = false;
+            DWORD period = 0;
+            RegisteredWaitOptions options{INFINITE, false};
+            IoEvent completion;
+        };
+        struct ThreadpoolCallbackJob
+        {
+            GuestKernelContext* kernel;
+            std::shared_ptr<ThreadpoolCallback> wait;
+            HANDLE handle;
+            DWORD result;
+            ULONGLONG generation;
+        };
+        static void CALLBACK RunThreadpoolCallbackJob(PTP_CALLBACK_INSTANCE, void* context);
+        HANDLE CreateThreadpoolCallback(std::function<void(HANDLE, DWORD)> invoke, ThreadpoolKind kind,
+            const RegisteredWaitOptions* registered, DWORD* error);
+        bool QueueThreadpoolCallbackLocked(HANDLE handle, const std::shared_ptr<ThreadpoolCallback>& callback,
+            DWORD result, DWORD* error);
+        bool CloseThreadpoolCallback(HANDLE handle, ThreadpoolKind kind, DWORD* error);
+        bool WaitForThreadpoolCallbacks(HANDLE handle, ThreadpoolKind kind, bool cancelPending, DWORD* error);
+        void RetireThreadpoolCallbackLocked(HANDLE handle, const ThreadpoolCallback& wait);
+        void DispatchThreadpoolTriggers();
+        std::unordered_map<HANDLE, std::shared_ptr<ThreadpoolCallback>> m_threadpoolCallbacks;
+        std::thread m_threadpoolDispatcher;
+        size_t m_threadpoolJobs = 0;
 
         mutable std::mutex m_handlesLock;
         std::unordered_map<ULONG_PTR, HandleEntry> m_handles;

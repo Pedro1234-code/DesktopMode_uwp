@@ -22,6 +22,11 @@
 #include "Bridge/WindowsCodecs.h"
 #include "Bridge/DirectX/GraphicsShims.h"
 
+#include <climits>
+#include <cstdint>
+#include <new>
+#include <type_traits>
+
 using namespace Win32Bridge::Bridge;
 
 namespace
@@ -141,29 +146,51 @@ BOOL WINAPI BridgeClosePrinter(HANDLE)
     return TRUE;
 }
 
-BOOL WINAPI BridgePathIsFileSpecW(LPCWSTR path)
+template<typename Char>
+const Char* FindShellPathCharacter(const Char* text, Char character)
 {
-    return path && !wcschr(path, L'\\') && !wcschr(path, L'/') && !wcschr(path, L':');
+    while (*text && *text != character) ++text;
+    return text;
 }
 
-LPWSTR WINAPI BridgePathFindExtensionW(LPCWSTR path)
+template<typename Char>
+bool IsShellPathSeparator(Char value)
+{
+    return value == '\\' || value == '/';
+}
+
+template<typename Char>
+int WINAPI BridgePathGetDriveNumber(const Char* path)
+{
+    if (!path || !path[0] || path[1] != ':') return -1;
+    if (path[0] >= 'A' && path[0] <= 'Z') return path[0] - 'A';
+    if (path[0] >= 'a' && path[0] <= 'z') return path[0] - 'a';
+    return -1;
+}
+
+template<typename Char>
+BOOL WINAPI BridgePathIsFileSpec(const Char* path)
+{
+    if (!path) return FALSE;
+    while (*path)
+    {
+        if (*path == '\\' || *path == ':') return FALSE;
+        ++path;
+    }
+    return TRUE;
+}
+
+template<typename Char>
+Char* WINAPI BridgePathFindExtension(const Char* path)
 {
     if (!path) return nullptr;
-    const wchar_t* file = path;
-    const wchar_t* extension = path + wcslen(path);
-    for (const wchar_t* cursor = path; *cursor; ++cursor)
+    const Char* extension = nullptr;
+    for (; *path; ++path)
     {
-        if (*cursor == L'\\' || *cursor == L'/' || *cursor == L':')
-        {
-            file = cursor + 1;
-            extension = path + wcslen(path);
-        }
-        else if (*cursor == L'.' && cursor >= file)
-        {
-            extension = cursor;
-        }
+        if (*path == '\\' || *path == ' ') extension = nullptr;
+        else if (*path == '.') extension = path;
     }
-    return const_cast<LPWSTR>(extension);
+    return const_cast<Char*>(extension ? extension : path);
 }
 
 BOOL WINAPI BridgePathFileExistsW(LPCWSTR path)
@@ -176,87 +203,188 @@ BOOL WINAPI BridgePathFileExistsW(LPCWSTR path)
     return BridgeGetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
 }
 
-LPWSTR WINAPI BridgePathFindFileNameW(LPCWSTR path)
+template<typename Char>
+Char* WINAPI BridgePathFindFileName(const Char* path)
 {
     if (!path) return nullptr;
-    const wchar_t* result = path;
-    for (const wchar_t* cursor = path; *cursor; ++cursor)
-        if (*cursor == L'\\' || *cursor == L'/' || *cursor == L':') result = cursor + 1;
-    return const_cast<LPWSTR>(result);
+    const Char* result = path;
+    for (; *path; ++path)
+        if ((IsShellPathSeparator(*path) || *path == ':') &&
+            path[1] && !IsShellPathSeparator(path[1])) result = path + 1;
+    return const_cast<Char*>(result);
 }
 
-BOOL WINAPI BridgePathRemoveExtensionW(LPWSTR path)
+template<typename Char>
+void WINAPI BridgePathRemoveExtension(Char* path)
 {
-    LPWSTR extension = BridgePathFindExtensionW(path);
-    if (!extension || !*extension) return FALSE;
-    *extension = L'\0';
-    return TRUE;
+    const auto extension = BridgePathFindExtension(path);
+    if (extension) *extension = 0;
 }
 
-BOOL WINAPI BridgePathRemoveFileSpecW(LPWSTR path)
+template<typename Char>
+BOOL WINAPI BridgePathIsUNC(const Char* path)
+{
+    return path && path[0] == '\\' && path[1] == '\\';
+}
+
+template<typename Char>
+BOOL WINAPI BridgePathIsUNCServer(const Char* path)
+{
+    return BridgePathIsUNC(path) && path[2] &&
+        !*FindShellPathCharacter(path + 2, Char('\\'));
+}
+
+template<typename Char>
+BOOL WINAPI BridgePathIsUNCServerShare(const Char* path)
+{
+    if (!BridgePathIsUNC(path) || !path[2]) return FALSE;
+    const auto serverEnd = FindShellPathCharacter(path + 2, Char('\\'));
+    return serverEnd != path + 2 && *serverEnd && serverEnd[1] &&
+        !*FindShellPathCharacter(serverEnd + 1, Char('\\'));
+}
+
+template<typename Char>
+Char* WINAPI BridgePathSkipRoot(const Char* path)
+{
+    if (BridgePathIsUNC(path))
+    {
+        const Char* serverEnd = FindShellPathCharacter(path + 2, Char('\\'));
+        if (!*serverEnd || serverEnd == path + 2) return nullptr;
+        const Char* shareEnd = FindShellPathCharacter(serverEnd + 1, Char('\\'));
+        return *shareEnd && shareEnd != serverEnd + 1 ? const_cast<Char*>(shareEnd + 1) : nullptr;
+    }
+    return BridgePathGetDriveNumber(path) >= 0 && path[2] == '\\'
+        ? const_cast<Char*>(path + 3) : nullptr;
+}
+
+template<typename Char>
+BOOL WINAPI BridgePathIsRoot(const Char* path)
 {
     if (!path || !*path) return FALSE;
-    size_t length = wcslen(path);
-    while (length > 0 && (path[length - 1] == L'\\' || path[length - 1] == L'/')) --length;
-    while (length > 0 && path[length - 1] != L'\\' && path[length - 1] != L'/') --length;
-    if (length == 0) return FALSE;
-    if (length > 3 || path[length - 1] != L'\\') --length;
-    path[length] = L'\0';
+    if (*path != '\\')
+        return BridgePathGetDriveNumber(path) >= 0 && path[2] == '\\' && !path[3];
+    if (!path[1]) return TRUE;
+    return BridgePathIsUNCServer(path) || BridgePathIsUNCServerShare(path);
+}
+
+template<typename Char>
+BOOL WINAPI BridgePathStripToRoot(Char* path)
+{
+    if (BridgePathIsRoot(path)) return TRUE;
+    const auto suffix = BridgePathSkipRoot(path);
+    if (suffix)
+    {
+        // UNC share roots use the spelling without a trailing separator.
+        (BridgePathIsUNC(path) ? suffix - 1 : suffix)[0] = 0;
+        return TRUE;
+    }
+    if (path && *path == '\\' && path[1] != '\\')
+    {
+        path[1] = 0;
+        return TRUE;
+    }
+    return FALSE;
+}
+
+template<typename Char>
+BOOL WINAPI BridgePathRemoveFileSpec(Char* path)
+{
+    if (!path || !*path) return FALSE;
+    Char* first = path;
+    if (BridgePathGetDriveNumber(path) >= 0)
+    {
+        first += 2;
+        if (IsShellPathSeparator(*first)) ++first;
+    }
+    else
+    {
+        while (first - path < 2 && IsShellPathSeparator(*first)) ++first;
+    }
+    if (!*first) return FALSE;
+    Char* last = first;
+    for (Char* cursor = first; *cursor; ++cursor)
+        if (IsShellPathSeparator(*cursor)) last = cursor;
+    while (last > first && IsShellPathSeparator(last[-1])) --last;
+    *last = 0;
     return TRUE;
 }
 
-void WINAPI BridgePathStripPathW(LPWSTR path)
+template<typename Char>
+void WINAPI BridgePathStripPath(Char* path)
 {
     if (!path) return;
-    LPWSTR file = BridgePathFindFileNameW(path);
-    if (file && file != path) memmove(path, file, (wcslen(file) + 1) * sizeof(wchar_t));
+    const auto file = BridgePathFindFileName(path);
+    if (file != path) std::char_traits<Char>::move(path, file, std::char_traits<Char>::length(file) + 1);
 }
+
+BOOL WINAPI BridgePathCanonicalizeW(LPWSTR destination, LPCWSTR source);
+LPWSTR WINAPI BridgePathCombineW(LPWSTR destination, LPCWSTR directory, LPCWSTR file);
 
 BOOL WINAPI BridgePathAppendW(LPWSTR path, LPCWSTR more)
 {
     if (!path || !more) return FALSE;
-    std::wstring result(path);
-    while (*more == L'\\' || *more == L'/') ++more;
-    if (!result.empty() && result.back() != L'\\' && result.back() != L'/') result.push_back(L'\\');
-    result.append(more);
-    if (result.size() >= MAX_PATH) return FALSE;
-    wcscpy_s(path, MAX_PATH, result.c_str());
-    return TRUE;
+    if (!BridgePathIsUNC(more))
+        while (IsShellPathSeparator(*more)) ++more;
+    return BridgePathCombineW(path, path, more) != nullptr;
 }
-
-BOOL WINAPI BridgePathCanonicalizeW(LPWSTR destination, LPCWSTR source);
 
 LPWSTR WINAPI BridgePathCombineW(LPWSTR destination, LPCWSTR directory, LPCWSTR file)
 {
-    if (!destination || (!directory && !file)) return nullptr;
+    if (!destination) return nullptr;
+    if ((!directory && !file) || (directory && wcsnlen_s(directory, MAX_PATH) == MAX_PATH) ||
+        (file && wcsnlen_s(file, MAX_PATH) == MAX_PATH))
+    {
+        *destination = 0;
+        return nullptr;
+    }
     std::wstring result = directory ? directory : L"";
     if (file && *file)
     {
-        const bool absolute = (iswalpha(file[0]) && file[1] == L':') ||
-            (file[0] == L'\\' && file[1] == L'\\');
-        if (absolute) result = file;
-        else if ((file[0] == L'\\' || file[0] == L'/') &&
-            result.size() >= 2 && result[1] == L':')
-            result = result.substr(0, 2) + file;
+        if (result.empty() || BridgePathGetDriveNumber(file) >= 0 || BridgePathIsUNC(file))
+            result = file;
         else
         {
-            if (!result.empty() && result.back() != L'\\' && result.back() != L'/') result.push_back(L'\\');
-            while (*file == L'\\' || *file == L'/') ++file;
+            if (*file == L'\\')
+            {
+                if (BridgePathGetDriveNumber(result.c_str()) >= 0)
+                    result.resize(2);
+                else
+                {
+                    wchar_t root[MAX_PATH]{};
+                    wcscpy_s(root, result.c_str());
+                    result = BridgePathStripToRoot(root) ? root : L"";
+                }
+                ++file;
+            }
+            if (!result.empty() && result.back() != L'\\') result.push_back(L'\\');
             result.append(file);
         }
     }
-    if (result.size() >= MAX_PATH) return nullptr;
     wchar_t canonical[MAX_PATH] = {};
-    if (!BridgePathCanonicalizeW(canonical, result.c_str())) return nullptr;
+    if (!BridgePathCanonicalizeW(canonical, result.c_str()))
+    {
+        *destination = 0;
+        return nullptr;
+    }
     wcscpy_s(destination, MAX_PATH, canonical);
     return destination;
 }
 
 BOOL WINAPI BridgePathCanonicalizeW(LPWSTR destination, LPCWSTR source)
 {
-    if (!destination || !source) return FALSE;
-    std::wstring input(source);
-    std::replace(input.begin(), input.end(), L'/', L'\\');
+    if (!destination || !source)
+    {
+        if (destination) *destination = 0;
+        BridgeSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    const size_t length = wcsnlen_s(source, MAX_PATH);
+    if (length == MAX_PATH)
+    {
+        *destination = 0;
+        return FALSE;
+    }
+    const std::wstring input(source, length);
     std::wstring prefix;
     size_t offset = 0;
     bool driveRelative = false;
@@ -306,8 +434,14 @@ BOOL WINAPI BridgePathCanonicalizeW(LPWSTR destination, LPCWSTR source)
             result.push_back(L'\\');
         result += components[index];
     }
-    if (result.empty()) result = L".";
-    if (result.size() >= MAX_PATH) return FALSE;
+    if (result.empty()) result = input.empty() ? L"\\" : L".";
+    if (result.size() == 2 && BridgePathGetDriveNumber(result.c_str()) >= 0) result += L'\\';
+    if (!input.empty() && input.back() == L'\\' && result.back() != L'\\') result += L'\\';
+    if (result.size() >= MAX_PATH)
+    {
+        *destination = 0;
+        return FALSE;
+    }
     wcscpy_s(destination, MAX_PATH, result.c_str());
     return TRUE;
 }
@@ -337,20 +471,15 @@ BOOL WINAPI BridgePathCompactPathExW(
     return TRUE;
 }
 
-int WINAPI BridgePathGetDriveNumberW(LPCWSTR path)
-{
-    return path && iswalpha(path[0]) && path[1] == L':' ? towupper(path[0]) - L'A' : -1;
-}
-
 BOOL WINAPI BridgePathIsNetworkPathW(LPCWSTR path)
 {
-    return path && path[0] == L'\\' && path[1] == L'\\';
+    return BridgePathIsUNC(path);
 }
 
-BOOL WINAPI BridgePathIsRelativeW(LPCWSTR path)
+template<typename Char>
+BOOL WINAPI BridgePathIsRelative(const Char* path)
 {
-    if (!path || !*path) return TRUE;
-    return !((iswalpha(path[0]) && path[1] == L':') || BridgePathIsNetworkPathW(path));
+    return !path || !*path || (*path != '\\' && path[1] != ':');
 }
 
 BOOL WINAPI BridgePathMatchSpecW(LPCWSTR path, LPCWSTR specification)
@@ -387,6 +516,221 @@ BOOL WINAPI BridgePathMatchSpecW(LPCWSTR path, LPCWSTR specification)
     }
     return FALSE;
 }
+
+template<typename Char>
+Char* WINAPI BridgePathBuildRoot(Char* path, int drive)
+{
+    if (path && drive >= 0 && drive < 26)
+    {
+        path[0] = static_cast<Char>('A' + drive);
+        path[1] = ':';
+        path[2] = '\\';
+        path[3] = 0;
+    }
+    return path;
+}
+
+template<typename Char>
+Char* WINAPI BridgePathAddBackslash(Char* path)
+{
+    if (!path) return nullptr;
+    const auto length = std::char_traits<Char>::length(path);
+    if (length >= MAX_PATH) return nullptr;
+    auto end = path + length;
+    if (length && end[-1] != '\\')
+    {
+        if (length + 1 >= MAX_PATH) return nullptr;
+        *end++ = '\\';
+        *end = 0;
+    }
+    return end;
+}
+
+template<typename Char>
+Char* WINAPI BridgePathRemoveBackslash(Char* path)
+{
+    if (!path) return nullptr;
+    const auto length = std::char_traits<Char>::length(path);
+    auto last = path + (length ? length - 1 : 0);
+    if (*last == '\\' && !BridgePathIsRoot(path)) *last = 0;
+    return last;
+}
+
+template<typename Char>
+BOOL WINAPI BridgePathRenameExtension(Char* path, const Char* extension)
+{
+    if (!path || !extension) return FALSE;
+    const auto destination = BridgePathFindExtension(path);
+    const auto length = std::char_traits<Char>::length(extension);
+    if (static_cast<size_t>(destination - path) + length >= MAX_PATH) return FALSE;
+    std::char_traits<Char>::move(destination, extension, length + 1);
+    return TRUE;
+}
+
+template<typename Char>
+BOOL WINAPI BridgePathAddExtension(Char* path, const Char* extension)
+{
+    constexpr Char defaultExtension[] = {'.', 'e', 'x', 'e', 0};
+    return path && !*BridgePathFindExtension(path) &&
+        BridgePathRenameExtension(path, extension ? extension : defaultExtension);
+}
+
+template<typename Char>
+Char* WINAPI BridgePathGetArgs(const Char* path)
+{
+    if (!path) return nullptr;
+    bool quoted = false;
+    for (; *path; ++path)
+    {
+        if (*path == ' ' && !quoted) return const_cast<Char*>(path + 1);
+        if (*path == '"') quoted = !quoted;
+    }
+    return const_cast<Char*>(path);
+}
+
+template<typename Char>
+void WINAPI BridgePathRemoveArgs(Char* path)
+{
+    const auto args = BridgePathGetArgs(path);
+    if (args && args > path && args[-1] == ' ') args[-1] = 0;
+}
+
+template<typename Char>
+void WINAPI BridgePathRemoveBlanks(Char* path)
+{
+    if (!path) return;
+    auto first = path;
+    while (*first == ' ') ++first;
+    auto end = first + std::char_traits<Char>::length(first);
+    while (end > first && end[-1] == ' ') --end;
+    std::char_traits<Char>::move(path, first, end - first);
+    path[end - first] = 0;
+}
+
+template<typename Char>
+void WINAPI BridgePathUnquoteSpaces(Char* path)
+{
+    if (!path || *path != '"') return;
+    const auto length = std::char_traits<Char>::length(path);
+    if (length < 2 || path[length - 1] != '"') return;
+    std::char_traits<Char>::move(path, path + 1, length - 2);
+    path[length - 2] = 0;
+}
+
+template<typename Char>
+Char* WINAPI BridgePathFindNextComponent(const Char* path)
+{
+    if (!path || !*path) return nullptr;
+    auto separator = FindShellPathCharacter(path, Char('\\'));
+    if (*separator) ++separator;
+    if (*separator == '\\') ++separator;
+    return const_cast<Char*>(separator);
+}
+
+BOOL WINAPI BridgePathIsDirectoryW(LPCWSTR path)
+{
+    if (!path || !*path) return FALSE;
+    const DWORD attributes = BridgeGetFileAttributesW(path);
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+BOOL WINAPI BridgePathIsDirectoryEmptyW(LPCWSTR path)
+{
+    if (!BridgePathIsDirectoryW(path)) return FALSE;
+    wchar_t pattern[MAX_PATH]{};
+    if (!BridgePathCombineW(pattern, path, L"*")) return FALSE;
+    WIN32_FIND_DATAW entry{};
+    const HANDLE search = BridgeFindFirstFileW(pattern, &entry);
+    if (search == INVALID_HANDLE_VALUE)
+        return BridgeGetLastError() == ERROR_FILE_NOT_FOUND;
+    bool empty = false;
+    do
+    {
+        if (wcscmp(entry.cFileName, L".") != 0 && wcscmp(entry.cFileName, L"..") != 0)
+            break;
+        if (!BridgeFindNextFileW(search, &entry))
+        {
+            empty = BridgeGetLastError() == ERROR_NO_MORE_FILES;
+            break;
+        }
+    } while (true);
+    BridgeFindClose(search);
+    return empty;
+}
+
+bool DecodeShellAnsiPath(LPCSTR path, wchar_t (&buffer)[MAX_PATH])
+{
+    return ::MultiByteToWideChar(BridgeGetACP(), 0, path, -1, buffer, MAX_PATH) != 0;
+}
+
+bool EncodeShellAnsiPath(LPCWSTR path, LPSTR output)
+{
+    return ::WideCharToMultiByte(BridgeGetACP(), 0, path, -1, output, MAX_PATH, nullptr, nullptr) != 0;
+}
+
+template<BOOL (WINAPI* Procedure)(LPCWSTR)>
+BOOL WINAPI BridgeShellAnsiPathQuery(LPCSTR path)
+{
+    wchar_t buffer[MAX_PATH]{};
+    return path && DecodeShellAnsiPath(path, buffer) && Procedure(buffer);
+}
+
+BOOL WINAPI BridgePathCanonicalizeA(LPSTR destination, LPCSTR source)
+{
+    wchar_t input[MAX_PATH]{}, result[MAX_PATH]{};
+    if (!source || !destination)
+    {
+        if (destination) *destination = 0;
+        BridgeSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (DecodeShellAnsiPath(source, input) && BridgePathCanonicalizeW(result, input) &&
+        EncodeShellAnsiPath(result, destination)) return TRUE;
+    *destination = 0;
+    return FALSE;
+}
+
+LPSTR WINAPI BridgePathCombineA(LPSTR destination, LPCSTR directory, LPCSTR file)
+{
+    wchar_t base[MAX_PATH]{}, name[MAX_PATH]{}, result[MAX_PATH]{};
+    if (!destination) return nullptr;
+    if ((!directory || DecodeShellAnsiPath(directory, base)) &&
+        (!file || DecodeShellAnsiPath(file, name)) &&
+        BridgePathCombineW(result, directory ? base : nullptr, file ? name : nullptr) &&
+        EncodeShellAnsiPath(result, destination)) return destination;
+    *destination = 0;
+    return nullptr;
+}
+
+BOOL WINAPI BridgePathAppendA(LPSTR path, LPCSTR more)
+{
+    wchar_t base[MAX_PATH]{}, name[MAX_PATH]{};
+    if (!path || !more) return FALSE;
+    if (DecodeShellAnsiPath(path, base) && DecodeShellAnsiPath(more, name) &&
+        BridgePathAppendW(base, name) && EncodeShellAnsiPath(base, path)) return TRUE;
+    *path = 0;
+    return FALSE;
+}
+
+BOOL WINAPI BridgePathMatchSpecA(LPCSTR path, LPCSTR specification)
+{
+    wchar_t text[MAX_PATH]{}, pattern[MAX_PATH]{};
+    return path && specification && DecodeShellAnsiPath(path, text) &&
+        DecodeShellAnsiPath(specification, pattern) && BridgePathMatchSpecW(text, pattern);
+}
+
+BOOL WINAPI BridgePathCompactPathExA(LPSTR destination, LPCSTR source, UINT capacity, DWORD flags)
+{
+    wchar_t input[MAX_PATH]{}, result[MAX_PATH]{};
+    const UINT limit = (std::min)(capacity, static_cast<UINT>(MAX_PATH));
+    return destination && source && limit && DecodeShellAnsiPath(source, input) &&
+        BridgePathCompactPathExW(result, input, limit, flags) &&
+        BridgeWideCharToMultiByte(CP_ACP, 0, result, -1, destination,
+            static_cast<int>(limit), nullptr, nullptr) != 0;
+}
+
+#include "Bridge/ShellStringShims.inl"
+#include "Bridge/ShellRegistryShims.inl"
 
 HRESULT WINAPI BridgeAssocQueryStringW(
     DWORD, DWORD, LPCWSTR, LPCWSTR, LPWSTR output, DWORD* characters)
@@ -455,6 +799,25 @@ HRESULT WINAPI BridgeSHStrDupW(LPCWSTR source, LPWSTR* result)
     LPWSTR copy = static_cast<LPWSTR>(BridgeCoTaskMemAlloc(bytes));
     if (!copy) return E_OUTOFMEMORY;
     memcpy(copy, source, bytes);
+    *result = copy;
+    return S_OK;
+}
+
+HRESULT WINAPI BridgeSHStrDupA(LPCSTR source, LPWSTR* result)
+{
+    if (!result) return E_POINTER;
+    *result = nullptr;
+    if (!source) return E_INVALIDARG;
+    const int count = ::MultiByteToWideChar(BridgeGetACP(), 0, source, -1, nullptr, 0);
+    if (!count) return HRESULT_FROM_WIN32(::GetLastError());
+    auto copy = static_cast<LPWSTR>(BridgeCoTaskMemAlloc(static_cast<size_t>(count) * sizeof(wchar_t)));
+    if (!copy) return E_OUTOFMEMORY;
+    if (!::MultiByteToWideChar(BridgeGetACP(), 0, source, -1, copy, count))
+    {
+        const auto error = HRESULT_FROM_WIN32(::GetLastError());
+        BridgeCoTaskMemFree(copy);
+        return error;
+    }
     *result = copy;
     return S_OK;
 }
@@ -585,23 +948,172 @@ ImportResolution ResolveAuxiliaryImport(const ImportedSymbol& symbol)
     }
     else if (_wcsicmp(symbol.library.c_str(), L"shlwapi.dll") == 0)
     {
-        if (_wcsicmp(symbol.name.c_str(), L"pathisfilespecw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathIsFileSpecW);
-        else if (_wcsicmp(symbol.name.c_str(), L"shstrdupw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHStrDupW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathappendw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathAppendW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathcanonicalizew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathCanonicalizeW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathcombinew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathCombineW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathcompactpathexw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathCompactPathExW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathfindextensionw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathFindExtensionW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathfindfilenamew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathFindFileNameW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathfileexistsw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathFileExistsW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathgetdrivenumberw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathGetDriveNumberW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathisnetworkpathw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathIsNetworkPathW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathisrelativew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathIsRelativeW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathmatchspecw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathMatchSpecW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathremoveextensionw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathRemoveExtensionW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathremovefilespecw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathRemoveFileSpecW);
-        else if (_wcsicmp(symbol.name.c_str(), L"pathstrippathw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathStripPathW);
-        else if (_wcsicmp(symbol.name.c_str(), L"assocquerystringw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeAssocQueryStringW);
+        static const struct { LPCWSTR name; ULONGLONG address; } exports[] =
+        {
+            {L"ChrCmpIA", reinterpret_cast<ULONGLONG>(&BridgeChrCmpI<char>)},
+            {L"ChrCmpIW", reinterpret_cast<ULONGLONG>(&BridgeChrCmpI<wchar_t>)},
+            {L"PathAddBackslashA", reinterpret_cast<ULONGLONG>(&BridgePathAddBackslash<char>)},
+            {L"PathAddBackslashW", reinterpret_cast<ULONGLONG>(&BridgePathAddBackslash<wchar_t>)},
+            {L"PathAddExtensionA", reinterpret_cast<ULONGLONG>(&BridgePathAddExtension<char>)},
+            {L"PathAddExtensionW", reinterpret_cast<ULONGLONG>(&BridgePathAddExtension<wchar_t>)},
+            {L"PathAppendA", reinterpret_cast<ULONGLONG>(&BridgePathAppendA)},
+            {L"PathAppendW", reinterpret_cast<ULONGLONG>(&BridgePathAppendW)},
+            {L"PathBuildRootA", reinterpret_cast<ULONGLONG>(&BridgePathBuildRoot<char>)},
+            {L"PathBuildRootW", reinterpret_cast<ULONGLONG>(&BridgePathBuildRoot<wchar_t>)},
+            {L"PathCanonicalizeA", reinterpret_cast<ULONGLONG>(&BridgePathCanonicalizeA)},
+            {L"PathCanonicalizeW", reinterpret_cast<ULONGLONG>(&BridgePathCanonicalizeW)},
+            {L"PathCombineA", reinterpret_cast<ULONGLONG>(&BridgePathCombineA)},
+            {L"PathCombineW", reinterpret_cast<ULONGLONG>(&BridgePathCombineW)},
+            {L"PathCompactPathExA", reinterpret_cast<ULONGLONG>(&BridgePathCompactPathExA)},
+            {L"PathCompactPathExW", reinterpret_cast<ULONGLONG>(&BridgePathCompactPathExW)},
+            {L"PathFileExistsA", reinterpret_cast<ULONGLONG>(&BridgeShellAnsiPathQuery<BridgePathFileExistsW>)},
+            {L"PathFileExistsW", reinterpret_cast<ULONGLONG>(&BridgePathFileExistsW)},
+            {L"PathFindExtensionA", reinterpret_cast<ULONGLONG>(&BridgePathFindExtension<char>)},
+            {L"PathFindExtensionW", reinterpret_cast<ULONGLONG>(&BridgePathFindExtension<wchar_t>)},
+            {L"PathFindFileNameA", reinterpret_cast<ULONGLONG>(&BridgePathFindFileName<char>)},
+            {L"PathFindFileNameW", reinterpret_cast<ULONGLONG>(&BridgePathFindFileName<wchar_t>)},
+            {L"PathFindNextComponentA", reinterpret_cast<ULONGLONG>(&BridgePathFindNextComponent<char>)},
+            {L"PathFindNextComponentW", reinterpret_cast<ULONGLONG>(&BridgePathFindNextComponent<wchar_t>)},
+            {L"PathGetArgsA", reinterpret_cast<ULONGLONG>(&BridgePathGetArgs<char>)},
+            {L"PathGetArgsW", reinterpret_cast<ULONGLONG>(&BridgePathGetArgs<wchar_t>)},
+            {L"PathGetDriveNumberA", reinterpret_cast<ULONGLONG>(&BridgePathGetDriveNumber<char>)},
+            {L"PathGetDriveNumberW", reinterpret_cast<ULONGLONG>(&BridgePathGetDriveNumber<wchar_t>)},
+            {L"PathIsDirectoryA", reinterpret_cast<ULONGLONG>(&BridgeShellAnsiPathQuery<BridgePathIsDirectoryW>)},
+            {L"PathIsDirectoryEmptyA", reinterpret_cast<ULONGLONG>(&BridgeShellAnsiPathQuery<BridgePathIsDirectoryEmptyW>)},
+            {L"PathIsDirectoryEmptyW", reinterpret_cast<ULONGLONG>(&BridgePathIsDirectoryEmptyW)},
+            {L"PathIsDirectoryW", reinterpret_cast<ULONGLONG>(&BridgePathIsDirectoryW)},
+            {L"PathIsFileSpecA", reinterpret_cast<ULONGLONG>(&BridgePathIsFileSpec<char>)},
+            {L"PathIsFileSpecW", reinterpret_cast<ULONGLONG>(&BridgePathIsFileSpec<wchar_t>)},
+            {L"PathIsNetworkPathA", reinterpret_cast<ULONGLONG>(&BridgeShellAnsiPathQuery<BridgePathIsNetworkPathW>)},
+            {L"PathIsNetworkPathW", reinterpret_cast<ULONGLONG>(&BridgePathIsNetworkPathW)},
+            {L"PathIsRelativeA", reinterpret_cast<ULONGLONG>(&BridgePathIsRelative<char>)},
+            {L"PathIsRelativeW", reinterpret_cast<ULONGLONG>(&BridgePathIsRelative<wchar_t>)},
+            {L"PathIsRootA", reinterpret_cast<ULONGLONG>(&BridgePathIsRoot<char>)},
+            {L"PathIsRootW", reinterpret_cast<ULONGLONG>(&BridgePathIsRoot<wchar_t>)},
+            {L"PathIsUNCA", reinterpret_cast<ULONGLONG>(&BridgePathIsUNC<char>)},
+            {L"PathIsUNCServerA", reinterpret_cast<ULONGLONG>(&BridgePathIsUNCServer<char>)},
+            {L"PathIsUNCServerShareA", reinterpret_cast<ULONGLONG>(&BridgePathIsUNCServerShare<char>)},
+            {L"PathIsUNCServerShareW", reinterpret_cast<ULONGLONG>(&BridgePathIsUNCServerShare<wchar_t>)},
+            {L"PathIsUNCServerW", reinterpret_cast<ULONGLONG>(&BridgePathIsUNCServer<wchar_t>)},
+            {L"PathIsUNCW", reinterpret_cast<ULONGLONG>(&BridgePathIsUNC<wchar_t>)},
+            {L"PathMatchSpecA", reinterpret_cast<ULONGLONG>(&BridgePathMatchSpecA)},
+            {L"PathMatchSpecW", reinterpret_cast<ULONGLONG>(&BridgePathMatchSpecW)},
+            {L"PathRemoveArgsA", reinterpret_cast<ULONGLONG>(&BridgePathRemoveArgs<char>)},
+            {L"PathRemoveArgsW", reinterpret_cast<ULONGLONG>(&BridgePathRemoveArgs<wchar_t>)},
+            {L"PathRemoveBackslashA", reinterpret_cast<ULONGLONG>(&BridgePathRemoveBackslash<char>)},
+            {L"PathRemoveBackslashW", reinterpret_cast<ULONGLONG>(&BridgePathRemoveBackslash<wchar_t>)},
+            {L"PathRemoveBlanksA", reinterpret_cast<ULONGLONG>(&BridgePathRemoveBlanks<char>)},
+            {L"PathRemoveBlanksW", reinterpret_cast<ULONGLONG>(&BridgePathRemoveBlanks<wchar_t>)},
+            {L"PathRemoveExtensionA", reinterpret_cast<ULONGLONG>(&BridgePathRemoveExtension<char>)},
+            {L"PathRemoveExtensionW", reinterpret_cast<ULONGLONG>(&BridgePathRemoveExtension<wchar_t>)},
+            {L"PathRemoveFileSpecA", reinterpret_cast<ULONGLONG>(&BridgePathRemoveFileSpec<char>)},
+            {L"PathRemoveFileSpecW", reinterpret_cast<ULONGLONG>(&BridgePathRemoveFileSpec<wchar_t>)},
+            {L"PathRenameExtensionA", reinterpret_cast<ULONGLONG>(&BridgePathRenameExtension<char>)},
+            {L"PathRenameExtensionW", reinterpret_cast<ULONGLONG>(&BridgePathRenameExtension<wchar_t>)},
+            {L"PathSkipRootA", reinterpret_cast<ULONGLONG>(&BridgePathSkipRoot<char>)},
+            {L"PathSkipRootW", reinterpret_cast<ULONGLONG>(&BridgePathSkipRoot<wchar_t>)},
+            {L"PathStripPathA", reinterpret_cast<ULONGLONG>(&BridgePathStripPath<char>)},
+            {L"PathStripPathW", reinterpret_cast<ULONGLONG>(&BridgePathStripPath<wchar_t>)},
+            {L"PathStripToRootA", reinterpret_cast<ULONGLONG>(&BridgePathStripToRoot<char>)},
+            {L"PathStripToRootW", reinterpret_cast<ULONGLONG>(&BridgePathStripToRoot<wchar_t>)},
+            {L"PathUnquoteSpacesA", reinterpret_cast<ULONGLONG>(&BridgePathUnquoteSpaces<char>)},
+            {L"PathUnquoteSpacesW", reinterpret_cast<ULONGLONG>(&BridgePathUnquoteSpaces<wchar_t>)},
+            {L"IntlStrEqWorkerA", reinterpret_cast<ULONGLONG>(&BridgeStrIsIntlEqual<char>)},
+            {L"IntlStrEqWorkerW", reinterpret_cast<ULONGLONG>(&BridgeStrIsIntlEqual<wchar_t>)},
+            {L"SHStrDupA", reinterpret_cast<ULONGLONG>(&BridgeSHStrDupA)},
+            {L"SHStrDupW", reinterpret_cast<ULONGLONG>(&BridgeSHStrDupW)},
+            {L"SHRegGetValueA", reinterpret_cast<ULONGLONG>(&BridgeSHRegGetValue<char>)},
+            {L"SHGetValueA", reinterpret_cast<ULONGLONG>(&BridgeSHGetValue<char>)},
+            {L"SHSetValueA", reinterpret_cast<ULONGLONG>(&BridgeRegSetKeyValueA)},
+            {L"SHQueryValueExA", reinterpret_cast<ULONGLONG>(&BridgeSHQueryValueEx<char>)},
+            {L"SHDeleteValueA", reinterpret_cast<ULONGLONG>(&BridgeRegDeleteKeyValueA)},
+            {L"SHEnumKeyExA", reinterpret_cast<ULONGLONG>(&BridgeSHEnumKeyEx<char>)},
+            {L"SHEnumValueA", reinterpret_cast<ULONGLONG>(&BridgeSHEnumValue<char>)},
+            {L"SHQueryInfoKeyA", reinterpret_cast<ULONGLONG>(&BridgeSHQueryInfoKey<char>)},
+            {L"SHRegGetPathA", reinterpret_cast<ULONGLONG>(&BridgeSHRegGetPath<char>)},
+            {L"SHDeleteKeyA", reinterpret_cast<ULONGLONG>(&BridgeRegDeleteTreeA)},
+            {L"SHRegGetValueW", reinterpret_cast<ULONGLONG>(&BridgeSHRegGetValue<wchar_t>)},
+            {L"SHGetValueW", reinterpret_cast<ULONGLONG>(&BridgeSHGetValue<wchar_t>)},
+            {L"SHSetValueW", reinterpret_cast<ULONGLONG>(&BridgeRegSetKeyValueW)},
+            {L"SHQueryValueExW", reinterpret_cast<ULONGLONG>(&BridgeSHQueryValueEx<wchar_t>)},
+            {L"SHDeleteValueW", reinterpret_cast<ULONGLONG>(&BridgeRegDeleteKeyValueW)},
+            {L"SHEnumKeyExW", reinterpret_cast<ULONGLONG>(&BridgeSHEnumKeyEx<wchar_t>)},
+            {L"SHEnumValueW", reinterpret_cast<ULONGLONG>(&BridgeSHEnumValue<wchar_t>)},
+            {L"SHQueryInfoKeyW", reinterpret_cast<ULONGLONG>(&BridgeSHQueryInfoKey<wchar_t>)},
+            {L"SHRegGetPathW", reinterpret_cast<ULONGLONG>(&BridgeSHRegGetPath<wchar_t>)},
+            {L"SHDeleteKeyW", reinterpret_cast<ULONGLONG>(&BridgeRegDeleteTreeW)},
+            {L"SHRegDuplicateHKey", reinterpret_cast<ULONGLONG>(&BridgeSHRegDuplicateHKey)},
+            {L"StrCSpnA", reinterpret_cast<ULONGLONG>(&BridgeStrSpan<char, false>)},
+            {L"StrCSpnIA", reinterpret_cast<ULONGLONG>(&BridgeStrSpan<char, false, true>)},
+            {L"StrCSpnIW", reinterpret_cast<ULONGLONG>(&BridgeStrSpan<wchar_t, false, true>)},
+            {L"StrCSpnW", reinterpret_cast<ULONGLONG>(&BridgeStrSpan<wchar_t, false>)},
+            {L"StrCatBuffA", reinterpret_cast<ULONGLONG>(&BridgeStrCatBuff<char>)},
+            {L"StrCatBuffW", reinterpret_cast<ULONGLONG>(&BridgeStrCatBuff<wchar_t>)},
+            {L"StrCatChainW", reinterpret_cast<ULONGLONG>(&BridgeStrCatChainW)},
+            {L"StrCatW", reinterpret_cast<ULONGLONG>(&BridgeStrCatW)},
+            {L"StrChrA", reinterpret_cast<ULONGLONG>(&BridgeStrChr<char, false>)},
+            {L"StrChrIA", reinterpret_cast<ULONGLONG>(&BridgeStrChr<char, true>)},
+            {L"StrChrIW", reinterpret_cast<ULONGLONG>(&BridgeStrChr<wchar_t, true>)},
+            {L"StrChrNIW", reinterpret_cast<ULONGLONG>(&BridgeStrChrNW<true>)},
+            {L"StrChrNW", reinterpret_cast<ULONGLONG>(&BridgeStrChrNW<false>)},
+            {L"StrChrW", reinterpret_cast<ULONGLONG>(&BridgeStrChr<wchar_t, false>)},
+            {L"StrCmpCA", reinterpret_cast<ULONGLONG>(&BridgeStrCmpC<char, false>)},
+            {L"StrCmpCW", reinterpret_cast<ULONGLONG>(&BridgeStrCmpC<wchar_t, false>)},
+            {L"StrCmpICA", reinterpret_cast<ULONGLONG>(&BridgeStrCmpC<char, true>)},
+            {L"StrCmpICW", reinterpret_cast<ULONGLONG>(&BridgeStrCmpC<wchar_t, true>)},
+            {L"StrCmpIW", reinterpret_cast<ULONGLONG>(&BridgeStrCmp<wchar_t, true>)},
+            {L"StrCmpLogicalW", reinterpret_cast<ULONGLONG>(&BridgeStrCmpLogicalW)},
+            {L"StrCmpNA", reinterpret_cast<ULONGLONG>(&BridgeStrCmpN<char, false>)},
+            {L"StrCmpNCA", reinterpret_cast<ULONGLONG>(&BridgeStrCmpNC<char, false>)},
+            {L"StrCmpNCW", reinterpret_cast<ULONGLONG>(&BridgeStrCmpNC<wchar_t, false>)},
+            {L"StrCmpNIA", reinterpret_cast<ULONGLONG>(&BridgeStrCmpN<char, true>)},
+            {L"StrCmpNICA", reinterpret_cast<ULONGLONG>(&BridgeStrCmpNC<char, true>)},
+            {L"StrCmpNICW", reinterpret_cast<ULONGLONG>(&BridgeStrCmpNC<wchar_t, true>)},
+            {L"StrCmpNIW", reinterpret_cast<ULONGLONG>(&BridgeStrCmpN<wchar_t, true>)},
+            {L"StrCmpNW", reinterpret_cast<ULONGLONG>(&BridgeStrCmpN<wchar_t, false>)},
+            {L"StrCmpW", reinterpret_cast<ULONGLONG>(&BridgeStrCmp<wchar_t, false>)},
+            {L"StrCpyNW", reinterpret_cast<ULONGLONG>(&BridgeStrCpyN<wchar_t>)},
+            {L"StrCpyW", reinterpret_cast<ULONGLONG>(&BridgeStrCpyW)},
+            {L"StrDupA", reinterpret_cast<ULONGLONG>(&BridgeStrDup<char>)},
+            {L"StrDupW", reinterpret_cast<ULONGLONG>(&BridgeStrDup<wchar_t>)},
+            {L"StrIsIntlEqualA", reinterpret_cast<ULONGLONG>(&BridgeStrIsIntlEqual<char>)},
+            {L"StrIsIntlEqualW", reinterpret_cast<ULONGLONG>(&BridgeStrIsIntlEqual<wchar_t>)},
+            {L"StrNCatA", reinterpret_cast<ULONGLONG>(&BridgeStrNCat<char>)},
+            {L"StrNCatW", reinterpret_cast<ULONGLONG>(&BridgeStrNCat<wchar_t>)},
+            {L"StrPBrkA", reinterpret_cast<ULONGLONG>(&BridgeStrPBrk<char>)},
+            {L"StrPBrkW", reinterpret_cast<ULONGLONG>(&BridgeStrPBrk<wchar_t>)},
+            {L"StrRChrA", reinterpret_cast<ULONGLONG>(&BridgeStrRChr<char, false>)},
+            {L"StrRChrIA", reinterpret_cast<ULONGLONG>(&BridgeStrRChr<char, true>)},
+            {L"StrRChrIW", reinterpret_cast<ULONGLONG>(&BridgeStrRChr<wchar_t, true>)},
+            {L"StrRChrW", reinterpret_cast<ULONGLONG>(&BridgeStrRChr<wchar_t, false>)},
+            {L"StrRStrIA", reinterpret_cast<ULONGLONG>(&BridgeStrRStrI<char>)},
+            {L"StrRStrIW", reinterpret_cast<ULONGLONG>(&BridgeStrRStrI<wchar_t>)},
+            {L"StrSpnA", reinterpret_cast<ULONGLONG>(&BridgeStrSpan<char, true>)},
+            {L"StrSpnW", reinterpret_cast<ULONGLONG>(&BridgeStrSpan<wchar_t, true>)},
+            {L"StrStrA", reinterpret_cast<ULONGLONG>(&BridgeStrStr<char, false>)},
+            {L"StrStrIA", reinterpret_cast<ULONGLONG>(&BridgeStrStr<char, true>)},
+            {L"StrStrIW", reinterpret_cast<ULONGLONG>(&BridgeStrStr<wchar_t, true>)},
+            {L"StrStrNIW", reinterpret_cast<ULONGLONG>(&BridgeStrStrNW<true>)},
+            {L"StrStrNW", reinterpret_cast<ULONGLONG>(&BridgeStrStrNW<false>)},
+            {L"StrStrW", reinterpret_cast<ULONGLONG>(&BridgeStrStr<wchar_t, false>)},
+            {L"StrToInt64ExA", reinterpret_cast<ULONGLONG>(&BridgeStrToIntEx<char, LONGLONG>)},
+            {L"StrToInt64ExW", reinterpret_cast<ULONGLONG>(&BridgeStrToIntEx<wchar_t, LONGLONG>)},
+            {L"StrToIntA", reinterpret_cast<ULONGLONG>(&BridgeStrToInt<char>)},
+            {L"StrToIntExA", reinterpret_cast<ULONGLONG>(&BridgeStrToIntEx<char, int>)},
+            {L"StrToIntExW", reinterpret_cast<ULONGLONG>(&BridgeStrToIntEx<wchar_t, int>)},
+            {L"StrToIntW", reinterpret_cast<ULONGLONG>(&BridgeStrToInt<wchar_t>)},
+            {L"StrTrimA", reinterpret_cast<ULONGLONG>(&BridgeStrTrim<char>)},
+            {L"StrTrimW", reinterpret_cast<ULONGLONG>(&BridgeStrTrim<wchar_t>)},
+        };
+        for (const auto& entry : exports)
+        {
+            if (_wcsicmp(symbol.name.c_str(), entry.name) == 0)
+            {
+                resolution.targetAddress = entry.address;
+                break;
+            }
+        }
+        if (_wcsicmp(symbol.name.c_str(), L"assocquerystringw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeAssocQueryStringW);
         else if (_wcsicmp(symbol.name.c_str(), L"coloradjustluma") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeColorAdjustLuma);
         else if (_wcsicmp(symbol.name.c_str(), L"colorhlstorgb") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeColorHLSToRGB);
         else if (_wcsicmp(symbol.name.c_str(), L"colorrgbtohls") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeColorRGBToHLS);
@@ -626,7 +1138,7 @@ ImportResolution ResolveAuxiliaryImport(const ImportedSymbol& symbol)
     {
         resolution.disposition = ImportDisposition::NeedsBridge;
         if (_wcsicmp(symbol.library.c_str(), L"shlwapi.dll") == 0)
-            resolution.note = L"SHLWAPI adapter with Win32-compatible virtual path and color helpers.";
+            resolution.note = L"SHLWAPI adapter for guest paths, strings and shell utilities.";
         else if (_wcsicmp(symbol.library.c_str(), L"dwmapi.dll") == 0)
             resolution.note = L"DWM compatibility adapter for the bridge-owned top-level surface.";
         else if (_wcsicmp(symbol.library.c_str(), L"sensapi.dll") == 0 ||
@@ -697,6 +1209,8 @@ static ImportResolution ResolveRuntimeImportDirect(const ImportedSymbol& symbol)
     if (nativeResolution.targetAddress != 0) return nativeResolution;
     const auto versionResolution = ResolveVersionImport(canonical);
     if (versionResolution.targetAddress != 0) return versionResolution;
+    const auto registryResolution = ResolveAdvapi32Import(canonical);
+    if (registryResolution.targetAddress != 0) return registryResolution;
     if (_wcsicmp(canonical.library.c_str(), L"kernel32.dll") == 0 ||
         _wcsicmp(canonical.library.c_str(), L"kernelbase.dll") == 0 ||
         _wcsicmp(canonical.library.c_str(), L"psapi.dll") == 0 ||
@@ -704,8 +1218,6 @@ static ImportResolution ResolveRuntimeImportDirect(const ImportedSymbol& symbol)
     {
         return ResolveKernel32Import(canonical);
     }
-    const auto registryResolution = ResolveAdvapi32Import(canonical);
-    if (registryResolution.targetAddress != 0) return registryResolution;
     const auto cryptoResolution = ResolveCryptoImport(canonical);
     if (cryptoResolution.targetAddress != 0) return cryptoResolution;
     const auto commonControlsResolution = ResolveCommonControlsImport(canonical);

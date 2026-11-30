@@ -3,6 +3,7 @@
 #include "Bridge/GuestCodePages.h"
 #include "Bridge/GuestIoCompletionPort.h"
 #include "Bridge/Advapi32Shims.h"
+#include "Bridge/GuestRegistry.h"
 #include "Bridge/ApiSet.h"
 #include "Bridge/DirectX/GraphicsShims.h"
 #include "Bridge/GuestWindow.h"
@@ -3150,6 +3151,20 @@ namespace
         return false;
     }
 
+    LPVOID CallGuestHeapAllocator(std::shared_ptr<void>* heap, DWORD flags, LPVOID memory, SIZE_T bytes)
+    {
+        __try
+        {
+            return memory ? ::HeapReAlloc(heap->get(), flags, memory, bytes)
+                : ::HeapAlloc(heap->get(), flags, bytes);
+        }
+        __finally
+        {
+            // HEAP_GENERATE_EXCEPTIONS can unwind through native SEH.
+            if (AbnormalTermination()) heap->reset();
+        }
+    }
+
     HANDLE WINAPI BridgeHeapCreate(DWORD flags, SIZE_T initialSize, SIZE_T maximumSize)
     {
         const auto kernel = CurrentKernelOrFail();
@@ -3177,7 +3192,8 @@ namespace
             std::vector<HANDLE> heaps{BridgeGetProcessHeap()};
             kernel->AppendPrivateHeaps(heaps);
             const DWORD count = static_cast<DWORD>(heaps.size());
-            if (capacity >= count && (!output || !CopyConsoleBytes(output, heaps.data(), heaps.size() * sizeof(HANDLE))))
+            const DWORD copied = (std::min)(capacity, count);
+            if (copied && (!output || !CopyConsoleBytes(output, heaps.data(), copied * sizeof(HANDLE))))
             {
                 SetGuestLastError(output ? ERROR_NOACCESS : ERROR_INVALID_PARAMETER);
                 return 0;
@@ -3203,11 +3219,48 @@ namespace
     }
 }
 
+BOOL WINAPI Win32Bridge::Bridge::BridgeHeapSetInformation(
+    HANDLE heap, HEAP_INFORMATION_CLASS informationClass, PVOID information, SIZE_T length)
+{
+    if (informationClass == HeapEnableTerminationOnCorruption)
+    {
+        if (information || length)
+        {
+            SetGuestLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        // Keep the host process-wide corruption policy under host control.
+        return TRUE;
+    }
+    if (informationClass != HeapCompatibilityInformation || heap == BridgeGetProcessHeap())
+    {
+        SetGuestLastError(ERROR_NOT_SUPPORTED);
+        return FALSE;
+    }
+    ULONG compatibility = 0;
+    if (!information || length != sizeof(compatibility))
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    if (!CopyConsoleBytes(&compatibility, information, sizeof(compatibility)))
+    {
+        SetGuestLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
+    const auto native = RetainGuestHeap(heap);
+    if (!native) return FALSE;
+    const BOOL result = ::HeapSetInformation(native.get(), informationClass,
+        &compatibility, sizeof(compatibility));
+    if (!result) SetGuestLastError(::GetLastError());
+    return result;
+}
+
 LPVOID WINAPI Win32Bridge::Bridge::BridgeHeapAlloc(HANDLE heap, DWORD flags, SIZE_T bytes)
 {
     if (!CheckGuestHeapFlags(heap, flags, HEAP_ZERO_MEMORY | HEAP_GENERATE_EXCEPTIONS)) return nullptr;
-    const auto native = RetainGuestHeap(heap);
-    return native ? ::HeapAlloc(native.get(), flags, bytes) : nullptr;
+    auto native = RetainGuestHeap(heap);
+    return native ? CallGuestHeapAllocator(&native, flags, nullptr, bytes) : nullptr;
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeHeapFree(HANDLE heap, DWORD flags, LPVOID memory)
@@ -4614,16 +4667,43 @@ LONG WINAPI Win32Bridge::Bridge::BridgeCompareFileTime(const FILETIME* first, co
     return a.QuadPart < b.QuadPart ? -1 : (a.QuadPart > b.QuadPart ? 1 : 0);
 }
 
-BOOL WINAPI Win32Bridge::Bridge::BridgeGetProcessTimes(HANDLE, LPFILETIME creation, LPFILETIME exit, LPFILETIME kernel, LPFILETIME user)
+namespace
 {
-    FILETIME now{};
-    ::GetSystemTimeAsFileTime(&now);
-    if (creation) *creation = now;
-    if (exit) ZeroMemory(exit, sizeof(*exit));
-    if (kernel) ZeroMemory(kernel, sizeof(*kernel));
-    if (user) ZeroMemory(user, sizeof(*user));
-    SetGuestLastError(ERROR_SUCCESS);
-    return TRUE;
+    BOOL QueryGuestCompletionTimes(HANDLE handle, bool process, LPFILETIME creation,
+        LPFILETIME exit, LPFILETIME kernelTime, LPFILETIME userTime)
+    {
+        if (!creation || !exit || !kernelTime || !userTime)
+        { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        const auto kernel = CurrentGuestKernelContext();
+        GuestKernelContext::CompletionTimes times;
+        DWORD error = ERROR_INVALID_HANDLE;
+        if (!kernel || !kernel->GetCompletionTimes(handle, process, times, &error))
+        { SetGuestLastError(error); return FALSE; }
+        const auto toTime = [](ULONGLONG ticks)
+        {
+            return FILETIME{static_cast<DWORD>(ticks), static_cast<DWORD>(ticks >> 32)};
+        };
+        const FILETIME kernelResult = toTime(times.kernelTicks);
+        const FILETIME userResult = toTime(times.userTicks);
+        if (!CopyConsoleBytes(creation, &times.creation, sizeof(FILETIME)) ||
+            !CopyConsoleBytes(exit, &times.exit, sizeof(FILETIME)) ||
+            !CopyConsoleBytes(kernelTime, &kernelResult, sizeof(FILETIME)) ||
+            !CopyConsoleBytes(userTime, &userResult, sizeof(FILETIME)))
+        { SetGuestLastError(ERROR_NOACCESS); return FALSE; }
+        return TRUE;
+    }
+
+    BOOL WINAPI BridgeGetThreadTimes(HANDLE thread, LPFILETIME creation, LPFILETIME exit,
+        LPFILETIME kernel, LPFILETIME user)
+    {
+        return QueryGuestCompletionTimes(thread, false, creation, exit, kernel, user);
+    }
+}
+
+BOOL WINAPI Win32Bridge::Bridge::BridgeGetProcessTimes(HANDLE process, LPFILETIME creation,
+    LPFILETIME exit, LPFILETIME kernel, LPFILETIME user)
+{
+    return QueryGuestCompletionTimes(process, true, creation, exit, kernel, user);
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeGetProcessAffinityMask(HANDLE, PDWORD_PTR processMask, PDWORD_PTR systemMask)
@@ -6027,6 +6107,40 @@ namespace
         return BridgeEnumProcessModulesEx(process, modules, bytes, bytesNeeded, 0);
     }
 
+    BOOL WINAPI BridgeEnumProcesses(DWORD* ids, DWORD bytes, DWORD* bytesWritten)
+    {
+        if (!bytesWritten || (!ids && bytes >= sizeof(DWORD)))
+        { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        const auto kernel = CurrentGuestKernelContext();
+        if (!kernel) { SetGuestLastError(ERROR_INVALID_HANDLE); return FALSE; }
+        try
+        {
+            GuestToolhelpSnapshot snapshot;
+            kernel->CaptureToolhelpProcesses(snapshot, true, false);
+            const size_t count = (std::min)(snapshot.processes.size(), bytes / sizeof(DWORD));
+            std::vector<DWORD> processIds;
+            processIds.reserve(count);
+            for (size_t index = 0; index < count; ++index)
+                processIds.push_back(snapshot.processes[index].id);
+            const DWORD written = static_cast<DWORD>(count * sizeof(DWORD));
+            if ((written && !CopyConsoleBytes(ids, processIds.data(), written)) ||
+                !CopyConsoleBytes(bytesWritten, &written, sizeof(written)))
+            { SetGuestLastError(ERROR_NOACCESS); return FALSE; }
+            return TRUE;
+        }
+        catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    }
+
+    DWORD WINAPI BridgeGetProcessImageFileNameW(HANDLE process, LPWSTR path, DWORD capacity)
+    {
+        return BridgeQueryFullProcessImageNameW(process, 1, path, &capacity) ? capacity : 0;
+    }
+
+    DWORD WINAPI BridgeGetProcessImageFileNameA(HANDLE process, LPSTR path, DWORD capacity)
+    {
+        return BridgeQueryFullProcessImageNameA(process, 1, path, &capacity) ? capacity : 0;
+    }
+
     template<typename Char>
     DWORD GetPsapiModuleName(HANDLE process, HMODULE module, Char* output, DWORD capacity, bool baseName)
     {
@@ -6178,6 +6292,12 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
         const wchar_t* name = symbol.name.c_str();
         if (!psapi && symbol.name.compare(0, 3, L"K32") == 0) name += 3;
         else if (!psapi) name = L"";
+        if (wcscmp(name, L"EnumProcesses") == 0)
+            return { ImportDisposition::NeedsBridge, L"Guest process enumeration.", reinterpret_cast<ULONGLONG>(&BridgeEnumProcesses) };
+        if (wcscmp(name, L"GetProcessImageFileNameW") == 0)
+            return { ImportDisposition::NeedsBridge, L"Guest process image path.", reinterpret_cast<ULONGLONG>(&BridgeGetProcessImageFileNameW) };
+        if (wcscmp(name, L"GetProcessImageFileNameA") == 0)
+            return { ImportDisposition::NeedsBridge, L"Guest process image path.", reinterpret_cast<ULONGLONG>(&BridgeGetProcessImageFileNameA) };
         if (wcscmp(name, L"EnumProcessModules") == 0)
             return { ImportDisposition::NeedsBridge, L"Guest module enumeration.", reinterpret_cast<ULONGLONG>(&BridgeEnumProcessModules) };
         if (wcscmp(name, L"EnumProcessModulesEx") == 0)
@@ -6265,6 +6385,8 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCompareFileTime);
     if (_wcsicmp(symbol.name.c_str(), L"getprocesstimes") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetProcessTimes);
+    else if (_wcsicmp(symbol.name.c_str(), L"getthreadtimes") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetThreadTimes);
     else if (_wcsicmp(symbol.name.c_str(), L"getprocessaffinitymask") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetProcessAffinityMask);
     else if (_wcsicmp(symbol.name.c_str(), L"resumethread") == 0)
@@ -6557,6 +6679,14 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGlobalSize);
     else if (_wcsicmp(symbol.name.c_str(), L"getprocessheap") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetProcessHeap);
+    else if (_wcsicmp(symbol.name.c_str(), L"getprocessheaps") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetProcessHeaps);
+    else if (_wcsicmp(symbol.name.c_str(), L"heapcreate") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeHeapCreate);
+    else if (_wcsicmp(symbol.name.c_str(), L"heapdestroy") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeHeapDestroy);
+    else if (_wcsicmp(symbol.name.c_str(), L"heapcompact") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeHeapCompact);
     if (_wcsicmp(symbol.name.c_str(), L"heapalloc") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeHeapAlloc);
     else if (_wcsicmp(symbol.name.c_str(), L"heapfree") == 0)
@@ -6719,6 +6849,17 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
     else if (_wcsicmp(symbol.name.c_str(), L"flsgetvalue") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFlsGetValue);
     else if (_wcsicmp(symbol.name.c_str(), L"flsgetvalue2") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFlsGetValue);
     else if (_wcsicmp(symbol.name.c_str(), L"flssetvalue") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFlsSetValue);
+    else if (_wcsicmp(symbol.name.c_str(), L"reggetvaluew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegGetValueW);
+    else if (_wcsicmp(symbol.name.c_str(), L"reggetvaluea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegGetValueA);
+    else if (_wcsicmp(symbol.name.c_str(), L"regdeletetreew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegDeleteTreeW);
+    else if (_wcsicmp(symbol.name.c_str(), L"regdeletetreea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegDeleteTreeA);
+    else if (_wcsicmp(symbol.name.c_str(), L"regenumkeyexa") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegEnumKeyExA);
+    else if (_wcsicmp(symbol.name.c_str(), L"regnotifychangekeyvalue") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegNotifyChangeKeyValue);
+    else if (_wcsicmp(symbol.name.c_str(), L"regopencurrentuser") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegOpenCurrentUser);
+    else if (_wcsicmp(symbol.name.c_str(), L"regsetkeyvaluea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegSetKeyValueA);
+    else if (_wcsicmp(symbol.name.c_str(), L"regsetkeyvaluew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegSetKeyValueW);
+    else if (_wcsicmp(symbol.name.c_str(), L"regdeletekeyvaluea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegDeleteKeyValueA);
+    else if (_wcsicmp(symbol.name.c_str(), L"regdeletekeyvaluew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegDeleteKeyValueW);
     else if (_wcsicmp(symbol.name.c_str(), L"heaprealloc") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeHeapReAlloc);
     else if (_wcsicmp(symbol.name.c_str(), L"heapsize") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeHeapSize);
     else if (_wcsicmp(symbol.name.c_str(), L"encodepointer") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEncodePointer);

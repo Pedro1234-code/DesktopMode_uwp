@@ -53,7 +53,6 @@ namespace Bridge
     {
     public:
         void SetStorageContext(std::shared_ptr<GuestStorageContext> storage) { m_storage = std::move(storage); }
-        void SetRegistryContext(std::shared_ptr<GuestRegistryContext> registry) { m_registry = std::move(registry); }
         void SetWindowManager(std::shared_ptr<GuestWindowManager> windows) { m_windows = std::move(windows); }
         void SetCommandLine(std::wstring commandLine) { m_commandLine = std::move(commandLine); }
         void SetInitialCurrentDirectory(std::wstring directory) { m_initialCurrentDirectory = std::move(directory); }

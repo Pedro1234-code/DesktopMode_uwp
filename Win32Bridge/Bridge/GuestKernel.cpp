@@ -11,6 +11,7 @@
 #include <limits>
 #include <new>
 #include <string>
+#include <system_error>
 #include <threadpoolapiset.h>
 #include <vector>
 
@@ -143,8 +144,14 @@ HANDLE GuestKernelContext::CreatePrivateHeap(
             SetWin32Error(error, ERROR_INVALID_HANDLE);
             return nullptr;
         }
-        static std::atomic<ULONG_PTR> next{0x100000000ull};
-        const HANDLE token = reinterpret_cast<HANDLE>(next.fetch_add(1, std::memory_order_relaxed));
+        static std::atomic<ULONGLONG> next{0x79000000u};
+        const auto value = next.fetch_add(1, std::memory_order_relaxed);
+        if (value >= 0x7a000000u)
+        {
+            SetWin32Error(error, ERROR_NOT_ENOUGH_MEMORY);
+            return nullptr;
+        }
+        const HANDLE token = reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(value));
         m_privateHeaps.emplace(token, std::move(heap));
         SetWin32Error(error, ERROR_SUCCESS);
         return token;
@@ -864,6 +871,7 @@ bool GuestKernelContext::CreateCompletionObject(
         auto object = std::make_shared<ObjectRecord>(process ? ObjectKind::Process : ObjectKind::Thread);
         object->manualReset = true;
         object->objectId = objectId;
+        ::GetSystemTimeAsFileTime(&object->times.creation);
         object->owningProcessId = !process && !owningProcessId ? BridgeGetCurrentProcessId() : owningProcessId;
         object->startSuspendCount = !process && startSuspended ? 1u : 0u;
         const auto key = CompletionKey(objectId, process);
@@ -874,6 +882,11 @@ bool GuestKernelContext::CreateCompletionObject(
         {
             if (item->second.expired()) item = objects.erase(item);
             else ++item;
+        }
+        if (!process)
+        {
+            const auto owner = objects.find(CompletionKey(object->owningProcessId, true));
+            if (owner != objects.end()) object->timedProcess = owner->second;
         }
         if (!objects.emplace(key, object).second)
         {
@@ -958,10 +971,94 @@ void GuestKernelContext::Completion::Finish(DWORD exitCode) const
     {
         std::lock_guard<std::mutex> guard(s_dispatcherLock);
         if (m_object->signaled) return;
+        if (m_object->kind == ObjectKind::Thread)
+        {
+            m_object->ReadCpuTimes(m_object->times);
+            if (m_object->hostThread)
+            {
+                ::CloseHandle(m_object->hostThread);
+                m_object->hostThread = nullptr;
+            }
+            if (const auto process = m_object->timedProcess.lock())
+            {
+                process->times.kernelTicks += m_object->times.kernelTicks;
+                process->times.userTicks += m_object->times.userTicks;
+            }
+        }
+        ::GetSystemTimeAsFileTime(&m_object->times.exit);
         m_object->exitCode = exitCode;
         m_object->signaled = true;
     }
     s_dispatcherChanged.notify_all();
+}
+
+void GuestKernelContext::ObjectRecord::ReadCpuTimes(CompletionTimes& result) const
+{
+    if (!hostThread) return;
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (::GetThreadTimes(hostThread, &created, &exited, &kernel, &user))
+    {
+        result.kernelTicks = (std::max)(FileTimeValue(kernel), hostKernelBaseline) - hostKernelBaseline;
+        result.userTicks = (std::max)(FileTimeValue(user), hostUserBaseline) - hostUserBaseline;
+    }
+}
+
+void GuestKernelContext::Completion::BindHostThread() const
+{
+    if (!m_object || m_object->kind != ObjectKind::Thread) return;
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    if (m_object->hostThread || m_object->signaled) return;
+    const HANDLE process = ::GetCurrentProcess();
+    HANDLE thread = nullptr;
+    if (!::DuplicateHandle(process, ::GetCurrentThread(), process, &thread,
+        THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0)) return;
+    FILETIME created{}, exited{}, kernel{}, user{};
+    if (!::GetThreadTimes(thread, &created, &exited, &kernel, &user))
+    {
+        ::CloseHandle(thread);
+        return;
+    }
+    m_object->hostThread = thread;
+    m_object->hostKernelBaseline = FileTimeValue(kernel);
+    m_object->hostUserBaseline = FileTimeValue(user);
+}
+
+bool GuestKernelContext::GetCompletionTimes(HANDLE handle, bool process,
+    CompletionTimes& times, DWORD* error) const
+{
+    DWORD access = MAXDWORD;
+    const bool current = handle == (process ? BridgeGetCurrentProcess() : BridgeGetCurrentThread());
+    const auto object = current
+        ? FindCompletion(process ? BridgeGetCurrentProcessId() : BridgeGetCurrentThreadId(), process)
+        : Lookup(handle, &access);
+    if (!object || object->kind != (process ? ObjectKind::Process : ObjectKind::Thread))
+    { SetWin32Error(error, ERROR_INVALID_HANDLE); return false; }
+    if (!(access & (process ? PROCESS_QUERY_LIMITED_INFORMATION : THREAD_QUERY_LIMITED_INFORMATION)))
+    { SetWin32Error(error, ERROR_ACCESS_DENIED); return false; }
+
+    std::lock_guard<std::mutex> directoryGuard(m_completionDirectory->lock);
+    std::lock_guard<std::mutex> dispatcherGuard(s_dispatcherLock);
+    times = object->times;
+    if (!object->signaled)
+    {
+        if (!process)
+            object->ReadCpuTimes(times);
+        else
+        {
+            for (const auto& entry : m_completionDirectory->objects)
+            {
+                const auto thread = entry.second.lock();
+                if (!thread || thread->kind != ObjectKind::Thread || thread->signaled ||
+                    thread->owningProcessId != object->objectId) continue;
+                CompletionTimes sample;
+                thread->ReadCpuTimes(sample);
+                times.kernelTicks += sample.kernelTicks;
+                times.userTicks += sample.userTicks;
+            }
+        }
+    }
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
 }
 
 bool GuestKernelContext::Completion::WaitForStart(const GuestKernelContext& owner, DWORD* cancellationCode) const
@@ -1856,6 +1953,329 @@ void GuestKernelContext::NotifyDispatcherWaiters()
     s_dispatcherChanged.notify_all();
 }
 
+PTP_WAIT GuestKernelContext::CreateThreadpoolWait(std::function<void(HANDLE, DWORD)> invoke,
+    DWORD* error, const RegisteredWaitOptions* registered)
+{
+    const auto kind = registered ? ThreadpoolKind::RegisteredWait : ThreadpoolKind::Wait;
+    return reinterpret_cast<PTP_WAIT>(CreateThreadpoolCallback(std::move(invoke), kind, registered, error));
+}
+
+PTP_WORK GuestKernelContext::CreateThreadpoolWork(std::function<void(HANDLE, DWORD)> invoke, DWORD* error)
+{
+    return reinterpret_cast<PTP_WORK>(
+        CreateThreadpoolCallback(std::move(invoke), ThreadpoolKind::Work, nullptr, error));
+}
+
+PTP_TIMER GuestKernelContext::CreateThreadpoolTimer(std::function<void(HANDLE, DWORD)> invoke, DWORD* error)
+{
+    return reinterpret_cast<PTP_TIMER>(
+        CreateThreadpoolCallback(std::move(invoke), ThreadpoolKind::Timer, nullptr, error));
+}
+
+HANDLE GuestKernelContext::CreateThreadpoolCallback(std::function<void(HANDLE, DWORD)> invoke,
+    ThreadpoolKind kind, const RegisteredWaitOptions* registered, DWORD* error)
+{
+    try
+    {
+        auto wait = std::make_shared<ThreadpoolCallback>();
+        wait->invoke = std::move(invoke);
+        wait->kind = kind;
+        if (registered) wait->options = *registered;
+        std::lock_guard<std::mutex> guard(s_dispatcherLock);
+        if (IsStopping()) { SetWin32Error(error, ERROR_OPERATION_ABORTED); return nullptr; }
+        if (kind != ThreadpoolKind::Work && !m_threadpoolDispatcher.joinable())
+            m_threadpoolDispatcher = std::thread([this]() { DispatchThreadpoolTriggers(); });
+        static std::atomic<ULONGLONG> next{0x7a000000u};
+        const auto token = next.fetch_add(1, std::memory_order_relaxed);
+        if (token >= 0x7b000000u) { SetWin32Error(error, ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+        const auto handle = reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(token));
+        m_threadpoolCallbacks.emplace(handle, std::move(wait));
+        SetWin32Error(error, ERROR_SUCCESS);
+        return handle;
+    }
+    catch (const std::bad_alloc&) { SetWin32Error(error, ERROR_NOT_ENOUGH_MEMORY); }
+    catch (const std::system_error&) { SetWin32Error(error, ERROR_NOT_ENOUGH_MEMORY); }
+    return nullptr;
+}
+
+bool GuestKernelContext::SetThreadpoolWait(PTP_WAIT handle, HANDLE target, const FILETIME* due,
+    DWORD* error, bool registered)
+{
+    WaitObjects objects;
+    if (target && !ResolveWaitHandles(1, &target, false, &objects, error)) return false;
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    const auto found = m_threadpoolCallbacks.find(handle);
+    if (found == m_threadpoolCallbacks.end() || found->second->closed || found->second->kind != (registered ? ThreadpoolKind::RegisteredWait : ThreadpoolKind::Wait))
+    { SetWin32Error(error, ERROR_INVALID_HANDLE); return false; }
+    if (IsStopping()) { SetWin32Error(error, ERROR_OPERATION_ABORTED); return false; }
+    if (objects[0] && objects[0]->kind == ObjectKind::Mutex)
+    { SetWin32Error(error, ERROR_INVALID_PARAMETER); return false; }
+    LARGE_INTEGER time{};
+    if (due)
+    {
+        time.LowPart = due->dwLowDateTime;
+        time.HighPart = static_cast<LONG>(due->dwHighDateTime);
+    }
+    const auto wait = found->second;
+    wait->target = std::move(objects[0]);
+    if (registered) wait->deadline = DispatcherDeadline(wait->options.milliseconds);
+    else wait->deadline = due ? DeadlineFromNtTime(time.QuadPart) : (WaitDeadline::max)();
+    s_dispatcherChanged.notify_all();
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
+bool GuestKernelContext::SetThreadpoolTimer(PTP_TIMER handle, const LONGLONG* due, DWORD period, DWORD* error)
+{
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    const auto found = m_threadpoolCallbacks.find(handle);
+    if (found == m_threadpoolCallbacks.end() || found->second->closed || found->second->kind != ThreadpoolKind::Timer)
+    { SetWin32Error(error, ERROR_INVALID_HANDLE); return false; }
+    if (IsStopping()) { SetWin32Error(error, ERROR_OPERATION_ABORTED); return false; }
+    auto& timer = *found->second;
+    timer.timerSet = due != nullptr;
+    timer.deadline = due ? DeadlineFromNtTime(*due) : (WaitDeadline::max)();
+    timer.period = period;
+    s_dispatcherChanged.notify_all();
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
+bool GuestKernelContext::IsThreadpoolTimerSet(PTP_TIMER handle, DWORD* error)
+{
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    const auto found = m_threadpoolCallbacks.find(handle);
+    if (found == m_threadpoolCallbacks.end() || found->second->closed || found->second->kind != ThreadpoolKind::Timer)
+    { SetWin32Error(error, ERROR_INVALID_HANDLE); return false; }
+    SetWin32Error(error, ERROR_SUCCESS);
+    return found->second->timerSet;
+}
+
+bool GuestKernelContext::WaitForThreadpoolCallbacks(PTP_WAIT wait, bool cancelPending, DWORD* error)
+{
+    return WaitForThreadpoolCallbacks(wait, ThreadpoolKind::Wait, cancelPending, error);
+}
+
+bool GuestKernelContext::WaitForThreadpoolCallbacks(PTP_WORK work, bool cancelPending, DWORD* error)
+{
+    return WaitForThreadpoolCallbacks(work, ThreadpoolKind::Work, cancelPending, error);
+}
+
+bool GuestKernelContext::WaitForThreadpoolCallbacks(PTP_TIMER timer, bool cancelPending, DWORD* error)
+{
+    return WaitForThreadpoolCallbacks(timer, ThreadpoolKind::Timer, cancelPending, error);
+}
+
+bool GuestKernelContext::WaitForThreadpoolCallbacks(HANDLE handle, ThreadpoolKind kind, bool cancelPending, DWORD* error)
+{
+    std::unique_lock<std::mutex> guard(s_dispatcherLock);
+    const auto found = m_threadpoolCallbacks.find(handle);
+    if (found == m_threadpoolCallbacks.end() || found->second->closed ||
+        found->second->kind != kind)
+    { SetWin32Error(error, ERROR_INVALID_HANDLE); return false; }
+    const auto wait = found->second;
+    if (cancelPending) ++wait->cancelGeneration;
+    s_dispatcherChanged.wait(guard, [&]() { return (!wait->pending && !wait->active) || IsStopping(); });
+    const DWORD status = IsStopping() ? ERROR_OPERATION_ABORTED : ERROR_SUCCESS;
+    SetWin32Error(error, status);
+    return status == ERROR_SUCCESS;
+}
+
+bool GuestKernelContext::CloseThreadpoolWait(PTP_WAIT handle, DWORD* error)
+{
+    return CloseThreadpoolCallback(handle, ThreadpoolKind::Wait, error);
+}
+
+bool GuestKernelContext::CloseThreadpoolWork(PTP_WORK handle, DWORD* error)
+{
+    return CloseThreadpoolCallback(handle, ThreadpoolKind::Work, error);
+}
+
+bool GuestKernelContext::CloseThreadpoolTimer(PTP_TIMER handle, DWORD* error)
+{
+    return CloseThreadpoolCallback(handle, ThreadpoolKind::Timer, error);
+}
+
+bool GuestKernelContext::SubmitThreadpoolWork(PTP_WORK handle, bool closeAfterSubmit, DWORD* error)
+{
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    const auto found = m_threadpoolCallbacks.find(handle);
+    if (found == m_threadpoolCallbacks.end() || found->second->closed ||
+        found->second->kind != ThreadpoolKind::Work)
+    { SetWin32Error(error, ERROR_INVALID_HANDLE); return false; }
+    if (IsStopping()) { SetWin32Error(error, ERROR_OPERATION_ABORTED); return false; }
+    if (!QueueThreadpoolCallbackLocked(handle, found->second, 0, error)) return false;
+    if (closeAfterSubmit) found->second->closed = true;
+    return true;
+}
+
+bool GuestKernelContext::CloseThreadpoolCallback(HANDLE handle, ThreadpoolKind kind, DWORD* error)
+{
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    const auto found = m_threadpoolCallbacks.find(handle);
+    if (found == m_threadpoolCallbacks.end() || found->second->closed || found->second->kind != kind)
+    { SetWin32Error(error, ERROR_INVALID_HANDLE); return false; }
+    const auto wait = found->second;
+    wait->closed = true;
+    wait->target.reset();
+    wait->deadline = (WaitDeadline::max)();
+    RetireThreadpoolCallbackLocked(handle, *wait);
+    s_dispatcherChanged.notify_all();
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
+DWORD GuestKernelContext::UnregisterThreadpoolWait(PTP_WAIT handle, HANDLE completionEvent)
+{
+    const bool drain = completionEvent == INVALID_HANDLE_VALUE;
+    IoEvent completion;
+    DWORD error = ERROR_SUCCESS;
+    if (!drain && completionEvent && !CaptureIoEvent(completionEvent, completion, &error)) return error;
+    std::unique_lock<std::mutex> guard(s_dispatcherLock);
+    const auto found = m_threadpoolCallbacks.find(handle);
+    if (found == m_threadpoolCallbacks.end() || found->second->closed || found->second->kind != ThreadpoolKind::RegisteredWait)
+        return ERROR_INVALID_HANDLE;
+    const auto wait = found->second;
+    wait->closed = true;
+    wait->target.reset();
+    wait->completion = std::move(completion);
+    if (drain) ++wait->cancelGeneration;
+    RetireThreadpoolCallbackLocked(handle, *wait);
+    s_dispatcherChanged.notify_all();
+    if (drain)
+    {
+        s_dispatcherChanged.wait(guard, [&]() { return (!wait->pending && !wait->active) || IsStopping(); });
+        if (IsStopping()) return ERROR_OPERATION_ABORTED;
+    }
+    return wait->pending || wait->active ? ERROR_IO_PENDING : ERROR_SUCCESS;
+}
+
+void GuestKernelContext::RetireThreadpoolCallbackLocked(HANDLE handle, const ThreadpoolCallback& wait)
+{
+    if (!wait.closed || wait.pending || wait.active) return;
+    const auto& completion = wait.completion.m_object;
+    if (completion && !completion->closed) completion->signaled = true;
+    m_threadpoolCallbacks.erase(handle);
+}
+
+bool GuestKernelContext::QueueThreadpoolCallbackLocked(HANDLE handle,
+    const std::shared_ptr<ThreadpoolCallback>& callback, DWORD result, DWORD* error)
+{
+    auto job = std::unique_ptr<ThreadpoolCallbackJob>(new (std::nothrow) ThreadpoolCallbackJob{
+        this, callback, handle, result, callback->cancelGeneration});
+    if (!job) { SetWin32Error(error, ERROR_NOT_ENOUGH_MEMORY); return false; }
+    if (!::TrySubmitThreadpoolCallback(&RunThreadpoolCallbackJob, job.get(), nullptr))
+    { SetWin32Error(error, ::GetLastError()); return false; }
+    job.release();
+    ++callback->pending;
+    ++m_threadpoolJobs;
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
+void CALLBACK GuestKernelContext::RunThreadpoolCallbackJob(PTP_CALLBACK_INSTANCE, void* context)
+{
+    std::unique_ptr<ThreadpoolCallbackJob> job(static_cast<ThreadpoolCallbackJob*>(context));
+    auto& kernel = *job->kernel;
+    auto& wait = *job->wait;
+    bool run;
+    {
+        std::lock_guard<std::mutex> guard(s_dispatcherLock);
+        --wait.pending;
+        run = !kernel.IsStopping() && job->generation == wait.cancelGeneration;
+        if (run) ++wait.active;
+        if (wait.kind == ThreadpoolKind::RegisteredWait && wait.options.repeat) s_dispatcherChanged.notify_all();
+    }
+    if (run)
+    {
+        try { wait.invoke(job->handle, job->result); }
+        catch (...) { }
+    }
+    {
+        std::lock_guard<std::mutex> guard(s_dispatcherLock);
+        if (run) --wait.active;
+        kernel.RetireThreadpoolCallbackLocked(job->handle, wait);
+        --kernel.m_threadpoolJobs;
+        s_dispatcherChanged.notify_all();
+    }
+}
+
+void GuestKernelContext::DispatchThreadpoolTriggers()
+{
+    std::unique_lock<std::mutex> guard(s_dispatcherLock);
+    while (!IsStopping())
+    {
+        const auto now = std::chrono::steady_clock::now();
+        auto next = (WaitDeadline::max)();
+        for (const auto& entry : m_threadpoolCallbacks)
+        {
+            auto& wait = *entry.second;
+            if (wait.kind == ThreadpoolKind::Timer)
+            {
+                if (wait.deadline <= now)
+                {
+                    if (!QueueThreadpoolCallbackLocked(entry.first, entry.second, 0, nullptr))
+                    {
+                        next = (std::min)(next, now + std::chrono::milliseconds(10));
+                        continue;
+                    }
+                    wait.deadline = wait.period
+                        ? now + std::chrono::milliseconds(wait.period) : (WaitDeadline::max)();
+                }
+                next = (std::min)(next, wait.deadline);
+                continue;
+            }
+            const auto target = wait.target;
+            if (!target || (wait.kind == ThreadpoolKind::RegisteredWait && wait.pending)) continue;
+            if (target->closed)
+            {
+                wait.target.reset();
+                continue;
+            }
+            if (target->timer) RefreshWaitableTimerLocked(*target, now);
+            const bool ready = IsWaitReady(*target, std::this_thread::get_id());
+            if (!ready && wait.deadline > now)
+            {
+                next = (std::min)(next, wait.deadline);
+                if (target->nativeWait && !target->nativeWait->armed)
+                {
+                    target->nativeWait->armed = true;
+                    ::SetThreadpoolWait(target->nativeWait->wait, target->nativeWait->handle, nullptr);
+                }
+                continue;
+            }
+
+            if (!QueueThreadpoolCallbackLocked(entry.first, entry.second,
+                ready ? WAIT_OBJECT_0 : WAIT_TIMEOUT, nullptr))
+            {
+                next = (std::min)(next, now + std::chrono::milliseconds(10));
+                continue;
+            }
+            if (ready)
+            {
+                WaitObjects objects;
+                objects[0] = target;
+                AcquireWaitObjects(objects, 0, 1, false, std::this_thread::get_id(), nullptr);
+            }
+            if (wait.kind == ThreadpoolKind::RegisteredWait && wait.options.repeat)
+                wait.deadline = DispatcherDeadline(wait.options.milliseconds);
+            else
+                wait.target.reset();
+        }
+        if (next == (WaitDeadline::max)()) s_dispatcherChanged.wait(guard);
+        else s_dispatcherChanged.wait_until(guard, next);
+    }
+}
+
+void GuestKernelContext::StopThreadpoolCallbacks()
+{
+    BeginShutdown();
+    if (m_threadpoolDispatcher.joinable()) m_threadpoolDispatcher.join();
+    std::unique_lock<std::mutex> guard(s_dispatcherLock);
+    s_dispatcherChanged.wait(guard, [&]() { return !m_threadpoolJobs; });
+    m_threadpoolCallbacks.clear();
+}
+
 bool GuestKernelContext::HandleFlags(HANDLE guestHandle, DWORD* flags, DWORD mask, bool set, DWORD* win32Error)
 {
     constexpr DWORD validFlags = HandleInherit | HandleProtectFromClose;
@@ -2020,8 +2440,8 @@ void GuestKernelContext::ReleaseHandle(const std::shared_ptr<ObjectRecord>& obje
 void GuestKernelContext::CloseAll()
 {
     BeginShutdown();
+    StopThreadpoolCallbacks();
     CancelNativeEventWaits();
-    m_timers.StopAll();
     { std::lock_guard<std::mutex> guard(m_traceLock); m_traceProviders.clear(); }
     m_console.CloseHandles();
     m_pipes.CloseAll();

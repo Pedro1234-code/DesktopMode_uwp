@@ -342,20 +342,373 @@ PVOID WINAPI BridgeResolveDelayLoadedAPI(PVOID parent,PCIMAGE_DELAYLOAD_DESCRIPT
     if(systemHook){void* result=nullptr;if(InvokeCrtFunction<void*>(&result,systemHook,library,proc))return result;}
     return nullptr;
 }
-struct GuestTimerInvocation {PTP_TIMER_CALLBACK callback;void* context;PTP_TIMER timer;};
-DWORD WINAPI InvokeGuestTimerCallback(void* value){auto invocation=static_cast<GuestTimerInvocation*>(value);invocation->callback(nullptr,invocation->context,invocation->timer);return 0;}
-PTP_TIMER WINAPI BridgeCreateThreadpoolTimer(PTP_TIMER_CALLBACK callback,PVOID context,PTP_CALLBACK_ENVIRON environment){
-    auto kernel=CurrentGuestKernelContext();auto runtime=CurrentGuestRuntime();
-    if(!callback||!kernel||!runtime||environment){SetGuestLastError(environment?ERROR_NOT_SUPPORTED:ERROR_INVALID_PARAMETER);return nullptr;}
-    try{auto handle=kernel->Timers().Create(callback,context,[kernel,runtime](PTP_TIMER_CALLBACK function,void* argument,PTP_TIMER timer){
-        GuestTimerInvocation invocation{function,argument,timer};DWORD error=0;
-        HANDLE thread=runtime->LaunchThread(0,&InvokeGuestTimerCallback,&invocation,0,nullptr,&error);
-        if(thread){kernel->WaitForSingleObject(thread,INFINITE,&error);kernel->CloseHandle(thread,&error);}
-    });SetGuestLastError(handle?0:ERROR_INVALID_HANDLE);return handle;}catch(...){SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY);return nullptr;}
+struct GuestWaitInvocation
+{
+    PTP_WAIT_CALLBACK callback;
+    void* context;
+    PTP_WAIT wait;
+    DWORD result;
+};
+
+thread_local HANDLE g_activeGuestThreadpoolCallback = nullptr;
+
+DWORD WINAPI InvokeGuestWaitCallback(void* value)
+{
+    const auto invocation = static_cast<GuestWaitInvocation*>(value);
+    g_activeGuestThreadpoolCallback = invocation->wait;
+    invocation->callback(nullptr, invocation->context, invocation->wait, invocation->result);
+    g_activeGuestThreadpoolCallback = nullptr;
+    return 0;
 }
-void WINAPI BridgeSetThreadpoolTimer(PTP_TIMER timer,PFILETIME due,DWORD period,DWORD){auto kernel=CurrentGuestKernelContext();FILETIME copy{};if(due&&!CopyConsoleBytes(&copy,due,sizeof(copy))){SetGuestLastError(ERROR_NOACCESS);return;}SetGuestLastError(kernel&&kernel->Timers().Set(timer,due?&copy:nullptr,period)?0:ERROR_INVALID_HANDLE);}
-void WINAPI BridgeWaitForThreadpoolTimerCallbacks(PTP_TIMER timer,BOOL cancel){auto kernel=CurrentGuestKernelContext();SetGuestLastError(kernel&&kernel->Timers().Wait(timer,cancel!=FALSE)?0:ERROR_INVALID_HANDLE);}
-void WINAPI BridgeCloseThreadpoolTimer(PTP_TIMER timer){auto kernel=CurrentGuestKernelContext();SetGuestLastError(kernel&&kernel->Timers().Close(timer)?0:ERROR_INVALID_HANDLE);}
+
+void InvokeGuestThreadpoolWorker(GuestRuntime& runtime, GuestKernelContext& kernel,
+    LPTHREAD_START_ROUTINE entry, void* context)
+{
+    DWORD status = ERROR_SUCCESS;
+    const HANDLE thread = runtime.LaunchThread(0, entry, context, 0, nullptr, &status);
+    if (!thread) return;
+    kernel.WaitForSingleObject(thread, INFINITE, &status);
+    kernel.CloseHandle(thread, nullptr);
+}
+
+struct GuestTimerInvocation
+{
+    PTP_TIMER_CALLBACK callback;
+    void* context;
+    PTP_TIMER timer;
+};
+
+DWORD WINAPI InvokeGuestTimerCallback(void* value)
+{
+    const auto invocation = static_cast<GuestTimerInvocation*>(value);
+    g_activeGuestThreadpoolCallback = invocation->timer;
+    invocation->callback(nullptr, invocation->context, invocation->timer);
+    g_activeGuestThreadpoolCallback = nullptr;
+    return 0;
+}
+
+PTP_TIMER WINAPI BridgeCreateThreadpoolTimer(PTP_TIMER_CALLBACK callback, void* context,
+    PTP_CALLBACK_ENVIRON environment)
+{
+    const auto runtime = CurrentGuestRuntime();
+    const auto kernel = CurrentGuestKernelContext();
+    if (!callback || !kernel || !runtime || environment)
+    {
+        SetGuestLastError(environment ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER);
+        return nullptr;
+    }
+    try
+    {
+        DWORD error = ERROR_SUCCESS;
+        const auto timer = kernel->CreateThreadpoolTimer([runtime, kernel, callback, context](HANDLE handle, DWORD)
+        {
+            GuestTimerInvocation invocation{callback, context, reinterpret_cast<PTP_TIMER>(handle)};
+            InvokeGuestThreadpoolWorker(*runtime, *kernel, &InvokeGuestTimerCallback, &invocation);
+        }, &error);
+        if (!timer) SetGuestLastError(error);
+        return timer;
+    }
+    catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+}
+
+void WINAPI BridgeSetThreadpoolTimer(PTP_TIMER timer, PFILETIME due, DWORD period, DWORD)
+{
+    FILETIME copy{};
+    if (due && !CopyConsoleBytes(&copy, due, sizeof(copy)))
+    { SetGuestLastError(ERROR_NOACCESS); return; }
+    LARGE_INTEGER time{};
+    time.LowPart = copy.dwLowDateTime;
+    time.HighPart = static_cast<LONG>(copy.dwHighDateTime);
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    if (!kernel || !kernel->SetThreadpoolTimer(timer, due ? &time.QuadPart : nullptr, period, &error))
+        SetGuestLastError(error);
+}
+
+BOOL WINAPI BridgeIsThreadpoolTimerSet(PTP_TIMER timer)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    const bool armed = kernel && kernel->IsThreadpoolTimerSet(timer, &error);
+    if (error) SetGuestLastError(error);
+    return armed;
+}
+
+void WINAPI BridgeWaitForThreadpoolTimerCallbacks(PTP_TIMER timer, BOOL cancel)
+{
+    if (timer && timer == g_activeGuestThreadpoolCallback)
+    { SetGuestLastError(ERROR_POSSIBLE_DEADLOCK); return; }
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    if (!kernel || !kernel->WaitForThreadpoolCallbacks(timer, cancel != FALSE, &error))
+        SetGuestLastError(error);
+}
+
+void WINAPI BridgeCloseThreadpoolTimer(PTP_TIMER timer)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    if (!kernel || !kernel->CloseThreadpoolTimer(timer, &error)) SetGuestLastError(error);
+}
+
+PTP_WAIT WINAPI BridgeCreateThreadpoolWait(PTP_WAIT_CALLBACK callback, void* context, PTP_CALLBACK_ENVIRON environment)
+{
+    const auto runtime = CurrentGuestRuntime();
+    const auto kernel = CurrentGuestKernelContext();
+    if (!callback || !runtime || !kernel || environment)
+    {
+        SetGuestLastError(environment ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER);
+        return nullptr;
+    }
+    try
+    {
+        DWORD error = ERROR_SUCCESS;
+        const auto wait = kernel->CreateThreadpoolWait([runtime, kernel, callback, context](HANDLE handle, DWORD result)
+        {
+            GuestWaitInvocation invocation{callback, context, reinterpret_cast<PTP_WAIT>(handle), result};
+            InvokeGuestThreadpoolWorker(*runtime, *kernel, &InvokeGuestWaitCallback, &invocation);
+        }, &error);
+        if (!wait) SetGuestLastError(error);
+        return wait;
+    }
+    catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+}
+
+void WINAPI BridgeSetThreadpoolWait(PTP_WAIT wait, HANDLE target, PFILETIME due)
+{
+    FILETIME captured{};
+    if (target && due && !CopyConsoleBytes(&captured, due, sizeof(captured)))
+    { SetGuestLastError(ERROR_NOACCESS); return; }
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    if (!kernel || !kernel->SetThreadpoolWait(wait, target, target && due ? &captured : nullptr, &error))
+        SetGuestLastError(error);
+}
+
+void WINAPI BridgeWaitForThreadpoolWaitCallbacks(PTP_WAIT wait, BOOL cancel)
+{
+    if (wait && wait == g_activeGuestThreadpoolCallback)
+    { SetGuestLastError(ERROR_POSSIBLE_DEADLOCK); return; }
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    if (!kernel || !kernel->WaitForThreadpoolCallbacks(wait, cancel != FALSE, &error))
+        SetGuestLastError(error);
+}
+
+void WINAPI BridgeCloseThreadpoolWait(PTP_WAIT wait)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    if (!kernel || !kernel->CloseThreadpoolWait(wait, &error)) SetGuestLastError(error);
+}
+
+struct GuestRegisteredWaitInvocation
+{
+    WAITORTIMERCALLBACK callback;
+    void* context;
+    PTP_WAIT wait;
+    BOOLEAN timedOut;
+};
+
+DWORD WINAPI InvokeGuestRegisteredWaitCallback(void* value)
+{
+    const auto invocation = static_cast<GuestRegisteredWaitInvocation*>(value);
+    g_activeGuestThreadpoolCallback = invocation->wait;
+    invocation->callback(invocation->context, invocation->timedOut);
+    g_activeGuestThreadpoolCallback = nullptr;
+    return 0;
+}
+
+HANDLE WINAPI BridgeRegisterWaitForSingleObjectEx(HANDLE target, WAITORTIMERCALLBACK callback,
+    void* context, ULONG milliseconds, ULONG flags)
+{
+    constexpr ULONG Supported = WT_EXECUTEONLYONCE | WT_EXECUTELONGFUNCTION | WT_EXECUTEINIOTHREAD;
+    const auto runtime = CurrentGuestRuntime();
+    const auto kernel = CurrentGuestKernelContext();
+    if (!target || !callback || !runtime || !kernel || (flags & ~Supported))
+    {
+        SetGuestLastError((flags & ~Supported) ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER);
+        return nullptr;
+    }
+    try
+    {
+        const GuestKernelContext::RegisteredWaitOptions options{milliseconds, !(flags & WT_EXECUTEONLYONCE)};
+        DWORD error = ERROR_SUCCESS;
+        const auto wait = kernel->CreateThreadpoolWait([runtime, kernel, callback, context](HANDLE handle, DWORD result)
+        {
+            GuestRegisteredWaitInvocation invocation{
+                callback, context, reinterpret_cast<PTP_WAIT>(handle), static_cast<BOOLEAN>(result == WAIT_TIMEOUT)};
+            InvokeGuestThreadpoolWorker(*runtime, *kernel, &InvokeGuestRegisteredWaitCallback, &invocation);
+        }, &error, &options);
+        if (wait)
+        {
+            if (kernel->SetThreadpoolWait(wait, target, nullptr, &error, true)) return wait;
+            kernel->UnregisterThreadpoolWait(wait, nullptr);
+        }
+        SetGuestLastError(error);
+        return nullptr;
+    }
+    catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+}
+
+BOOL WINAPI BridgeRegisterWaitForSingleObject(PHANDLE output, HANDLE target, WAITORTIMERCALLBACK callback,
+    void* context, ULONG milliseconds, ULONG flags)
+{
+    const HANDLE empty = nullptr;
+    if (!output) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!CopyConsoleBytes(output, &empty, sizeof(empty)))
+    { SetGuestLastError(ERROR_NOACCESS); return FALSE; }
+    const HANDLE wait = BridgeRegisterWaitForSingleObjectEx(target, callback, context, milliseconds, flags);
+    if (!wait) return FALSE;
+    if (CopyConsoleBytes(output, &wait, sizeof(wait))) return TRUE;
+    CurrentGuestKernelContext()->UnregisterThreadpoolWait(reinterpret_cast<PTP_WAIT>(wait), INVALID_HANDLE_VALUE);
+    SetGuestLastError(ERROR_NOACCESS);
+    return FALSE;
+}
+
+BOOL WINAPI BridgeUnregisterWaitEx(HANDLE handle, HANDLE completion)
+{
+    const auto wait = reinterpret_cast<PTP_WAIT>(handle);
+    if (wait && wait == g_activeGuestThreadpoolCallback && completion == INVALID_HANDLE_VALUE)
+    { SetGuestLastError(ERROR_POSSIBLE_DEADLOCK); return FALSE; }
+    const auto kernel = CurrentGuestKernelContext();
+    const DWORD error = kernel ? kernel->UnregisterThreadpoolWait(wait, completion) : ERROR_INVALID_HANDLE;
+    if (error) SetGuestLastError(error);
+    return error == ERROR_SUCCESS;
+}
+
+BOOL WINAPI BridgeUnregisterWait(HANDLE wait)
+{
+    return BridgeUnregisterWaitEx(wait, nullptr);
+}
+
+struct GuestThreadpoolWorkInvocation
+{
+    PTP_WORK_CALLBACK callback;
+    void* context;
+    PTP_WORK work;
+};
+
+DWORD WINAPI InvokeGuestWorkCallback(void* value)
+{
+    const auto invocation = static_cast<GuestThreadpoolWorkInvocation*>(value);
+    g_activeGuestThreadpoolCallback = invocation->work;
+    invocation->callback(nullptr, invocation->context, invocation->work);
+    g_activeGuestThreadpoolCallback = nullptr;
+    return 0;
+}
+
+PTP_WORK WINAPI BridgeCreateThreadpoolWork(PTP_WORK_CALLBACK callback, void* context,
+    PTP_CALLBACK_ENVIRON environment)
+{
+    const auto runtime = CurrentGuestRuntime();
+    const auto kernel = CurrentGuestKernelContext();
+    if (!callback || !runtime || !kernel || environment)
+    {
+        SetGuestLastError(environment ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER);
+        return nullptr;
+    }
+    try
+    {
+        DWORD error = ERROR_SUCCESS;
+        const auto work = kernel->CreateThreadpoolWork([runtime, kernel, callback, context](HANDLE handle, DWORD)
+        {
+            GuestThreadpoolWorkInvocation invocation{callback, context, reinterpret_cast<PTP_WORK>(handle)};
+            InvokeGuestThreadpoolWorker(*runtime, *kernel, &InvokeGuestWorkCallback, &invocation);
+        }, &error);
+        if (!work) SetGuestLastError(error);
+        return work;
+    }
+    catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+}
+
+void WINAPI BridgeSubmitThreadpoolWork(PTP_WORK work)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    if (!kernel || !kernel->SubmitThreadpoolWork(work, false, &error)) SetGuestLastError(error);
+}
+
+void WINAPI BridgeWaitForThreadpoolWorkCallbacks(PTP_WORK work, BOOL cancel)
+{
+    if (work && work == g_activeGuestThreadpoolCallback)
+    { SetGuestLastError(ERROR_POSSIBLE_DEADLOCK); return; }
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    if (!kernel || !kernel->WaitForThreadpoolCallbacks(work, cancel != FALSE, &error))
+        SetGuestLastError(error);
+}
+
+void WINAPI BridgeCloseThreadpoolWork(PTP_WORK work)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    if (!kernel || !kernel->CloseThreadpoolWork(work, &error)) SetGuestLastError(error);
+}
+
+template<typename Callback>
+BOOL SubmitGuestThreadpoolOnce(Callback callback)
+{
+    const auto runtime = CurrentGuestRuntime();
+    const auto kernel = CurrentGuestKernelContext();
+    if (!runtime || !kernel) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    try
+    {
+        DWORD error = ERROR_SUCCESS;
+        const auto work = kernel->CreateThreadpoolWork([runtime, kernel, callback](HANDLE, DWORD)
+        {
+            callback(*runtime, *kernel);
+        }, &error);
+        if (work && kernel->SubmitThreadpoolWork(work, true, &error)) return TRUE;
+        if (work) kernel->CloseThreadpoolWork(work, nullptr);
+        SetGuestLastError(error);
+    }
+    catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); }
+    return FALSE;
+}
+
+struct GuestSimpleCallbackInvocation
+{
+    PTP_SIMPLE_CALLBACK callback;
+    void* context;
+};
+
+DWORD WINAPI InvokeGuestSimpleCallback(void* value)
+{
+    const auto invocation = static_cast<GuestSimpleCallbackInvocation*>(value);
+    invocation->callback(nullptr, invocation->context);
+    return 0;
+}
+
+BOOL WINAPI BridgeTrySubmitThreadpoolCallback(PTP_SIMPLE_CALLBACK callback, void* context,
+    PTP_CALLBACK_ENVIRON environment)
+{
+    if (!callback || environment)
+    {
+        SetGuestLastError(environment ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return SubmitGuestThreadpoolOnce([callback, context](GuestRuntime& runtime, GuestKernelContext& kernel)
+    {
+        GuestSimpleCallbackInvocation invocation{callback, context};
+        InvokeGuestThreadpoolWorker(runtime, kernel, &InvokeGuestSimpleCallback, &invocation);
+    });
+}
+
+BOOL WINAPI BridgeQueueUserWorkItem(LPTHREAD_START_ROUTINE callback, void* context, ULONG flags)
+{
+    constexpr ULONG Supported = WT_EXECUTELONGFUNCTION | WT_EXECUTEINIOTHREAD;
+    if (!callback || (flags & ~Supported))
+    {
+        SetGuestLastError((flags & ~Supported) ? ERROR_NOT_SUPPORTED : ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return SubmitGuestThreadpoolOnce([callback, context](GuestRuntime& runtime, GuestKernelContext& kernel)
+    {
+        InvokeGuestThreadpoolWorker(runtime, kernel, callback, context);
+    });
+}
+
 HANDLE WINAPI BridgeOpenThread(DWORD access, BOOL inherit, DWORD id)
 {
     auto kernel = CurrentGuestKernelContext();
@@ -418,8 +771,20 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("DelayLoadFailureHook",BridgeDelayLoadFailureHook)
     KERNEL_EXTRA("CreateThreadpoolTimer",BridgeCreateThreadpoolTimer)
     KERNEL_EXTRA("SetThreadpoolTimer",BridgeSetThreadpoolTimer)
+    KERNEL_EXTRA("IsThreadpoolTimerSet",BridgeIsThreadpoolTimerSet)
     KERNEL_EXTRA("WaitForThreadpoolTimerCallbacks",BridgeWaitForThreadpoolTimerCallbacks)
     KERNEL_EXTRA("CloseThreadpoolTimer",BridgeCloseThreadpoolTimer)
+    KERNEL_EXTRA("WaitForThreadpoolWorkCallbacks",BridgeWaitForThreadpoolWorkCallbacks)
+    KERNEL_EXTRA("TrySubmitThreadpoolCallback",BridgeTrySubmitThreadpoolCallback)
+    KERNEL_EXTRA("QueueUserWorkItem",BridgeQueueUserWorkItem)
+    KERNEL_EXTRA("CreateThreadpoolWait",BridgeCreateThreadpoolWait)
+    KERNEL_EXTRA("SetThreadpoolWait",BridgeSetThreadpoolWait)
+    KERNEL_EXTRA("WaitForThreadpoolWaitCallbacks",BridgeWaitForThreadpoolWaitCallbacks)
+    KERNEL_EXTRA("CloseThreadpoolWait",BridgeCloseThreadpoolWait)
+    KERNEL_EXTRA("RegisterWaitForSingleObject",BridgeRegisterWaitForSingleObject)
+    KERNEL_EXTRA("RegisterWaitForSingleObjectEx",BridgeRegisterWaitForSingleObjectEx)
+    KERNEL_EXTRA("UnregisterWait",BridgeUnregisterWait)
+    KERNEL_EXTRA("UnregisterWaitEx",BridgeUnregisterWaitEx)
     KERNEL_EXTRA("OpenThread",BridgeOpenThread)
     KERNEL_EXTRA("CreateProcessAsUserW",BridgeCreateProcessAsUserW)
     KERNEL_EXTRA("InitializeProcThreadAttributeList",BridgeInitializeProcThreadAttributeList)

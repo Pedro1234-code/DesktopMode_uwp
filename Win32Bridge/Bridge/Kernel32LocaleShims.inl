@@ -451,13 +451,6 @@ int WINAPI Win32Bridge::Bridge::BridgeFoldStringW(
     return count;
 }
 
-BOOL WINAPI Win32Bridge::Bridge::BridgeHeapSetInformation(
-    HANDLE, HEAP_INFORMATION_CLASS, PVOID, SIZE_T)
-{
-    SetGuestLastError(ERROR_SUCCESS);
-    return TRUE;
-}
-
 int WINAPI Win32Bridge::Bridge::BridgeMulDiv(int number, int numerator, int denominator)
 {
     if (denominator == 0) return -1;

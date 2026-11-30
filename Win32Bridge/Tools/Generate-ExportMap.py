@@ -75,6 +75,10 @@ def extract_bindings(include_generated=True):
 
     for libraries, (file, name) in SINGLE.items():
         scan(libraries, resolver(file, name))
+    registry = resolver("Advapi32Shims.cpp", "ResolveAdvapi32Import")
+    kernel_registry = registry.split("kernelRegistryExports[] =", 1)[1].split("};", 1)[0]
+    for name in re.findall(r'\{L"([^"]+)"', kernel_registry):
+        add("advapi32.dll kernel32.dll kernelbase.dll", name, insensitive=True)
     branches("CryptoShims.cpp", "ResolveCryptoImport", {"bcrypt.dll", "advapi32.dll", "imm32.dll", "crypt32.dll"})
     branches("Win32Shims.cpp", "ResolveAuxiliaryImport", {"winspool.drv", "shlwapi.dll", "dwmapi.dll",
              "sensapi.dll", "dbghelp.dll", "wintrust.dll", "wininet.dll"}, "#include")
@@ -92,13 +96,26 @@ def extract_bindings(include_generated=True):
         add("psapi.dll", name)
         add("kernel32.dll kernelbase.dll ntdll.dll", "K32" + name)
     scan("kernel32.dll kernelbase.dll ntdll.dll", kernel)
-    for name in ("GetCompressedFileSizeA", "GetCompressedFileSizeW", "SetFileTime"):
+    for name in ("GetCompressedFileSizeA", "GetCompressedFileSizeW", "SetFileTime", "HeapSetInformation",
+                 "CreateThreadpoolWork"):
         add("kernel32.dll kernelbase.dll", name, "limited", insensitive=True)
     scan("kernel32.dll kernelbase.dll", resolver("ExtendedKernelShims.inl", "ResolveExtendedKernelImport"))
+    for name in ("CreateThreadpoolWait", "RegisterWaitForSingleObject", "RegisterWaitForSingleObjectEx",
+                 "TrySubmitThreadpoolCallback", "QueueUserWorkItem", "CreateThreadpoolTimer"):
+        add("kernel32.dll kernelbase.dll", name, "limited")
     native = resolver("NativeGuestShims.inl", "ResolveNativeGuestImport")
     advapi, ntdll = native.split("#define NATIVE_EXPORT", 1)
     scan("advapi32.dll", advapi)
     scan("ntdll.dll", ntdll)
+    add("ntdll.dll", "RtlCreateHeap", "limited")
+    for prefix in ("Nt", "Zw"):
+        for name in ("OpenKeyEx", "CreateKey", "QueryKey", "EnumerateKey",
+                     "QueryAttributesFile", "QueryFullAttributesFile"):
+            add("ntdll.dll", prefix + name, "limited")
+    for name in ("NtQueryInformationProcess", "NtQueryInformationThread", "ZwQueryInformationThread",
+                 "RtlRegisterWait", "TpAllocWait", "RtlQueueWorkItem", "TpAllocWork", "TpSimpleTryPost",
+                 "TpAllocTimer"):
+        add("ntdll.dll", name, "limited")
     add("advapi32.dll", "LookupAccountSidW", "limited")
 
     ole, automation = resolver("OleShims.cpp", "ResolveOleImport").split('else if (Name(symbol.library, L"oleaut32.dll"))', 1)

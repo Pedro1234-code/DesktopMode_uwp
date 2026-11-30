@@ -4,14 +4,14 @@ Static source audit. The generator uses ReactOS specifications and AMD64 unwind 
 
 | Library | Exports | Binding | Existing limited | Generated typed | Diagnostic only | Pending forwarder | Data | Unclassified | Diagnostic coverage |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 31301 | 2796 | 75 | 4 | 23980 | 704 | 378 | 3364 | 85.8% |
+| **Total** | 31301 | 3070 | 111 | 4 | 23670 | 704 | 378 | 3364 | 85.8% |
 | `acledit.dll` | 8 | 0 | 0 | 0 | 8 | 0 | 0 | 0 | 100.0% |
 | `aclui.dll` | 4 | 0 | 0 | 0 | 3 | 0 | 1 | 0 | 75.0% |
 | `activeds.dll` | 29 | 0 | 0 | 0 | 28 | 1 | 0 | 0 | 96.6% |
 | `actxprxy.dll` | 5 | 0 | 0 | 0 | 5 | 0 | 0 | 0 | 100.0% |
 | `adsldp.dll` | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 100.0% |
 | `adsldpc.dll` | 175 | 0 | 0 | 0 | 132 | 0 | 0 | 43 | 75.4% |
-| `advapi32.dll` | 806 | 56 | 1 | 0 | 721 | 22 | 0 | 6 | 96.5% |
+| `advapi32.dll` | 806 | 76 | 1 | 0 | 701 | 22 | 0 | 6 | 96.5% |
 | `advpack.dll` | 84 | 0 | 0 | 0 | 84 | 0 | 0 | 0 | 100.0% |
 | `amstream.dll` | 4 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 100.0% |
 | `apphelp.dll` | 195 | 0 | 0 | 0 | 177 | 0 | 0 | 18 | 90.8% |
@@ -113,8 +113,8 @@ Static source audit. The generator uses ReactOS specifications and AMD64 unwind 
 | `jscript.dll` | 4 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 100.0% |
 | `jsproxy.dll` | 6 | 0 | 0 | 0 | 6 | 0 | 0 | 0 | 100.0% |
 | `kerberos.dll` | 10 | 0 | 0 | 0 | 9 | 0 | 0 | 1 | 90.0% |
-| `kernel32.dll` | 1387 | 457 | 13 | 4 | 884 | 5 | 0 | 24 | 97.9% |
-| `kernelbase.dll` | 626 | 295 | 1 | 0 | 318 | 0 | 0 | 12 | 98.1% |
+| `kernel32.dll` | 1387 | 495 | 21 | 4 | 838 | 5 | 0 | 24 | 97.9% |
+| `kernelbase.dll` | 626 | 302 | 7 | 0 | 305 | 0 | 0 | 12 | 98.1% |
 | `ksuser.dll` | 4 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 100.0% |
 | `ktmw32.dll` | 44 | 0 | 0 | 0 | 44 | 0 | 0 | 0 | 100.0% |
 | `loadperf.dll` | 14 | 0 | 0 | 0 | 6 | 0 | 0 | 8 | 42.9% |
@@ -184,7 +184,7 @@ Static source audit. The generator uses ReactOS specifications and AMD64 unwind 
 | `netprofm.dll` | 6 | 0 | 0 | 0 | 5 | 0 | 0 | 1 | 83.3% |
 | `newdev.dll` | 18 | 0 | 0 | 0 | 18 | 0 | 0 | 0 | 100.0% |
 | `normaliz.dll` | 5 | 0 | 0 | 0 | 5 | 0 | 0 | 0 | 100.0% |
-| `ntdll.dll` | 1992 | 116 | 0 | 0 | 1857 | 0 | 5 | 14 | 99.0% |
+| `ntdll.dll` | 1992 | 151 | 22 | 0 | 1800 | 0 | 5 | 14 | 99.0% |
 | `ntdsapi.dll` | 113 | 0 | 0 | 0 | 105 | 0 | 0 | 8 | 92.9% |
 | `ntoskrnl.exe` | 2112 | 0 | 0 | 0 | 2047 | 0 | 58 | 7 | 96.9% |
 | `ntprint.dll` | 60 | 0 | 0 | 0 | 3 | 0 | 0 | 57 | 5.0% |
@@ -206,7 +206,7 @@ Static source audit. The generator uses ReactOS specifications and AMD64 unwind 
 | `printui.dll` | 31 | 0 | 0 | 0 | 20 | 0 | 0 | 11 | 64.5% |
 | `prntvpt.dll` | 27 | 0 | 0 | 0 | 0 | 0 | 0 | 27 | 0.0% |
 | `propsys.dll` | 254 | 0 | 0 | 0 | 249 | 0 | 0 | 5 | 98.0% |
-| `psapi.dll` | 27 | 7 | 0 | 0 | 20 | 0 | 0 | 0 | 100.0% |
+| `psapi.dll` | 27 | 10 | 0 | 0 | 17 | 0 | 0 | 0 | 100.0% |
 | `pstorec.dll` | 6 | 0 | 0 | 0 | 5 | 0 | 0 | 1 | 83.3% |
 | `pwrshplugin.dll` | 10 | 0 | 0 | 0 | 0 | 0 | 0 | 10 | 0.0% |
 | `qasf.dll` | 4 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 100.0% |
@@ -244,10 +244,10 @@ Static source audit. The generator uses ReactOS specifications and AMD64 unwind 
 | `sfc.dll` | 16 | 0 | 0 | 0 | 8 | 8 | 0 | 0 | 50.0% |
 | `sfc_os.dll` | 18 | 0 | 0 | 0 | 10 | 0 | 0 | 8 | 55.6% |
 | `shdocvw.dll` | 125 | 0 | 0 | 0 | 35 | 89 | 0 | 1 | 28.0% |
-| `shell32.dll` | 650 | 36 | 0 | 0 | 397 | 130 | 0 | 87 | 66.6% |
+| `shell32.dll` | 650 | 67 | 0 | 0 | 366 | 130 | 0 | 87 | 66.6% |
 | `shfolder.dll` | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 100.0% |
 | `shimeng.dll` | 11 | 0 | 0 | 0 | 9 | 2 | 0 | 0 | 81.8% |
-| `shlwapi.dll` | 925 | 183 | 0 | 0 | 636 | 92 | 0 | 14 | 88.5% |
+| `shlwapi.dll` | 925 | 323 | 0 | 0 | 496 | 92 | 0 | 14 | 88.5% |
 | `slc.dll` | 42 | 0 | 0 | 0 | 9 | 33 | 0 | 0 | 21.4% |
 | `snmpapi.dll` | 38 | 0 | 0 | 0 | 33 | 0 | 0 | 5 | 86.8% |
 | `softpub.dll` | 24 | 0 | 0 | 0 | 24 | 0 | 0 | 0 | 100.0% |

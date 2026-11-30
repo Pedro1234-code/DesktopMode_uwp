@@ -180,6 +180,8 @@
     <ClInclude Include="Bridge\Advapi32Shims.h" />
     <ClInclude Include="Bridge\CommonControlsShims.h" />
     <ClInclude Include="Bridge\PropertySheetShims.inl" />
+    <ClInclude Include="Bridge\ShellStringShims.inl" />
+    <ClInclude Include="Bridge\ShellRegistryShims.inl" />
     <ClInclude Include="Bridge\Comdlg32Shims.h" />
     <ClInclude Include="Bridge\FileDialogCom.inl" />
     <ClInclude Include="Bridge\DialogResources.h" />

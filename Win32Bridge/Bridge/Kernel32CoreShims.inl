@@ -416,8 +416,8 @@ LPVOID WINAPI BridgeHeapReAlloc(
     if (!CheckGuestHeapFlags(heap, flags,
         HEAP_ZERO_MEMORY | HEAP_GENERATE_EXCEPTIONS | HEAP_REALLOC_IN_PLACE_ONLY))
         return nullptr;
-    const auto native = RetainGuestHeap(heap);
-    return native ? ::HeapReAlloc(native.get(), flags, memory, bytes) : nullptr;
+    auto native = RetainGuestHeap(heap);
+    return native ? CallGuestHeapAllocator(&native, flags, memory, bytes) : nullptr;
 }
 
 SIZE_T WINAPI BridgeHeapSize(
@@ -634,31 +634,6 @@ BOOL WINAPI BridgeGetCPInfo(UINT codePage, LPCPINFO information)
 
 namespace
 {
-    struct GuestThreadpoolWork final
-    {
-        PTP_WORK_CALLBACK callback = nullptr;
-        PVOID context = nullptr;
-    };
-
-    struct GuestThreadpoolInvocation final
-    {
-        std::shared_ptr<GuestThreadpoolWork> work;
-        PTP_WORK handle = nullptr;
-    };
-
-    DWORD WINAPI InvokeGuestThreadpoolWork(PVOID parameter)
-    {
-        std::unique_ptr<GuestThreadpoolInvocation> invocation(
-            static_cast<GuestThreadpoolInvocation*>(parameter));
-        invocation->work->callback(
-            nullptr, invocation->work->context, invocation->handle);
-        return ERROR_SUCCESS;
-    }
-
-    std::mutex g_guestThreadpoolLock;
-    std::unordered_map<GuestThreadpoolWork*, std::shared_ptr<GuestThreadpoolWork>>
-        g_guestThreadpoolWork;
-
     thread_local std::vector<char> g_guestCommandLineA;
     thread_local std::vector<wchar_t> g_guestEnvironmentBlock;
 
@@ -699,67 +674,6 @@ LPSTR WINAPI BridgeGetCommandLineA()
         g_guestCommandLineA.data(), required, nullptr, nullptr) != required)
         return nullptr;
     return g_guestCommandLineA.data();
-}
-
-PTP_WORK WINAPI BridgeCreateThreadpoolWork(
-    PTP_WORK_CALLBACK callback, PVOID context, PTP_CALLBACK_ENVIRON)
-{
-    if (!callback)
-    {
-        SetGuestLastError(ERROR_INVALID_PARAMETER);
-        return nullptr;
-    }
-    std::shared_ptr<GuestThreadpoolWork> work;
-    try
-    {
-        work = std::make_shared<GuestThreadpoolWork>();
-        work->callback = callback;
-        work->context = context;
-        std::lock_guard<std::mutex> guard(g_guestThreadpoolLock);
-        g_guestThreadpoolWork.emplace(work.get(), work);
-    }
-    catch (const std::bad_alloc&)
-    {
-        SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY);
-        return nullptr;
-    }
-    SetGuestLastError(ERROR_SUCCESS);
-    return reinterpret_cast<PTP_WORK>(work.get());
-}
-
-void WINAPI BridgeSubmitThreadpoolWork(PTP_WORK handle)
-{
-    std::shared_ptr<GuestThreadpoolWork> work;
-    {
-        std::lock_guard<std::mutex> guard(g_guestThreadpoolLock);
-        const auto found = g_guestThreadpoolWork.find(
-            reinterpret_cast<GuestThreadpoolWork*>(handle));
-        if (found == g_guestThreadpoolWork.end()) return;
-        work = found->second;
-    }
-    std::unique_ptr<GuestThreadpoolInvocation> invocation;
-    try
-    {
-        invocation = std::make_unique<GuestThreadpoolInvocation>();
-        invocation->work = work;
-        invocation->handle = handle;
-    }
-    catch (const std::bad_alloc&)
-    {
-        SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY);
-        return;
-    }
-    HANDLE thread = BridgeCreateThread(
-        nullptr, 0, &InvokeGuestThreadpoolWork, invocation.get(), 0, nullptr);
-    if (!thread) return;
-    invocation.release();
-    BridgeCloseHandle(thread);
-}
-
-void WINAPI BridgeCloseThreadpoolWork(PTP_WORK handle)
-{
-    std::lock_guard<std::mutex> guard(g_guestThreadpoolLock);
-    g_guestThreadpoolWork.erase(reinterpret_cast<GuestThreadpoolWork*>(handle));
 }
 
 void WINAPI BridgeFreeLibraryWhenCallbackReturns(

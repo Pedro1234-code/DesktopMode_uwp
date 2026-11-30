@@ -1792,6 +1792,38 @@ int CheckFileTimestamps(const wchar_t* temporaryPath)
         status.information == sizeof(result) &&
         result.LastWriteTime.LowPart == stamp.dwLowDateTime &&
         static_cast<DWORD>(result.LastWriteTime.HighPart) == stamp.dwHighDateTime);
+
+    struct PathString { USHORT length, capacity; const wchar_t* text; };
+    struct FileObjectAttributes
+    {
+        ULONG length;
+        HANDLE root;
+        const PathString* name;
+        ULONG flags;
+        void* security;
+        void* qos;
+    };
+    struct NetworkOpenInfo { LARGE_INTEGER times[4], allocationSize, endOfFile; ULONG attributes; };
+    using QueryAttributes = LONG (NTAPI*)(const FileObjectAttributes*, FILE_BASIC_INFO*);
+    using QueryFullAttributes = LONG (NTAPI*)(const FileObjectAttributes*, NetworkOpenInfo*);
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto queryAttributes = reinterpret_cast<QueryAttributes>(GetProcAddress(ntdll, "NtQueryAttributesFile"));
+    const auto queryFullAttributes = reinterpret_cast<QueryFullAttributes>(GetProcAddress(ntdll, "ZwQueryFullAttributesFile"));
+    REQUIRE(queryAttributes && queryFullAttributes);
+
+    const std::wstring nativePath = std::wstring(L"\\??\\") + source.path;
+    const auto pathBytes = static_cast<USHORT>(nativePath.size() * sizeof(wchar_t));
+    const PathString path{pathBytes, pathBytes, nativePath.c_str()};
+    const FileObjectAttributes attributes{sizeof(FileObjectAttributes), nullptr, &path, 0x40, nullptr, nullptr};
+    FILE_BASIC_INFO basicByName{};
+    REQUIRE(queryAttributes(&attributes, &basicByName) == 0 &&
+        basicByName.LastWriteTime.QuadPart == result.LastWriteTime.QuadPart);
+
+    NetworkOpenInfo fullByName{}, fullByHandle{};
+    REQUIRE(queryFullAttributes(&attributes, &fullByName) == 0 &&
+        queryNative(file.value, &status, &fullByHandle, sizeof(fullByHandle), 34) == 0 &&
+        fullByName.endOfFile.QuadPart == fullByHandle.endOfFile.QuadPart &&
+        fullByName.attributes == fullByHandle.attributes);
     return 0;
 }
 

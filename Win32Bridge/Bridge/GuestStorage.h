@@ -160,6 +160,7 @@ namespace Bridge
         std::wstring CurrentDirectory() const;
         const std::wstring& ModulePath() const { return m_modulePath; }
         Windows::Storage::StorageFolder^ LocalFolder() const { return m_localFolder.Get(); }
+        const void* FileNamespaceIdentity() const { return m_sharedFiles.get(); }
         Windows::Storage::StorageFolder^ ExternalFolder() const { return m_externalFolder.Get(); }
         std::wstring TempPath() const;
 
