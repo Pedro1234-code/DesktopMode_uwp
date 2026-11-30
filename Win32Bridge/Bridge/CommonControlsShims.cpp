@@ -1286,20 +1286,6 @@ BOOL WINAPI BridgeImageListDragShowNolock(BOOL visible)
     return TRUE;
 }
 
-struct GuestTrackMouseEvent final
-{
-    DWORD cbSize;
-    DWORD dwFlags;
-    HWND hwndTrack;
-    DWORD dwHoverTime;
-};
-
-BOOL WINAPI BridgeTrackMouseEvent(GuestTrackMouseEvent* event)
-{
-    if (!event || event->cbSize != sizeof(*event) || !event->hwndTrack) return FALSE;
-    // Mouse leave/hover generation is owned by GuestWindow's pointer routing.
-    return TRUE;
-}
 HRESULT WINAPI Win32Bridge::Bridge::BridgeDllGetVersion(GuestDllVersionInfo* versionInfo)
 {
     if (!versionInfo || versionInfo->cbSize < sizeof(GuestDllVersionInfo))

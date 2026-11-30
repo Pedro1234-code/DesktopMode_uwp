@@ -1,12 +1,60 @@
 #include "pch.h"
 #include "Bridge\\GuestMessageQueue.h"
+#include "Bridge/GuestKernel.h"
+#include "Bridge/GuestMetrics.h"
 
 #include <algorithm>
+#include <functional>
+#include <iterator>
 
 using namespace Win32Bridge::Bridge;
 
 namespace
 {
+    constexpr UINT QuitQueueBits = QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
+
+    unsigned MessagePriority(UINT queueBits)
+    {
+        if (queueBits & (QS_POSTMESSAGE | QS_HOTKEY)) return 0;
+        if (queueBits & QS_PAINT) return 2;
+        if (queueBits & QS_TIMER) return 3;
+        return 1; // Keyboard, mouse and other input.
+    }
+
+    bool IsMouseButtonDown(UINT message)
+    {
+        using namespace GuestAbi;
+        switch (message)
+        {
+        case WmLButtonDown:
+        case WmRButtonDown:
+        case WmMButtonDown:
+        case WmXButtonDown:
+        case WmNcLButtonDown:
+        case WmNcRButtonDown:
+        case WmNcMButtonDown:
+        case WmNcXButtonDown:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    bool IsDoubleClick(const GuestAbi::Message& press, const GuestAbi::Message& previous, UINT interval)
+    {
+        using namespace GuestAbi;
+        if (press.hwnd != previous.hwnd || press.message != previous.message ||
+            press.time - previous.time >= interval)
+            return false;
+        if ((press.message == WmXButtonDown || press.message == WmNcXButtonDown) &&
+            HIWORD(press.wParam) != HIWORD(previous.wParam))
+            return false;
+        const auto x = static_cast<std::int64_t>(press.pt.x) - previous.pt.x;
+        const auto y = static_cast<std::int64_t>(press.pt.y) - previous.pt.y;
+        constexpr int halfExtent = GuestMetrics::DoubleClickExtent / 2;
+        return x > -halfExtent && x < halfExtent && y > -halfExtent && y < halfExtent;
+    }
+
     HWND ThreadMessagesOnlyFilter()
     {
         // GetMessage/PeekMessage use (HWND)-1 to request thread messages
@@ -20,7 +68,8 @@ GuestMessageQueue::GuestMessageQueue(size_t maximumMessages)
 {
 }
 
-bool GuestMessageQueue::Post(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT queueBits)
+bool GuestMessageQueue::Post(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam,
+    UINT queueBits, POINT position, bool allowDoubleClick)
 {
     GuestAbi::Message posted = {};
     posted.hwnd = hwnd;
@@ -28,49 +77,106 @@ bool GuestMessageQueue::Post(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
     posted.wParam = wParam;
     posted.lParam = lParam;
     posted.time = ::GetTickCount();
-    posted.pt.x = 0;
-    posted.pt.y = 0;
-    return Post(posted, queueBits);
-}
-
-bool GuestMessageQueue::Post(const GuestAbi::Message& message, UINT queueBits)
-{
-    bool accepted = false;
+    posted.pt = position;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (m_closed)
+        const bool posted = (queueBits & QS_POSTMESSAGE) != 0;
+        const size_t count = posted ? m_postedCount : m_messages.size() - m_postedCount;
+        if (m_closed || count >= m_maximumMessages)
         {
             return false;
         }
 
-        if (message.message == GuestAbi::WmQuit)
+        if (posted) queueBits |= QS_ALLPOSTMESSAGE;
+        if (queueBits & QS_HOTKEY)
+            m_messages.emplace_front(posted, queueBits);
+        else
         {
-            accepted = QueueQuitLocked(static_cast<int>(message.wParam));
+            m_messages.emplace_back(posted, queueBits);
+            m_messages.back().allowDoubleClick = allowDoubleClick;
         }
-        else if (m_messages.size() < m_maximumMessages)
-        {
-            if (message.hwnd == nullptr && message.message >= 0xfffffffeu)
-                queueBits = QS_SENDMESSAGE;
-            if (queueBits & QS_POSTMESSAGE) queueBits |= QS_ALLPOSTMESSAGE;
-            m_messages.emplace_back(message, queueBits);
-            m_changedBits |= queueBits;
-            accepted = true;
-        }
+        if (posted) ++m_postedCount;
+        m_changedBits |= queueBits;
     }
 
-    if (accepted)
-    {
-        // A filter can make different consumers wait for different messages;
-        // notifying all keeps this primitive correct even if it is reused that way.
-        m_messageAvailable.notify_all();
-    }
-    return accepted;
+    NotifyNewWork();
+    return true;
 }
 
-bool GuestMessageQueue::PostTimer(HWND hwnd, UINT_PTR timerId)
+UINT GuestMessageQueue::ChangePaint(HWND window, UINT add, UINT clear)
 {
-    bool accepted = false;
-    bool notify = false;
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (m_closed) return 0;
+    const auto found = std::find_if(m_messages.begin(), m_messages.end(),
+        [window](const Entry& entry)
+        {
+            return entry.hwnd == window && entry.paintFlags != 0;
+        });
+    const UINT previous = found == m_messages.end() ? 0 : found->paintFlags;
+    const UINT flags = (previous & ~clear) | add;
+    if (flags == previous) return previous;
+
+    if (found == m_messages.end())
+    {
+        // Synthesized paint has one entry per dirty window and consumes
+        // no posted-message slots.
+        GuestAbi::Message paint{};
+        paint.hwnd = window;
+        paint.message = GuestAbi::WmPaint;
+        paint.time = ::GetTickCount();
+        m_messages.emplace_back(paint, QS_PAINT);
+        m_messages.back().paintFlags = flags;
+    }
+    else if (!flags)
+        m_messages.erase(found);
+    else
+        found->paintFlags = flags;
+
+    if (flags & ~previous)
+    {
+        m_changedBits |= QS_PAINT;
+        lock.unlock();
+        NotifyNewWork();
+    }
+    return previous;
+}
+
+bool GuestMessageQueue::EnqueueSend(GuestSentMessage send)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_closed) return false;
+        m_sends.push_back(send);
+        m_changedBits |= QS_SENDMESSAGE;
+    }
+    NotifyNewWork();
+    return true;
+}
+
+bool GuestMessageQueue::TakeSend(GuestSentMessage& send)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return TakeSendLocked(send);
+}
+
+void GuestMessageQueue::CancelSend(ULONG_PTR token)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const auto found = std::find_if(m_sends.begin(), m_sends.end(),
+        [token](const GuestSentMessage& send) { return send.token == token; });
+    if (found != m_sends.end()) m_sends.erase(found);
+}
+
+bool GuestMessageQueue::TakeSendLocked(GuestSentMessage& send)
+{
+    if (m_closed || m_sends.empty()) return false;
+    send = m_sends.front();
+    m_sends.pop_front();
+    return true;
+}
+
+bool GuestMessageQueue::PostTimer(HWND hwnd, UINT_PTR timerId, POINT position)
+{
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_closed)
@@ -81,9 +187,9 @@ bool GuestMessageQueue::PostTimer(HWND hwnd, UINT_PTR timerId)
         const auto existing = std::find_if(
             m_messages.begin(),
             m_messages.end(),
-            [hwnd, timerId](const GuestAbi::Message& message)
+            [hwnd, timerId](const Entry& message)
             {
-                return message.hwnd == hwnd && message.message == GuestAbi::WmTimer &&
+                return (message.queueBits & QS_TIMER) && message.hwnd == hwnd &&
                     message.wParam == static_cast<WPARAM>(timerId);
             });
         if (existing != m_messages.end())
@@ -93,45 +199,41 @@ bool GuestMessageQueue::PostTimer(HWND hwnd, UINT_PTR timerId)
             return true;
         }
 
-        if (m_messages.size() < m_maximumMessages)
-        {
-            GuestAbi::Message timer = {};
-            timer.hwnd = hwnd;
-            timer.message = GuestAbi::WmTimer;
-            timer.wParam = static_cast<WPARAM>(timerId);
-            timer.lParam = 0;
-            timer.time = ::GetTickCount();
-            timer.pt.x = 0;
-            timer.pt.y = 0;
-            m_messages.emplace_back(timer, QS_TIMER);
-            m_changedBits |= QS_TIMER;
-            accepted = true;
-            notify = true;
-        }
+        if (m_messages.size() - m_postedCount >= m_maximumMessages) return false;
+        GuestAbi::Message timer = {};
+        timer.hwnd = hwnd;
+        timer.message = GuestAbi::WmTimer;
+        timer.wParam = static_cast<WPARAM>(timerId);
+        timer.time = ::GetTickCount();
+        timer.pt = position;
+        m_messages.emplace_back(timer, QS_TIMER);
+        m_changedBits |= QS_TIMER;
     }
 
-    if (notify)
-    {
-        m_messageAvailable.notify_all();
-    }
-    return accepted;
+    NotifyNewWork();
+    return true;
 }
 
 void GuestMessageQueue::PostQuit(int exitCode)
 {
-    bool accepted = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        if (!m_closed)
-        {
-            accepted = QueueQuitLocked(exitCode);
-        }
+        if (m_closed) return;
+        GuestAbi::Message quit{};
+        quit.message = GuestAbi::WmQuit;
+        quit.wParam = static_cast<WPARAM>(exitCode);
+        m_quit = quit;
+        m_changedBits |= QuitQueueBits;
     }
+    NotifyNewWork();
+}
 
-    if (accepted)
-    {
-        m_messageAvailable.notify_all();
-    }
+void GuestMessageQueue::NotifyNewWork()
+{
+    // Mixed waits examine this queue with the object dispatcher locked.
+    // Producers must release the queue mutex before waking that dispatcher.
+    m_messageAvailable.notify_all();
+    GuestKernelContext::NotifyDispatcherWaiters();
 }
 
 void GuestMessageQueue::Close()
@@ -148,76 +250,132 @@ void GuestMessageQueue::Reset()
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_messages.clear();
+        m_postedCount = 0;
+        m_quit.reset();
+        m_sends.clear();
+        m_lastRetrieved = {};
+        m_lastMousePress = {};
+        m_extraInfo = 0;
         m_changedBits = 0;
         m_closed = false;
     }
     m_messageAvailable.notify_all();
 }
 
-GuestGetMessageResult GuestMessageQueue::Get(
-    GuestAbi::Message* message,
-    HWND windowFilter,
-    UINT firstMessage,
-    UINT lastMessage)
+std::uint64_t GuestMessageQueue::WindowFilterRevision() const
 {
-    if (!message)
-    {
-        return GuestGetMessageResult::Error;
-    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_windowFilterRevision;
+}
 
+void GuestMessageQueue::InvalidateWindowFilters()
+{
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        ++m_windowFilterRevision;
+    }
+    m_messageAvailable.notify_all();
+}
+
+GuestMessageQueue::ReadResult GuestMessageQueue::Read(
+    GuestAbi::Message& message, GuestSentMessage& send,
+    const GuestMessageWindowFilter& filter, UINT firstMessage, UINT lastMessage,
+    bool wait, bool remove, UINT queueMask, const std::atomic<UINT>& doubleClickTime)
+{
     std::unique_lock<std::mutex> lock(m_mutex);
     for (;;)
     {
-        const auto found = FindMatchingMessageLocked(windowFilter, firstMessage, lastMessage);
+        if ((queueMask & QS_SENDMESSAGE) && TakeSendLocked(send))
+            return ReadResult::Sent;
+
+        if (!m_closed && filter.window && filter.window != ThreadMessagesOnlyFilter() &&
+            filter.revision != m_windowFilterRevision)
+            return ReadResult::FilterChanged;
+
+        // FIFO within each category. Hardware input precedes synthesized
+        // paint and timer work, regardless of when that work was queued.
+        auto found = m_messages.end();
+        unsigned priority = 4;
+        UINT deliveredMessage = 0;
+        const UINT clickInterval = doubleClickTime.load(std::memory_order_relaxed);
+        bool pendingPostedWork = m_postedCount != 0;
+        for (auto candidate = m_messages.begin(); candidate != m_messages.end(); ++candidate)
+        {
+            pendingPostedWork |= candidate->timerMaterialized;
+            const unsigned candidatePriority = candidate->timerMaterialized
+                ? 0 : MessagePriority(candidate->queueBits);
+            if (candidatePriority >= priority || !(candidate->queueBits & queueMask))
+                continue;
+            UINT candidateMessage = candidate->message;
+            if (candidate->allowDoubleClick && IsMouseButtonDown(candidateMessage) &&
+                IsDoubleClick(*candidate, m_lastMousePress, clickInterval))
+                candidateMessage += GuestAbi::WmLButtonDoubleClick - GuestAbi::WmLButtonDown;
+            if (!Matches(*candidate, filter, firstMessage, lastMessage, candidateMessage))
+                continue;
+            found = candidate;
+            priority = candidatePriority;
+            deliveredMessage = candidateMessage;
+            if (!priority) break;
+        }
+        if (!wait) m_changedBits &= ~queueMask;
+        if (priority != 0 && m_quit && !pendingPostedWork &&
+            (queueMask & QS_POSTMESSAGE))
+        {
+            message = *m_quit;
+            message.time = ::GetTickCount();
+            if (remove)
+            {
+                m_quit.reset();
+                m_changedBits &= ~QuitQueueBits;
+            }
+            return ReadResult::Synthesized;
+        }
         if (found != m_messages.end())
         {
-            *message = *found;
-            m_changedBits &= ~found->queueBits;
-            m_messages.erase(found);
-            return message->message == GuestAbi::WmQuit
-                ? GuestGetMessageResult::Quit
-                : GuestGetMessageResult::Message;
+            message = *found;
+            message.message = deliveredMessage;
+            if (found->paintFlags)
+            {
+                // Dirty paint stays ready until the update region is
+                // validated. An internal request is consumed on delivery,
+                // including a peek with PM_NOREMOVE.
+                found->paintFlags &= ~GuestPaintInternal;
+                if (!found->paintFlags) m_messages.erase(found);
+                message.time = ::GetTickCount();
+                return ReadResult::Synthesized;
+            }
+            m_lastRetrieved = message;
+            m_extraInfo = 0;
+            if (remove)
+            {
+                if ((found->queueBits & QS_MOUSEBUTTON) && IsMouseButtonDown(found->message))
+                {
+                    if (deliveredMessage == found->message) m_lastMousePress = *found;
+                    else m_lastMousePress = {};
+                }
+                m_changedBits &= ~found->queueBits;
+                if (found->queueBits & QS_POSTMESSAGE) --m_postedCount;
+                if (priority == 0 && m_quit && m_postedCount == 0)
+                {
+                    m_changedBits |= QuitQueueBits;
+                    m_messageAvailable.notify_all();
+                }
+                m_messages.erase(found);
+            }
+            else if (priority == 3)
+            {
+                // A non-removing peek materializes the due timer into the
+                // posted order. Future posts belong behind this WM_TIMER.
+                found->timerMaterialized = true;
+                std::rotate(found, std::next(found), m_messages.end());
+            }
+            return ReadResult::Posted;
         }
 
-        // Filtering can leave unrelated messages queued forever.  Once the
-        // queue has been closed, no producer can make this Get call match, so
-        // report the Win32-style error result instead of blocking indefinitely.
-        if (m_closed)
-        {
-            return GuestGetMessageResult::Error;
-        }
-
+        if (m_closed) return ReadResult::Closed;
+        if (!wait) return ReadResult::Empty;
         m_messageAvailable.wait(lock);
     }
-}
-
-bool GuestMessageQueue::Peek(
-    GuestAbi::Message* message,
-    HWND windowFilter,
-    UINT firstMessage,
-    UINT lastMessage,
-    UINT removeFlags)
-{
-    if (!message || (removeFlags & ~(GuestAbi::PeekRemove | GuestAbi::PeekNoYield)) != 0)
-    {
-        return false;
-    }
-
-    std::lock_guard<std::mutex> lock(m_mutex);
-    const auto found = FindMatchingMessageLocked(windowFilter, firstMessage, lastMessage);
-    if (firstMessage < 0xfffffffeu)
-        m_changedBits = 0;
-    if (found == m_messages.end())
-    {
-        return false;
-    }
-
-    *message = *found;
-    if ((removeFlags & GuestAbi::PeekRemove) != 0)
-    {
-        m_messages.erase(found);
-    }
-    return true;
 }
 
 void GuestMessageQueue::Clear()
@@ -225,6 +383,9 @@ void GuestMessageQueue::Clear()
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_messages.clear();
+        m_postedCount = 0;
+        m_quit.reset();
+        m_sends.clear();
         m_changedBits = 0;
     }
     m_messageAvailable.notify_all();
@@ -238,9 +399,11 @@ void GuestMessageQueue::ClearForWindow(HWND hwnd)
             std::remove_if(
                 m_messages.begin(),
                 m_messages.end(),
-            [hwnd](const GuestAbi::Message& message)
+                [this, hwnd](const Entry& message)
                 {
-                    return message.message != GuestAbi::WmQuit && message.hwnd == hwnd;
+                    if (message.hwnd != hwnd) return false;
+                    if (message.queueBits & QS_POSTMESSAGE) --m_postedCount;
+                    return true;
                 }),
             m_messages.end());
     }
@@ -250,61 +413,72 @@ void GuestMessageQueue::ClearForWindow(HWND hwnd)
 size_t GuestMessageQueue::Count() const
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return m_messages.size();
+    return m_messages.size() + m_sends.size() + (m_quit ? 1 : 0);
+}
+
+UINT GuestMessageQueue::AvailableBitsLocked() const
+{
+    UINT available = m_sends.empty() ? 0 : QS_SENDMESSAGE;
+    if (m_quit) available |= QuitQueueBits;
+    for (const auto& entry : m_messages) available |= entry.queueBits;
+    return available;
 }
 
 DWORD GuestMessageQueue::GetStatus(UINT mask, bool clearChanges)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    UINT available = 0;
-    for (const auto& entry : m_messages) available |= entry.queueBits;
+    const UINT available = AvailableBitsLocked();
     const UINT changed = m_changedBits & available & mask;
     if (clearChanges) m_changedBits &= ~mask;
     return MAKELONG(changed, available & mask);
 }
 
+GuestAbi::Message GuestMessageQueue::LastRetrieved() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_lastRetrieved;
+}
+
+LPARAM GuestMessageQueue::MessageExtraInfo() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_extraInfo;
+}
+
+LPARAM GuestMessageQueue::SetMessageExtraInfo(LPARAM value)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const LPARAM previous = m_extraInfo;
+    m_extraInfo = value;
+    return previous;
+}
+
 bool GuestMessageQueue::WaitForMessage(DWORD milliseconds)
 {
     std::unique_lock<std::mutex> lock(m_mutex);
-    const auto ready = [this]() { return !m_messages.empty() || m_closed; };
+    const auto ready = [this]() { return m_closed || (m_changedBits & AvailableBitsLocked()) != 0; };
     if (milliseconds == INFINITE) m_messageAvailable.wait(lock, ready);
     else if (!m_messageAvailable.wait_for(lock, std::chrono::milliseconds(milliseconds), ready)) return false;
-    return !m_messages.empty();
+    return !m_closed;
 }
 
 bool GuestMessageQueue::Matches(
     const GuestAbi::Message& message,
-    HWND windowFilter,
+    const GuestMessageWindowFilter& filter,
     UINT firstMessage,
-    UINT lastMessage)
+    UINT lastMessage, UINT deliveredMessage)
 {
-    // The bridge's synchronous-send wakeup is consumed by GuestWindowManager,
-    // never returned to guest code. Like kernel sent-message wakeups, it must
-    // bypass GetMessage's HWND and range filters or a cross-thread SendMessage
-    // could deadlock behind an unrelated filter.
-    if (message.hwnd == nullptr &&
-        (message.message == 0xffffffffu || message.message == 0xfffffffeu))
-    {
-        return true;
-    }
-
-    // Win32 treats WM_QUIT as a thread-level termination request regardless
-    // of the requested HWND or message range.
-    if (message.message == GuestAbi::WmQuit)
-    {
-        return true;
-    }
-
-    if (windowFilter == ThreadMessagesOnlyFilter())
+    if (filter.window == ThreadMessagesOnlyFilter())
     {
         if (message.hwnd != nullptr)
         {
             return false;
         }
     }
-    else if (windowFilter != nullptr && message.hwnd != windowFilter)
+    else if (filter.window && message.hwnd != filter.window &&
+        !std::binary_search(filter.descendants.begin(), filter.descendants.end(),
+            message.hwnd, std::less<HWND>{}))
     {
-        // Child-window matching is intentionally a GuestWindowManager policy.
         return false;
     }
 
@@ -313,67 +487,5 @@ bool GuestMessageQueue::Matches(
         return true;
     }
 
-    return message.message >= firstMessage && message.message <= lastMessage;
-}
-
-GuestMessageQueue::MessageList::iterator GuestMessageQueue::FindMatchingMessageLocked(
-    HWND windowFilter,
-    UINT firstMessage,
-    UINT lastMessage)
-{
-    return std::find_if(
-        m_messages.begin(),
-        m_messages.end(),
-        [windowFilter, firstMessage, lastMessage](const GuestAbi::Message& message)
-        {
-            return Matches(message, windowFilter, firstMessage, lastMessage);
-        });
-}
-
-bool GuestMessageQueue::QueueQuitLocked(int exitCode)
-{
-    const auto pendingQuit = std::find_if(
-        m_messages.begin(),
-        m_messages.end(),
-        [](const GuestAbi::Message& message)
-        {
-            return message.message == GuestAbi::WmQuit;
-        });
-
-    // PostQuitMessage is a request to end the current message loop.  Keeping
-    // the first pending request avoids unbounded duplicate quit entries while
-    // preserving its exit code.
-    if (pendingQuit != m_messages.end())
-    {
-        return true;
-    }
-
-    // A quit request must fit inside the same bound as every other message.
-    // When normal work has filled the queue, discard its oldest item so shutdown
-    // cannot be starved by producer back-pressure.
-    if (m_messages.size() >= m_maximumMessages)
-    {
-        const auto ordinary = std::find_if(
-            m_messages.begin(),
-            m_messages.end(),
-            [](const GuestAbi::Message& message)
-            {
-                return message.message != GuestAbi::WmQuit;
-            });
-        if (ordinary == m_messages.end())
-        {
-            return true;
-        }
-        m_messages.erase(ordinary);
-    }
-
-    GuestAbi::Message quit = {};
-    quit.hwnd = nullptr;
-    quit.message = GuestAbi::WmQuit;
-    quit.wParam = static_cast<WPARAM>(exitCode);
-    quit.time = ::GetTickCount();
-    constexpr UINT bits = QS_POSTMESSAGE | QS_ALLPOSTMESSAGE;
-    m_messages.emplace_back(quit, bits);
-    m_changedBits |= bits;
-    return true;
+    return deliveredMessage >= firstMessage && deliveredMessage <= lastMessage;
 }

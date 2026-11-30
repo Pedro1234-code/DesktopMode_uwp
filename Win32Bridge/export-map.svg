@@ -4,7 +4,7 @@
 <rect width="1100" height="655" rx="12" fill="#111a25"/>
 <g font-family="Segoe UI, system-ui, sans-serif" fill="#f1f5f9">
 <text x="22" y="37" font-size="25" font-weight="700">Win32Bridge export map</text>
-<text x="22" y="62" font-size="15" fill="#c0ccda">Windows 7 x64 · 2,697 bindings · 14,381 diagnostic stubs · 31,301 exports across 310 libraries</text>
+<text x="22" y="62" font-size="15" fill="#c0ccda">Windows 7 x64 · 2,796 bindings · 23,980 diagnostic stubs · 31,301 exports across 310 libraries</text>
 <rect x="22" y="77" width="12" height="12" rx="2" fill="#329d79"/>
 <text x="40" y="88" font-size="13">Direct binding</text>
 <rect x="372" y="77" width="12" height="12" rx="2" fill="#4b80c9"/>
@@ -17,254 +17,254 @@
 <text x="390" y="108" font-size="13">Release x64 diagnostic stub</text>
 <rect x="722" y="97" width="12" height="12" rx="2" fill="#273548"/>
 <text x="740" y="108" font-size="13">No binding identified</text>
-<g><title>261 other libraries | 10417 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 4557, No binding identified 5860</title>
-<rect x="18.00" y="124.00" width="217.40" height="350.37" fill="#9a6acd"/>
-<rect x="235.40" y="124.00" width="279.56" height="350.37" fill="#273548"/>
+<g><title>261 other libraries | 10417 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 8290, No binding identified 2127</title>
+<rect x="18.00" y="124.00" width="395.49" height="350.37" fill="#9a6acd"/>
+<rect x="413.49" y="124.00" width="101.47" height="350.37" fill="#273548"/>
 <text x="24.00" y="141.00" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">261 other libraries</text>
-<text x="24.00" y="158.00" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">4,557 / 10,417</text>
+<text x="24.00" y="158.00" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">8,290 / 10,417</text>
 </g>
-<g><title>msvcp60.dll | 2389 exports | Direct binding 0, Alias / forwarder to binding 7, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 0, No binding identified 2382</title>
+<g><title>msvcp60.dll | 2389 exports | Direct binding 0, Alias / forwarder to binding 7, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 1354, No binding identified 1028</title>
 <rect x="18.00" y="481.52" width="0.77" height="151.39" fill="#4b80c9"/>
-<rect x="18.77" y="481.52" width="263.00" height="151.39" fill="#273548"/>
+<rect x="18.77" y="481.52" width="149.50" height="151.39" fill="#9a6acd"/>
+<rect x="168.27" y="481.52" width="113.50" height="151.39" fill="#273548"/>
 <text x="24.00" y="498.52" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">msvcp60.dll</text>
-<text x="24.00" y="515.52" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">7 / 2,389</text>
+<text x="24.00" y="515.52" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">1,361 / 2,389</text>
 </g>
-<g><title>ntoskrnl.exe | 2112 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 0, No binding identified 2112</title>
-<rect x="287.15" y="481.52" width="233.19" height="151.39" fill="#273548"/>
+<g><title>ntoskrnl.exe | 2112 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 2047, No binding identified 65</title>
+<rect x="287.15" y="481.52" width="226.01" height="151.39" fill="#9a6acd"/>
+<rect x="513.16" y="481.52" width="7.18" height="151.39" fill="#273548"/>
 <text x="293.15" y="498.52" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">ntoskrnl.exe</text>
-<text x="293.15" y="515.52" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">0 / 2,112</text>
+<text x="293.15" y="515.52" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">2,047 / 2,112</text>
 </g>
-<g><title>ntdll.dll | 1992 exports | Direct binding 113, Alias / forwarder to binding 1, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 1738, No binding identified 140</title>
-<rect x="525.10" y="124.00" width="8.91" height="212.04" fill="#329d79"/>
-<rect x="534.01" y="124.00" width="0.08" height="212.04" fill="#4b80c9"/>
-<rect x="534.09" y="124.00" width="137.01" height="212.04" fill="#9a6acd"/>
-<rect x="671.09" y="124.00" width="11.04" height="212.04" fill="#273548"/>
+<g><title>ntdll.dll | 1992 exports | Direct binding 115, Alias / forwarder to binding 1, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 1857, No binding identified 19</title>
+<rect x="525.10" y="124.00" width="9.07" height="212.04" fill="#329d79"/>
+<rect x="534.17" y="124.00" width="0.08" height="212.04" fill="#4b80c9"/>
+<rect x="534.24" y="124.00" width="146.39" height="212.04" fill="#9a6acd"/>
+<rect x="680.63" y="124.00" width="1.50" height="212.04" fill="#273548"/>
 <text x="531.10" y="141.00" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">ntdll.dll</text>
-<text x="531.10" y="158.00" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">1,852 / 1,992</text>
+<text x="531.10" y="158.00" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">1,973 / 1,992</text>
 </g>
-<g><title>kernel32.dll | 1387 exports | Direct binding 419, Alias / forwarder to binding 3, Generated typed stub 4, Existing stub / conditional 10, Release x64 diagnostic stub 886, No binding identified 65</title>
-<rect x="685.34" y="124.00" width="33.03" height="212.04" fill="#329d79"/>
-<rect x="718.37" y="124.00" width="0.24" height="212.04" fill="#4b80c9"/>
-<rect x="718.60" y="124.00" width="0.32" height="212.04" fill="#dda244"/>
-<rect x="718.92" y="124.00" width="0.79" height="212.04" fill="#a66b37"/>
-<rect x="719.71" y="124.00" width="69.84" height="212.04" fill="#9a6acd"/>
-<rect x="789.55" y="124.00" width="5.12" height="212.04" fill="#273548"/>
+<g><title>kernel32.dll | 1387 exports | Direct binding 454, Alias / forwarder to binding 3, Generated typed stub 4, Existing stub / conditional 13, Release x64 diagnostic stub 884, No binding identified 29</title>
+<rect x="685.34" y="124.00" width="35.79" height="212.04" fill="#329d79"/>
+<rect x="721.12" y="124.00" width="0.24" height="212.04" fill="#4b80c9"/>
+<rect x="721.36" y="124.00" width="0.32" height="212.04" fill="#dda244"/>
+<rect x="721.68" y="124.00" width="1.02" height="212.04" fill="#a66b37"/>
+<rect x="722.70" y="124.00" width="69.69" height="212.04" fill="#9a6acd"/>
+<rect x="792.39" y="124.00" width="2.29" height="212.04" fill="#273548"/>
 <text x="691.34" y="141.00" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">kernel32.dll</text>
-<text x="691.34" y="158.00" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">1,322 / 1,387</text>
+<text x="691.34" y="158.00" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">1,358 / 1,387</text>
 </g>
-<g><title>msvcrt.dll | 1298 exports | Direct binding 729, Alias / forwarder to binding 6, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 447, No binding identified 116</title>
+<g><title>msvcrt.dll | 1298 exports | Direct binding 729, Alias / forwarder to binding 6, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 478, No binding identified 85</title>
 <rect x="525.10" y="340.36" width="87.35" height="139.50" fill="#329d79"/>
 <rect x="612.45" y="340.36" width="0.72" height="139.50" fill="#4b80c9"/>
-<rect x="613.17" y="340.36" width="53.56" height="139.50" fill="#9a6acd"/>
-<rect x="666.73" y="340.36" width="13.90" height="139.50" fill="#273548"/>
+<rect x="613.17" y="340.36" width="57.28" height="139.50" fill="#9a6acd"/>
+<rect x="670.45" y="340.36" width="10.19" height="139.50" fill="#273548"/>
 <text x="531.10" y="357.36" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">msvcrt.dll</text>
-<text x="531.10" y="374.36" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">1,182 / 1,298</text>
+<text x="531.10" y="374.36" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">1,213 / 1,298</text>
 </g>
-<g><title>shlwapi.dll | 925 exports | Direct binding 25, Alias / forwarder to binding 154, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 593, No binding identified 153</title>
+<g><title>shlwapi.dll | 925 exports | Direct binding 25, Alias / forwarder to binding 158, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 636, No binding identified 106</title>
 <rect x="683.81" y="340.36" width="3.00" height="139.50" fill="#329d79"/>
-<rect x="686.80" y="340.36" width="18.45" height="139.50" fill="#4b80c9"/>
-<rect x="705.25" y="340.36" width="71.06" height="139.50" fill="#9a6acd"/>
-<rect x="776.31" y="340.36" width="18.33" height="139.50" fill="#273548"/>
+<rect x="686.80" y="340.36" width="18.93" height="139.50" fill="#4b80c9"/>
+<rect x="705.73" y="340.36" width="76.21" height="139.50" fill="#9a6acd"/>
+<rect x="781.94" y="340.36" width="12.70" height="139.50" fill="#273548"/>
 <text x="689.81" y="357.36" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">shlwapi.dll</text>
-<text x="689.81" y="374.36" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">772 / 925</text>
+<text x="689.81" y="374.36" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">819 / 925</text>
 </g>
-<g><title>user32.dll | 846 exports | Direct binding 305, Alias / forwarder to binding 1, Generated typed stub 0, Existing stub / conditional 2, Release x64 diagnostic stub 465, No binding identified 73</title>
-<rect x="525.10" y="482.71" width="33.94" height="150.23" fill="#329d79"/>
-<rect x="559.04" y="482.71" width="0.11" height="150.23" fill="#4b80c9"/>
-<rect x="559.15" y="482.71" width="0.22" height="150.23" fill="#a66b37"/>
-<rect x="559.37" y="482.71" width="51.74" height="150.23" fill="#9a6acd"/>
-<rect x="611.11" y="482.71" width="8.12" height="150.23" fill="#273548"/>
+<g><title>user32.dll | 846 exports | Direct binding 337, Alias / forwarder to binding 1, Generated typed stub 0, Existing stub / conditional 2, Release x64 diagnostic stub 493, No binding identified 13</title>
+<rect x="525.10" y="482.71" width="37.50" height="150.23" fill="#329d79"/>
+<rect x="562.60" y="482.71" width="0.11" height="150.23" fill="#4b80c9"/>
+<rect x="562.71" y="482.71" width="0.22" height="150.23" fill="#a66b37"/>
+<rect x="562.93" y="482.71" width="54.85" height="150.23" fill="#9a6acd"/>
+<rect x="617.78" y="482.71" width="1.45" height="150.23" fill="#273548"/>
 <text x="531.10" y="499.71" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">user32.dll</text>
-<text x="531.10" y="516.71" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">773 / 846</text>
+<text x="531.10" y="516.71" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">833 / 846</text>
 </g>
-<g><title>advapi32.dll | 806 exports | Direct binding 56, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 1, Release x64 diagnostic stub 578, No binding identified 171</title>
+<g><title>advapi32.dll | 806 exports | Direct binding 56, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 1, Release x64 diagnostic stub 721, No binding identified 28</title>
 <rect x="621.15" y="482.71" width="6.23" height="150.23" fill="#329d79"/>
 <rect x="627.38" y="482.71" width="0.11" height="150.23" fill="#a66b37"/>
-<rect x="627.49" y="482.71" width="64.31" height="150.23" fill="#9a6acd"/>
-<rect x="691.80" y="482.71" width="19.03" height="150.23" fill="#273548"/>
+<rect x="627.49" y="482.71" width="80.22" height="150.23" fill="#9a6acd"/>
+<rect x="707.72" y="482.71" width="3.12" height="150.23" fill="#273548"/>
 </g>
-<g><title>query.dll | 742 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 8, No binding identified 734</title>
-<rect x="712.66" y="482.71" width="0.89" height="150.23" fill="#9a6acd"/>
-<rect x="713.55" y="482.71" width="81.67" height="150.23" fill="#273548"/>
+<g><title>query.dll | 742 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 644, No binding identified 98</title>
+<rect x="712.66" y="482.71" width="71.65" height="150.23" fill="#9a6acd"/>
+<rect x="784.32" y="482.71" width="10.90" height="150.23" fill="#273548"/>
 <text x="718.66" y="499.71" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">query.dll</text>
-<text x="718.66" y="516.71" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">8 / 742</text>
+<text x="718.66" y="516.71" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">644 / 742</text>
 </g>
-<g><title>gdi32.dll | 727 exports | Direct binding 154, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 532, No binding identified 41</title>
+<g><title>gdi32.dll | 727 exports | Direct binding 154, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 567, No binding identified 6</title>
 <rect x="796.90" y="124.00" width="20.40" height="126.18" fill="#329d79"/>
-<rect x="817.30" y="124.00" width="70.47" height="126.18" fill="#9a6acd"/>
-<rect x="887.78" y="124.00" width="5.43" height="126.18" fill="#273548"/>
+<rect x="817.30" y="124.00" width="75.11" height="126.18" fill="#9a6acd"/>
+<rect x="892.41" y="124.00" width="0.79" height="126.18" fill="#273548"/>
 <text x="802.90" y="141.00" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">gdi32.dll</text>
-<text x="802.90" y="158.00" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">686 / 727</text>
+<text x="802.90" y="158.00" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">721 / 727</text>
 </g>
-<g><title>setupapi.dll | 680 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 544, No binding identified 136</title>
-<rect x="796.90" y="252.76" width="77.04" height="118.03" fill="#9a6acd"/>
-<rect x="873.95" y="252.76" width="19.26" height="118.03" fill="#273548"/>
+<g><title>setupapi.dll | 680 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 654, No binding identified 26</title>
+<rect x="796.90" y="252.76" width="92.62" height="118.03" fill="#9a6acd"/>
+<rect x="889.52" y="252.76" width="3.68" height="118.03" fill="#273548"/>
 <text x="802.90" y="269.76" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">setupapi.dll</text>
-<text x="802.90" y="286.76" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">544 / 680</text>
+<text x="802.90" y="286.76" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">654 / 680</text>
 </g>
-<g><title>shell32.dll | 650 exports | Direct binding 23, Alias / forwarder to binding 11, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 399, No binding identified 217</title>
+<g><title>shell32.dll | 650 exports | Direct binding 23, Alias / forwarder to binding 13, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 397, No binding identified 217</title>
 <rect x="895.17" y="124.00" width="3.30" height="116.49" fill="#329d79"/>
-<rect x="898.47" y="124.00" width="1.58" height="116.49" fill="#4b80c9"/>
-<rect x="900.05" y="124.00" width="57.25" height="116.49" fill="#9a6acd"/>
+<rect x="898.47" y="124.00" width="1.87" height="116.49" fill="#4b80c9"/>
+<rect x="900.34" y="124.00" width="56.96" height="116.49" fill="#9a6acd"/>
 <rect x="957.30" y="124.00" width="31.14" height="116.49" fill="#273548"/>
 <text x="901.17" y="141.00" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">shell32.dll</text>
 <text x="901.17" y="158.00" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">433 / 650</text>
 </g>
-<g><title>kernelbase.dll | 626 exports | Direct binding 269, Alias / forwarder to binding 2, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 295, No binding identified 60</title>
-<rect x="990.34" y="124.00" width="38.60" height="116.49" fill="#329d79"/>
-<rect x="1028.94" y="124.00" width="0.29" height="116.49" fill="#4b80c9"/>
-<rect x="1029.23" y="124.00" width="42.33" height="116.49" fill="#9a6acd"/>
-<rect x="1071.56" y="124.00" width="8.61" height="116.49" fill="#273548"/>
+<g><title>kernelbase.dll | 626 exports | Direct binding 293, Alias / forwarder to binding 2, Generated typed stub 0, Existing stub / conditional 1, Release x64 diagnostic stub 318, No binding identified 12</title>
+<rect x="990.34" y="124.00" width="42.04" height="116.49" fill="#329d79"/>
+<rect x="1032.39" y="124.00" width="0.29" height="116.49" fill="#4b80c9"/>
+<rect x="1032.67" y="124.00" width="0.14" height="116.49" fill="#a66b37"/>
+<rect x="1032.82" y="124.00" width="45.63" height="116.49" fill="#9a6acd"/>
+<rect x="1078.45" y="124.00" width="1.72" height="116.49" fill="#273548"/>
 </g>
-<g><title>rpcrt4.dll | 529 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 306, No binding identified 223</title>
-<rect x="895.17" y="242.87" width="40.05" height="127.72" fill="#9a6acd"/>
-<rect x="935.22" y="242.87" width="29.18" height="127.72" fill="#273548"/>
+<g><title>rpcrt4.dll | 529 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 471, No binding identified 58</title>
+<rect x="895.17" y="242.87" width="61.64" height="127.72" fill="#9a6acd"/>
+<rect x="956.81" y="242.87" width="7.59" height="127.72" fill="#273548"/>
 </g>
-<g><title>ole32.dll | 458 exports | Direct binding 25, Alias / forwarder to binding 2, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 241, No binding identified 190</title>
+<g><title>ole32.dll | 458 exports | Direct binding 25, Alias / forwarder to binding 2, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 395, No binding identified 36</title>
 <rect x="965.82" y="242.87" width="6.22" height="67.24" fill="#329d79"/>
 <rect x="972.03" y="242.87" width="0.50" height="67.24" fill="#4b80c9"/>
-<rect x="972.53" y="242.87" width="59.91" height="67.24" fill="#9a6acd"/>
-<rect x="1032.44" y="242.87" width="47.23" height="67.24" fill="#273548"/>
+<rect x="972.53" y="242.87" width="98.20" height="67.24" fill="#9a6acd"/>
+<rect x="1070.73" y="242.87" width="8.95" height="67.24" fill="#273548"/>
 <text x="971.82" y="259.87" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">ole32.dll</text>
-<text x="971.82" y="276.87" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">268 / 458</text>
+<text x="971.82" y="276.87" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">422 / 458</text>
 </g>
-<g><title>oleaut32.dll | 412 exports | Direct binding 283, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 108, No binding identified 21</title>
+<g><title>oleaut32.dll | 412 exports | Direct binding 283, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 124, No binding identified 5</title>
 <rect x="965.82" y="311.48" width="78.21" height="60.48" fill="#329d79"/>
-<rect x="1044.03" y="311.48" width="29.85" height="60.48" fill="#9a6acd"/>
-<rect x="1073.87" y="311.48" width="5.80" height="60.48" fill="#273548"/>
+<rect x="1044.03" y="311.48" width="34.27" height="60.48" fill="#9a6acd"/>
+<rect x="1078.29" y="311.48" width="1.38" height="60.48" fill="#273548"/>
 <text x="971.82" y="328.48" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">oleaut32.dll</text>
-<text x="971.82" y="345.48" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">391 / 412</text>
+<text x="971.82" y="345.48" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">407 / 412</text>
 </g>
 <g><title>msvcirt.dll | 407 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 352, No binding identified 55</title>
 <rect x="796.90" y="373.19" width="59.16" height="99.45" fill="#9a6acd"/>
 <rect x="856.07" y="373.19" width="9.24" height="99.45" fill="#273548"/>
 </g>
-<g><title>opengl32.dll | 368 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 362, No binding identified 6</title>
-<rect x="866.70" y="373.19" width="60.84" height="99.45" fill="#9a6acd"/>
-<rect x="927.55" y="373.19" width="1.01" height="99.45" fill="#273548"/>
+<g><title>opengl32.dll | 368 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 367, No binding identified 1</title>
+<rect x="866.70" y="373.19" width="61.68" height="99.45" fill="#9a6acd"/>
+<rect x="928.39" y="373.19" width="0.17" height="99.45" fill="#273548"/>
 </g>
-<g><title>esent.dll | 337 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 0, No binding identified 337</title>
-<rect x="796.90" y="474.68" width="130.25" height="43.25" fill="#273548"/>
+<g><title>esent.dll | 337 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 322, No binding identified 15</title>
+<rect x="796.90" y="474.68" width="124.46" height="43.25" fill="#9a6acd"/>
+<rect x="921.36" y="474.68" width="5.80" height="43.25" fill="#273548"/>
 <text x="802.90" y="491.68" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">esent.dll</text>
-<text x="802.90" y="508.68" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">0 / 337</text>
+<text x="802.90" y="508.68" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">322 / 337</text>
 </g>
-<g><title>netapi32.dll | 313 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 42, No binding identified 271</title>
-<rect x="796.90" y="518.80" width="6.11" height="114.85" fill="#9a6acd"/>
-<rect x="803.02" y="518.80" width="39.44" height="114.85" fill="#273548"/>
+<g><title>netapi32.dll | 313 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 55, No binding identified 258</title>
+<rect x="796.90" y="518.80" width="8.00" height="114.85" fill="#9a6acd"/>
+<rect x="804.91" y="518.80" width="37.55" height="114.85" fill="#273548"/>
 </g>
-<g><title>msi.dll | 295 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 266, No binding identified 29</title>
-<rect x="843.39" y="518.80" width="76.37" height="58.22" fill="#9a6acd"/>
-<rect x="919.76" y="518.80" width="8.33" height="58.22" fill="#273548"/>
+<g><title>msi.dll | 295 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 293, No binding identified 2</title>
+<rect x="843.39" y="518.80" width="84.13" height="58.22" fill="#9a6acd"/>
+<rect x="927.51" y="518.80" width="0.57" height="58.22" fill="#273548"/>
 <text x="849.39" y="535.80" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">msi.dll</text>
-<text x="849.39" y="552.80" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">266 / 295</text>
+<text x="849.39" y="552.80" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">293 / 295</text>
 </g>
-<g><title>crypt32.dll | 287 exports | Direct binding 6, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 3, Release x64 diagnostic stub 207, No binding identified 71</title>
+<g><title>crypt32.dll | 287 exports | Direct binding 6, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 3, Release x64 diagnostic stub 268, No binding identified 10</title>
 <rect x="843.39" y="578.21" width="1.77" height="56.64" fill="#329d79"/>
 <rect x="845.16" y="578.21" width="0.89" height="56.64" fill="#a66b37"/>
-<rect x="846.04" y="578.21" width="61.09" height="56.64" fill="#9a6acd"/>
-<rect x="907.13" y="578.21" width="20.95" height="56.64" fill="#273548"/>
+<rect x="846.04" y="578.21" width="79.09" height="56.64" fill="#9a6acd"/>
+<rect x="925.14" y="578.21" width="2.95" height="56.64" fill="#273548"/>
 <text x="849.39" y="595.21" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">crypt32.dll</text>
-<text x="849.39" y="612.21" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">216 / 287</text>
+<text x="849.39" y="612.21" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">277 / 287</text>
 </g>
-<g><title>tapi32.dll | 278 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 181, No binding identified 97</title>
-<rect x="929.82" y="373.19" width="44.97" height="67.27" fill="#9a6acd"/>
-<rect x="974.79" y="373.19" width="24.10" height="67.27" fill="#273548"/>
+<g><title>tapi32.dll | 278 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 278, No binding identified 0</title>
+<rect x="929.82" y="373.19" width="69.08" height="67.27" fill="#9a6acd"/>
 </g>
-<g><title>wininet.dll | 250 exports | Direct binding 1, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 205, No binding identified 44</title>
+<g><title>wininet.dll | 250 exports | Direct binding 1, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 245, No binding identified 4</title>
 <rect x="929.82" y="441.84" width="0.28" height="60.50" fill="#329d79"/>
-<rect x="930.09" y="441.84" width="56.64" height="60.50" fill="#9a6acd"/>
-<rect x="986.73" y="441.84" width="12.16" height="60.50" fill="#273548"/>
+<rect x="930.09" y="441.84" width="67.69" height="60.50" fill="#9a6acd"/>
+<rect x="997.79" y="441.84" width="1.11" height="60.50" fill="#273548"/>
 </g>
-<g><title>winspool.drv | 229 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 3, Release x64 diagnostic stub 150, No binding identified 76</title>
+<g><title>winspool.drv | 229 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 3, Release x64 diagnostic stub 221, No binding identified 5</title>
 <rect x="1000.30" y="373.19" width="1.05" height="47.81" fill="#a66b37"/>
-<rect x="1001.35" y="373.19" width="52.44" height="47.81" fill="#9a6acd"/>
-<rect x="1053.79" y="373.19" width="26.57" height="47.81" fill="#273548"/>
+<rect x="1001.35" y="373.19" width="77.27" height="47.81" fill="#9a6acd"/>
+<rect x="1078.62" y="373.19" width="1.75" height="47.81" fill="#273548"/>
 </g>
-<g><title>dbghelp.dll | 203 exports | Direct binding 1, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 128, No binding identified 74</title>
+<g><title>dbghelp.dll | 203 exports | Direct binding 1, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 198, No binding identified 4</title>
 <rect x="1000.30" y="421.98" width="0.21" height="79.96" fill="#329d79"/>
-<rect x="1000.51" y="421.98" width="26.76" height="79.96" fill="#9a6acd"/>
-<rect x="1027.27" y="421.98" width="15.47" height="79.96" fill="#273548"/>
+<rect x="1000.51" y="421.98" width="41.39" height="79.96" fill="#9a6acd"/>
+<rect x="1041.90" y="421.98" width="0.84" height="79.96" fill="#273548"/>
 </g>
-<g><title>comctl32.dll | 180 exports | Direct binding 30, Alias / forwarder to binding 8, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 115, No binding identified 27</title>
+<g><title>comctl32.dll | 180 exports | Direct binding 30, Alias / forwarder to binding 8, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 116, No binding identified 26</title>
 <rect x="1043.60" y="421.98" width="6.27" height="79.96" fill="#329d79"/>
 <rect x="1049.88" y="421.98" width="1.67" height="79.96" fill="#4b80c9"/>
-<rect x="1051.55" y="421.98" width="24.04" height="79.96" fill="#9a6acd"/>
-<rect x="1075.59" y="421.98" width="5.64" height="79.96" fill="#273548"/>
+<rect x="1051.55" y="421.98" width="24.25" height="79.96" fill="#9a6acd"/>
+<rect x="1075.80" y="421.98" width="5.44" height="79.96" fill="#273548"/>
 </g>
-<g><title>uxtheme.dll | 138 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 14, Release x64 diagnostic stub 76, No binding identified 48</title>
+<g><title>uxtheme.dll | 138 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 14, Release x64 diagnostic stub 96, No binding identified 28</title>
 <rect x="929.82" y="503.57" width="6.75" height="34.64" fill="#a66b37"/>
-<rect x="936.57" y="503.57" width="36.67" height="34.64" fill="#9a6acd"/>
-<rect x="973.24" y="503.57" width="23.16" height="34.64" fill="#273548"/>
+<rect x="936.57" y="503.57" width="46.32" height="34.64" fill="#9a6acd"/>
+<rect x="982.89" y="503.57" width="13.51" height="34.64" fill="#273548"/>
 </g>
-<g><title>imm32.dll | 134 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 9, Release x64 diagnostic stub 119, No binding identified 6</title>
+<g><title>imm32.dll | 134 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 9, Release x64 diagnostic stub 121, No binding identified 4</title>
 <rect x="929.82" y="538.92" width="4.47" height="33.64" fill="#a66b37"/>
-<rect x="934.29" y="538.92" width="59.13" height="33.64" fill="#9a6acd"/>
-<rect x="993.42" y="538.92" width="2.98" height="33.64" fill="#273548"/>
+<rect x="934.29" y="538.92" width="60.13" height="33.64" fill="#9a6acd"/>
+<rect x="994.41" y="538.92" width="1.99" height="33.64" fill="#273548"/>
 </g>
 <g><title>wintrust.dll | 130 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 1, Release x64 diagnostic stub 129, No binding identified 0</title>
 <rect x="929.82" y="573.24" width="0.27" height="61.50" fill="#a66b37"/>
 <rect x="930.09" y="573.24" width="35.06" height="61.50" fill="#9a6acd"/>
 </g>
-<g><title>windowscodecs.dll | 115 exports | Direct binding 4, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 106, No binding identified 5</title>
+<g><title>windowscodecs.dll | 115 exports | Direct binding 4, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 111, No binding identified 0</title>
 <rect x="965.87" y="573.24" width="1.09" height="61.50" fill="#329d79"/>
-<rect x="966.96" y="573.24" width="28.81" height="61.50" fill="#9a6acd"/>
-<rect x="995.76" y="573.24" width="1.36" height="61.50" fill="#273548"/>
+<rect x="966.96" y="573.24" width="30.17" height="61.50" fill="#9a6acd"/>
 </g>
-<g><title>ncrypt.dll | 112 exports | Direct binding 0, Alias / forwarder to binding 8, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 49, No binding identified 55</title>
+<g><title>ncrypt.dll | 112 exports | Direct binding 0, Alias / forwarder to binding 8, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 97, No binding identified 7</title>
 <rect x="997.76" y="503.57" width="2.26" height="59.12" fill="#4b80c9"/>
-<rect x="1000.02" y="503.57" width="13.85" height="59.12" fill="#9a6acd"/>
-<rect x="1013.88" y="503.57" width="15.55" height="59.12" fill="#273548"/>
+<rect x="1000.02" y="503.57" width="27.42" height="59.12" fill="#9a6acd"/>
+<rect x="1027.45" y="503.57" width="1.98" height="59.12" fill="#273548"/>
 </g>
-<g><title>powrprof.dll | 92 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 3, Release x64 diagnostic stub 52, No binding identified 37</title>
+<g><title>powrprof.dll | 92 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 3, Release x64 diagnostic stub 87, No binding identified 2</title>
 <rect x="1030.07" y="503.57" width="1.66" height="30.22" fill="#a66b37"/>
-<rect x="1031.73" y="503.57" width="28.76" height="30.22" fill="#9a6acd"/>
-<rect x="1060.49" y="503.57" width="20.47" height="30.22" fill="#273548"/>
+<rect x="1031.73" y="503.57" width="48.12" height="30.22" fill="#9a6acd"/>
+<rect x="1079.86" y="503.57" width="1.11" height="30.22" fill="#273548"/>
 </g>
-<g><title>wer.dll | 88 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 7, Release x64 diagnostic stub 2, No binding identified 79</title>
+<g><title>wer.dll | 88 exports | Direct binding 0, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 7, Release x64 diagnostic stub 73, No binding identified 8</title>
 <rect x="1030.07" y="534.40" width="4.05" height="28.90" fill="#a66b37"/>
-<rect x="1034.12" y="534.40" width="1.16" height="28.90" fill="#9a6acd"/>
-<rect x="1035.28" y="534.40" width="45.69" height="28.90" fill="#273548"/>
+<rect x="1034.12" y="534.40" width="42.22" height="28.90" fill="#9a6acd"/>
+<rect x="1076.34" y="534.40" width="4.63" height="28.90" fill="#273548"/>
 </g>
-<g><title>mpr.dll | 74 exports | Direct binding 6, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 40, No binding identified 28</title>
+<g><title>mpr.dll | 74 exports | Direct binding 6, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 67, No binding identified 1</title>
 <rect x="997.76" y="563.90" width="2.47" height="40.54" fill="#329d79"/>
-<rect x="1000.23" y="563.90" width="16.49" height="40.54" fill="#9a6acd"/>
-<rect x="1016.73" y="563.90" width="11.55" height="40.54" fill="#273548"/>
+<rect x="1000.23" y="563.90" width="27.63" height="40.54" fill="#9a6acd"/>
+<rect x="1027.86" y="563.90" width="0.41" height="40.54" fill="#273548"/>
 </g>
-<g><title>dwmapi.dll | 55 exports | Direct binding 2, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 16, Release x64 diagnostic stub 21, No binding identified 16</title>
+<g><title>dwmapi.dll | 55 exports | Direct binding 2, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 16, Release x64 diagnostic stub 37, No binding identified 0</title>
 <rect x="997.76" y="605.26" width="1.11" height="30.13" fill="#329d79"/>
 <rect x="998.87" y="605.26" width="8.88" height="30.13" fill="#a66b37"/>
-<rect x="1007.75" y="605.26" width="11.65" height="30.13" fill="#9a6acd"/>
-<rect x="1019.40" y="605.26" width="8.88" height="30.13" fill="#273548"/>
+<rect x="1007.75" y="605.26" width="20.53" height="30.13" fill="#9a6acd"/>
 </g>
-<g><title>bcrypt.dll | 54 exports | Direct binding 8, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 30, No binding identified 16</title>
+<g><title>bcrypt.dll | 54 exports | Direct binding 8, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 45, No binding identified 1</title>
 <rect x="1028.90" y="563.90" width="4.25" height="31.48" fill="#329d79"/>
-<rect x="1033.15" y="563.90" width="15.93" height="31.48" fill="#9a6acd"/>
-<rect x="1049.08" y="563.90" width="8.50" height="31.48" fill="#273548"/>
+<rect x="1033.15" y="563.90" width="23.90" height="31.48" fill="#9a6acd"/>
+<rect x="1057.04" y="563.90" width="0.53" height="31.48" fill="#273548"/>
 </g>
-<g><title>dxgi.dll | 44 exports | Direct binding 2, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 2, No binding identified 40</title>
+<g><title>dxgi.dll | 44 exports | Direct binding 2, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 9, No binding identified 33</title>
 <rect x="1058.16" y="563.90" width="1.06" height="31.48" fill="#329d79"/>
-<rect x="1059.22" y="563.90" width="1.06" height="31.48" fill="#9a6acd"/>
-<rect x="1060.28" y="563.90" width="21.24" height="31.48" fill="#273548"/>
+<rect x="1059.22" y="563.90" width="4.78" height="31.48" fill="#9a6acd"/>
+<rect x="1064.00" y="563.90" width="17.52" height="31.48" fill="#273548"/>
 </g>
-<g><title>d3d11.dll | 42 exports | Direct binding 2, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 12, No binding identified 28</title>
+<g><title>d3d11.dll | 42 exports | Direct binding 2, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 17, No binding identified 23</title>
 <rect x="1028.90" y="596.01" width="0.85" height="39.19" fill="#329d79"/>
-<rect x="1029.75" y="596.01" width="5.12" height="39.19" fill="#9a6acd"/>
-<rect x="1034.87" y="596.01" width="11.94" height="39.19" fill="#273548"/>
+<rect x="1029.75" y="596.01" width="7.25" height="39.19" fill="#9a6acd"/>
+<rect x="1037.00" y="596.01" width="9.81" height="39.19" fill="#273548"/>
 </g>
-<g><title>comdlg32.dll | 30 exports | Direct binding 9, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 2, Release x64 diagnostic stub 11, No binding identified 8</title>
+<g><title>comdlg32.dll | 30 exports | Direct binding 9, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 2, Release x64 diagnostic stub 18, No binding identified 1</title>
 <rect x="1047.18" y="596.01" width="10.24" height="14.69" fill="#329d79"/>
 <rect x="1057.42" y="596.01" width="2.27" height="14.69" fill="#a66b37"/>
-<rect x="1059.69" y="596.01" width="12.51" height="14.69" fill="#9a6acd"/>
-<rect x="1072.20" y="596.01" width="9.10" height="14.69" fill="#273548"/>
+<rect x="1059.69" y="596.01" width="20.47" height="14.69" fill="#9a6acd"/>
+<rect x="1080.17" y="596.01" width="1.14" height="14.69" fill="#273548"/>
 </g>
 <g><title>psapi.dll | 27 exports | Direct binding 7, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 20, No binding identified 0</title>
 <rect x="1047.18" y="611.01" width="4.78" height="24.49" fill="#329d79"/>
 <rect x="1051.96" y="611.01" width="13.65" height="24.49" fill="#9a6acd"/>
 </g>
-<g><title>version.dll | 15 exports | Direct binding 10, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 4, No binding identified 1</title>
+<g><title>version.dll | 15 exports | Direct binding 10, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 5, No binding identified 0</title>
 <rect x="1065.98" y="611.01" width="10.46" height="15.97" fill="#329d79"/>
-<rect x="1076.45" y="611.01" width="4.19" height="15.97" fill="#9a6acd"/>
-<rect x="1080.63" y="611.01" width="1.05" height="15.97" fill="#273548"/>
+<rect x="1076.45" y="611.01" width="5.23" height="15.97" fill="#9a6acd"/>
 </g>
 <g><title>msimg32.dll | 5 exports | Direct binding 3, Alias / forwarder to binding 0, Generated typed stub 0, Existing stub / conditional 0, Release x64 diagnostic stub 2, No binding identified 0</title>
 <rect x="1065.98" y="627.31" width="5.89" height="8.52" fill="#329d79"/>

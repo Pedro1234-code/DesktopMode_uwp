@@ -80,7 +80,8 @@ namespace GuestAbi
         HICON hIconSm;
     };
 
-    struct CreateStructW
+    template<typename Character>
+    struct CreateStruct
     {
         LPVOID lpCreateParams;
         HINSTANCE hInstance;
@@ -91,10 +92,12 @@ namespace GuestAbi
         int y;
         int x;
         LONG style;
-        LPCWSTR lpszName;
-        LPCWSTR lpszClass;
+        const Character* lpszName;
+        const Character* lpszClass;
         DWORD dwExStyle;
     };
+    using CreateStructA = CreateStruct<char>;
+    using CreateStructW = CreateStruct<wchar_t>;
 
     struct PaintStruct
     {
@@ -165,10 +168,31 @@ namespace GuestAbi
         POINT pt;
     };
 
+    struct TrackMouseEvent
+    {
+        DWORD cbSize;
+        DWORD dwFlags;
+        HWND hwndTrack;
+        DWORD dwHoverTime;
+    };
+
+    constexpr DWORD TrackHover = 0x00000001;
+    constexpr DWORD TrackLeave = 0x00000002;
+    constexpr DWORD TrackNonClient = 0x00000010;
+    constexpr DWORD TrackQuery = 0x40000000;
+    constexpr DWORD TrackCancel = 0x80000000;
+    constexpr DWORD HoverDefault = 0xffffffff;
+    constexpr UINT WmNcMouseHover = 0x02a0;
+    constexpr UINT WmMouseHover = 0x02a1;
+    constexpr UINT WmNcMouseLeave = 0x02a2;
+    constexpr UINT WmMouseLeave = 0x02a3;
+
 #if defined(_WIN64)
+    static_assert(sizeof(TrackMouseEvent) == 24, "Guest TRACKMOUSEEVENT ABI must stay x64-compatible.");
     static_assert(sizeof(WndClassW) == 72, "Guest WNDCLASSW ABI must stay x64-compatible.");
     static_assert(sizeof(WndClassExW) == 80, "Guest WNDCLASSEXW ABI must stay x64-compatible.");
     static_assert(sizeof(CreateStructW) == 80, "Guest CREATESTRUCTW ABI must stay x64-compatible.");
+    static_assert(sizeof(CreateStructA) == sizeof(CreateStructW), "Guest CREATESTRUCTA ABI must stay x64-compatible.");
     static_assert(sizeof(PaintStruct) == 72, "Guest PAINTSTRUCT ABI must stay x64-compatible.");
     static_assert(sizeof(Message) == 48, "Guest MSG ABI must stay x64-compatible.");
     static_assert(sizeof(LogFontW) == 92, "Guest LOGFONTW ABI must stay x64-compatible.");
@@ -264,6 +288,7 @@ namespace GuestAbi
     constexpr UINT WmMouseMove = 0x0200;
     constexpr UINT WmLButtonDown = 0x0201;
     constexpr UINT WmLButtonUp = 0x0202;
+    constexpr UINT WmLButtonDoubleClick = 0x0203;
     constexpr UINT WmRButtonDown = 0x0204;
     constexpr UINT WmRButtonUp = 0x0205;
     constexpr UINT WmMButtonDown = 0x0207;
@@ -279,6 +304,11 @@ namespace GuestAbi
     constexpr UINT WmNcRButtonUp = 0x00A5;
     constexpr UINT WmNcMButtonDown = 0x00A7;
     constexpr UINT WmNcMButtonUp = 0x00A8;
+    constexpr UINT WmNcXButtonDown = 0x00AB;
+    constexpr UINT WmNcXButtonUp = 0x00AC;
+    constexpr UINT DefaultDoubleClickTime = 500;
+    constexpr UINT MaximumDoubleClickTime = 5000;
+    constexpr UINT ClassDoubleClicks = 0x0008;
 
     constexpr WORD WaInactive = 0;
     constexpr WORD WaActive = 1;
@@ -287,6 +317,8 @@ namespace GuestAbi
     constexpr UINT PeekNoRemove = 0x0000;
     constexpr UINT PeekRemove = 0x0001;
     constexpr UINT PeekNoYield = 0x0002;
+    constexpr UINT PeekQueueMask = 0xffff0000u;
+    constexpr UINT PeekValidFlags = PeekRemove | PeekNoYield | PeekQueueMask;
 
     // Mirrors USER_TIMER_MINIMUM / USER_TIMER_MAXIMUM.  The bridge clamps a
     // requested period to this range before giving it to a UWP ThreadPoolTimer.

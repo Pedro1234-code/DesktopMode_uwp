@@ -118,6 +118,7 @@ namespace Bridge
     BOOL WINAPI BridgeGetMessageW(GuestAbi::Message* message, HWND window, UINT minimumMessage, UINT maximumMessage);
     BOOL WINAPI BridgePeekMessageW(GuestAbi::Message* message, HWND window, UINT minimumMessage, UINT maximumMessage, UINT removeMessage);
     BOOL WINAPI BridgeWaitMessage();
+    BOOL WINAPI BridgeTrackMouseEvent(GuestAbi::TrackMouseEvent* event);
     DWORD WINAPI BridgeMsgWaitForMultipleObjectsEx(DWORD count, const HANDLE* handles,
         DWORD milliseconds, DWORD wakeMask, DWORD flags);
     DWORD WINAPI BridgeMsgWaitForMultipleObjects(DWORD count, const HANDLE* handles,
@@ -155,6 +156,8 @@ namespace Bridge
     BOOL WINAPI BridgeCloseClipboard();
     BOOL WINAPI BridgeEmptyClipboard();
     HANDLE WINAPI BridgeSetClipboardData(UINT format, HANDLE memory);
+    HANDLE WINAPI BridgeGetClipboardData(UINT format);
+    void ClearGuestClipboardAssociations(HWND window, DWORD threadId);
     INT_PTR WINAPI BridgeDialogBoxParamW(HINSTANCE instance, LPCWSTR templateName, HWND parent, DLGPROC dialogProcedure, LPARAM initParameter);
     BOOL WINAPI BridgeIsDialogMessageW(HWND dialog, const GuestAbi::Message* message);
     // Dispatches an installed guest hook chain.  The caller supplies the

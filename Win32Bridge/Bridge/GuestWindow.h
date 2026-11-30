@@ -30,6 +30,7 @@ namespace Bridge
     struct GuestPresentationState;
     struct GuestInputCallbackState;
     struct GuestTimerState;
+    struct GuestMouseTrackingState;
 
     struct GuestSwapChainBinding
     {
@@ -53,11 +54,13 @@ namespace Bridge
 
         void Activate();
         void Deactivate();
-        void SetInputEnabled(bool enabled) { m_inputEnabled.store(enabled); }
+        void SetInputEnabled(bool enabled);
         void SetInitialWindowSizeHandler(std::function<void(int, int)> handler);
         HRESULT BindGuestSwapChain(HWND window, IDXGISwapChain* chain, GuestSwapChainBinding* binding);
 
-        ATOM RegisterGuestClass(const GuestAbi::WndClassExW* windowClass, DWORD* win32Error);
+        ATOM RegisterGuestClass(const GuestAbi::WndClassExW* windowClass, DWORD* win32Error,
+            bool unicode = true);
+        BOOL IsGuestWindowUnicode(HWND window) const;
         ATOM RegisterGuestClass(const GuestAbi::WndClassW* windowClass, DWORD* win32Error);
         BOOL GetGuestClassInfo(HINSTANCE instance, LPCWSTR className,
             GuestAbi::WndClassExW* windowClass, DWORD* win32Error) const;
@@ -94,6 +97,12 @@ namespace Bridge
         BOOL GetGuestClientRect(HWND window, LPRECT rect, DWORD* win32Error) const;
         BOOL GetGuestWindowRect(HWND window, LPRECT rect, DWORD* win32Error) const;
         RECT GetGuestViewportRect() const;
+        POINT GuestPointerPosition() const;
+        UINT GuestDoubleClickTime() const;
+        void SetGuestDoubleClickTime(UINT milliseconds);
+        BOOL TrackGuestMouseEvent(GuestAbi::TrackMouseEvent& event, DWORD* win32Error);
+        BOOL RegisterGuestHotKey(HWND window, int id, UINT modifiers, UINT key, DWORD* win32Error);
+        BOOL UnregisterGuestHotKey(HWND window, int id, DWORD* win32Error);
         BOOL GetGuestClientOrigin(HWND window, LPPOINT point, DWORD* win32Error) const;
         BOOL SetGuestWindowText(HWND window, LPCWSTR text, DWORD* win32Error);
         int GetGuestWindowText(HWND window, LPWSTR buffer, int count, DWORD* win32Error) const;
@@ -150,7 +159,7 @@ namespace Bridge
 
         LRESULT DefaultGuestWindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
         BOOL PostGuestMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
-            DWORD* win32Error, UINT queueBits = QS_POSTMESSAGE);
+            DWORD* win32Error, UINT queueBits = QS_POSTMESSAGE, const POINT* position = nullptr);
         BOOL PostGuestThreadMessage(DWORD threadId, UINT message, WPARAM wParam,
             LPARAM lParam, DWORD* win32Error);
         LRESULT SendGuestMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam, DWORD* win32Error);
@@ -165,10 +174,13 @@ namespace Bridge
         DWORD GetGuestWindowThreadId(HWND window, DWORD* win32Error) const;
         void PostGuestQuitMessage(int exitCode);
         void InterruptGuestThreadMessages(DWORD threadId, bool threadExited);
-        GuestGetMessageResult GetGuestMessage(GuestAbi::Message* message, HWND filter, UINT minimum, UINT maximum);
+        GuestGetMessageResult GetGuestMessage(GuestAbi::Message* message, HWND filter,
+            UINT minimum, UINT maximum, DWORD* win32Error = nullptr);
         bool WaitForGuestMessage(DWORD milliseconds = INFINITE);
-        DWORD GetGuestQueueStatus(UINT mask, bool clearChanges, bool dispatchSent = false);
-        BOOL PeekGuestMessage(GuestAbi::Message* message, HWND filter, UINT minimum, UINT maximum, UINT removeFlags);
+        DWORD GetGuestQueueStatus(UINT mask, bool clearChanges);
+        std::shared_ptr<GuestMessageQueue> CurrentGuestMessageQueue();
+        BOOL PeekGuestMessage(GuestAbi::Message* message, HWND filter,
+            UINT minimum, UINT maximum, UINT removeFlags, DWORD* win32Error = nullptr);
         BOOL TranslateGuestMessage(const GuestAbi::Message* message);
         LRESULT DispatchGuestMessage(const GuestAbi::Message* message, DWORD* win32Error);
 
@@ -261,7 +273,7 @@ namespace Bridge
         bool EraseGuestBackground(const std::shared_ptr<WindowRecord>& window, HDC dc, const RECT& rect);
         void PostPaint(const std::shared_ptr<WindowRecord>& window, const RECT* rect = nullptr, BOOL erase = TRUE);
         void PostPaintRegion(const std::shared_ptr<WindowRecord>& window, const MiniGdi::Region& region, BOOL erase);
-        void PostInternalPaint(const std::shared_ptr<WindowRecord>& window);
+        UINT ChangeQueuedPaintLocked(const WindowRecord& window, UINT add, UINT clear);
         void Present(const std::shared_ptr<WindowRecord>& window);
         // Leaf SEH gateways for CoreWindow delegates. The UI dispatcher must
         // never receive a guest/bridge structured exception directly.
@@ -279,6 +291,12 @@ namespace Bridge
         void HandleCharacter(Windows::UI::Core::CharacterReceivedEventArgs^ args);
         void HandleHostSizeChanged(int width, int height);
         POINT ViewportOrigin() const;
+        void RecordGuestPointerPosition(POINT position);
+        POINT UpdateGuestPointerPosition(Windows::Foundation::Point hostPosition);
+        void UpdateTrackedPointer(HWND window, LRESULT hit, WPARAM keys, POINT screen, POINT client);
+        void ClearTrackedPointer(HWND window = nullptr);
+        bool PostMatchingHotKey(UINT key, bool repeated, bool altDown);
+        void RemoveGuestHotKeys(HWND window, DWORD thread);
         void ResizeGuestWindowToViewport(HWND window);
         void DetachHostEvents();
 
@@ -294,10 +312,12 @@ namespace Bridge
         std::mutex m_compositionLock;
         std::shared_ptr<GuestInputCallbackState> m_inputCallbacks;
         std::shared_ptr<GuestTimerState> m_timers;
+        std::shared_ptr<GuestMouseTrackingState> m_mouseTracking;
         Windows::Foundation::EventRegistrationToken m_pointerMovedToken{};
         Windows::Foundation::EventRegistrationToken m_pointerPressedToken{};
         Windows::Foundation::EventRegistrationToken m_pointerReleasedToken{};
         Windows::Foundation::EventRegistrationToken m_pointerWheelToken{};
+        Windows::Foundation::EventRegistrationToken m_pointerExitedToken{};
         Windows::Foundation::EventRegistrationToken m_keyDownToken{};
         Windows::Foundation::EventRegistrationToken m_keyUpToken{};
         Windows::Foundation::EventRegistrationToken m_characterReceivedToken{};
@@ -319,6 +339,21 @@ namespace Bridge
         std::atomic<ULONG_PTR> m_foregroundWindow{ 0 };
         std::atomic<ULONG_PTR> m_focusWindow{ 0 };
         std::atomic<ULONG_PTR> m_captureWindow{ 0 };
+        std::atomic<std::uint64_t> m_guestPointerPosition{ 0 };
+        std::atomic<UINT> m_doubleClickTime{ GuestAbi::DefaultDoubleClickTime };
+        struct GuestHotKey
+        {
+            HWND window;
+            DWORD thread;
+            int id;
+            UINT modifiers;
+            UINT key;
+            std::weak_ptr<GuestMessageQueue> queue;
+        };
+        std::mutex m_hotKeyLock;
+        std::vector<GuestHotKey> m_hotKeys;
+        static constexpr UINT NoHotKeyScan = 0xffffffffu;
+        std::atomic<UINT> m_suppressedHotKeyScan{ NoHotKeyScan };
         std::mutex m_popupMenuLock;
         std::condition_variable m_popupMenuChanged;
         PopupMenuSession m_popupMenu;
@@ -328,9 +363,13 @@ namespace Bridge
 
         std::shared_ptr<GuestMessageQueue> MessageQueueForThread(
             DWORD threadId, bool create);
+        void InvalidateGuestMessageWindowFilters();
+        GuestMessageQueue::ReadResult ReadGuestMessage(GuestAbi::Message& message,
+            HWND filter, UINT minimum, UINT maximum, bool wait, UINT flags, DWORD* win32Error);
         mutable std::mutex m_messageQueuesLock;
         std::unordered_map<DWORD, std::shared_ptr<GuestMessageQueue>> m_messageQueues;
         bool DispatchOneSentMessage(DWORD threadId);
+        void DispatchSentWork(const GuestSentMessage& work);
         void DispatchSentMessageToken(ULONG_PTR token);
         void DispatchSentCallbackToken(ULONG_PTR token);
         BOOL QueueAsynchronousSentMessage(HWND window, UINT message, WPARAM wParam,

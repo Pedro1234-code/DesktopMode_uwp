@@ -408,27 +408,29 @@ void InvokeGuestFlsCallbacksForCurrentThread()
 LPVOID WINAPI BridgeHeapReAlloc(
     HANDLE heap, DWORD flags, LPVOID memory, SIZE_T bytes)
 {
-    if (heap != BridgeGetProcessHeap() || !memory || (flags & ~HEAP_ZERO_MEMORY) != 0)
+    if (!memory)
     {
         SetGuestLastError(ERROR_INVALID_PARAMETER);
         return nullptr;
     }
-    LPVOID result = ::HeapReAlloc(::GetProcessHeap(), flags, memory, bytes);
-    SetGuestLastError(result ? ERROR_SUCCESS : ERROR_NOT_ENOUGH_MEMORY);
-    return result;
+    if (!CheckGuestHeapFlags(heap, flags,
+        HEAP_ZERO_MEMORY | HEAP_GENERATE_EXCEPTIONS | HEAP_REALLOC_IN_PLACE_ONLY))
+        return nullptr;
+    const auto native = RetainGuestHeap(heap);
+    return native ? ::HeapReAlloc(native.get(), flags, memory, bytes) : nullptr;
 }
 
 SIZE_T WINAPI BridgeHeapSize(
     HANDLE heap, DWORD flags, LPCVOID memory)
 {
-    if (heap != BridgeGetProcessHeap() || flags != 0 || !memory)
+    if (!memory)
     {
         SetGuestLastError(ERROR_INVALID_PARAMETER);
         return static_cast<SIZE_T>(-1);
     }
-    const SIZE_T result = ::HeapSize(::GetProcessHeap(), 0, memory);
-    SetGuestLastError(result == static_cast<SIZE_T>(-1) ? ERROR_INVALID_PARAMETER : ERROR_SUCCESS);
-    return result;
+    if (!CheckGuestHeapFlags(heap, flags, 0)) return static_cast<SIZE_T>(-1);
+    const auto native = RetainGuestHeap(heap);
+    return native ? ::HeapSize(native.get(), flags, memory) : static_cast<SIZE_T>(-1);
 }
 
 PVOID WINAPI BridgeEncodePointer(PVOID pointer)
@@ -1032,14 +1034,87 @@ HANDLE WINAPI BridgeFindFirstFileExW(
     LPCWSTR pattern, FINDEX_INFO_LEVELS informationLevel, LPVOID findData,
     FINDEX_SEARCH_OPS searchOperation, LPVOID searchFilter, DWORD flags)
 {
-    if (!findData || informationLevel > FindExInfoBasic ||
-        searchOperation != FindExSearchNameMatch || searchFilter ||
-        (flags & ~static_cast<DWORD>(FIND_FIRST_EX_LARGE_FETCH)) != 0)
+    constexpr DWORD SupportedFlags = FIND_FIRST_EX_LARGE_FETCH | FIND_FIRST_EX_CASE_SENSITIVE;
+    if (!findData || (informationLevel != FindExInfoStandard && informationLevel != FindExInfoBasic) ||
+        searchFilter || (flags & ~SupportedFlags) != 0)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+    // The directory filter is advisory on native FAT/NTFS. The guest volume
+    // uses case-insensitive directory lookup and contains no device entries.
+    if (searchOperation == FindExSearchLimitToDevices)
     {
         SetGuestLastError(ERROR_NOT_SUPPORTED);
         return INVALID_HANDLE_VALUE;
     }
+    if (searchOperation != FindExSearchNameMatch && searchOperation != FindExSearchLimitToDirectories)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
     return BridgeFindFirstFileW(pattern, static_cast<LPWIN32_FIND_DATAW>(findData));
+}
+
+bool CopyGuestFindDataA(const WIN32_FIND_DATAW& source, LPWIN32_FIND_DATAA destination)
+{
+    WIN32_FIND_DATAA result{};
+    result.dwFileAttributes = source.dwFileAttributes;
+    result.ftCreationTime = source.ftCreationTime;
+    result.ftLastAccessTime = source.ftLastAccessTime;
+    result.ftLastWriteTime = source.ftLastWriteTime;
+    result.nFileSizeHigh = source.nFileSizeHigh;
+    result.nFileSizeLow = source.nFileSizeLow;
+    result.dwReserved0 = source.dwReserved0;
+    result.dwReserved1 = source.dwReserved1;
+    if (!BridgeWideCharToMultiByte(CP_ACP, 0, source.cFileName, -1,
+            result.cFileName, _countof(result.cFileName), nullptr, nullptr) ||
+        !BridgeWideCharToMultiByte(CP_ACP, 0, source.cAlternateFileName, -1,
+            result.cAlternateFileName, _countof(result.cAlternateFileName), nullptr, nullptr))
+        return false;
+    if (!CopyConsoleBytes(destination, &result, sizeof(result)))
+    {
+        SetGuestLastError(ERROR_NOACCESS);
+        return false;
+    }
+    return true;
+}
+
+HANDLE WINAPI BridgeFindFirstFileExA(LPCSTR pattern, FINDEX_INFO_LEVELS informationLevel,
+    LPVOID findData, FINDEX_SEARCH_OPS searchOperation, LPVOID searchFilter, DWORD flags)
+{
+    if (!findData)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return INVALID_HANDLE_VALUE;
+    }
+    std::wstring decoded;
+    if (!DecodeGuestAnsiPath(pattern, decoded)) return INVALID_HANDLE_VALUE;
+    WIN32_FIND_DATAW wide{};
+    const HANDLE search = BridgeFindFirstFileExW(pattern ? decoded.c_str() : nullptr, informationLevel,
+        &wide, searchOperation, searchFilter, flags);
+    if (search == INVALID_HANDLE_VALUE) return search;
+    if (CopyGuestFindDataA(wide, static_cast<LPWIN32_FIND_DATAA>(findData))) return search;
+    const DWORD error = BridgeGetLastError();
+    BridgeFindClose(search);
+    SetGuestLastError(error);
+    return INVALID_HANDLE_VALUE;
+}
+
+HANDLE WINAPI BridgeFindFirstFileA(LPCSTR pattern, LPWIN32_FIND_DATAA findData)
+{
+    return BridgeFindFirstFileExA(pattern, FindExInfoStandard, findData, FindExSearchNameMatch, nullptr, 0);
+}
+
+BOOL WINAPI BridgeFindNextFileA(HANDLE search, LPWIN32_FIND_DATAA findData)
+{
+    if (!findData)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    WIN32_FIND_DATAW wide{};
+    return BridgeFindNextFileW(search, &wide) && CopyGuestFindDataA(wide, findData);
 }
 
 BOOL WINAPI BridgeGetFileAttributesExW(
@@ -1048,6 +1123,14 @@ BOOL WINAPI BridgeGetFileAttributesExW(
     if (!fileName || !information || informationLevel != GetFileExInfoStandard)
     {
         SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    const wchar_t* leaf = fileName;
+    for (const wchar_t* current = fileName; *current; ++current)
+        if (*current == L'\\' || *current == L'/') leaf = current + 1;
+    if (wcspbrk(leaf, L"*?"))
+    {
+        SetGuestLastError(ERROR_INVALID_NAME);
         return FALSE;
     }
     WIN32_FIND_DATAW data{};
@@ -1064,6 +1147,14 @@ BOOL WINAPI BridgeGetFileAttributesExW(
     *static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(information) = result;
     SetGuestLastError(ERROR_SUCCESS);
     return TRUE;
+}
+
+BOOL WINAPI BridgeGetFileAttributesExA(
+    LPCSTR fileName, GET_FILEEX_INFO_LEVELS informationLevel, LPVOID information)
+{
+    std::wstring decoded;
+    return DecodeGuestAnsiPath(fileName, decoded) &&
+        BridgeGetFileAttributesExW(fileName ? decoded.c_str() : nullptr, informationLevel, information);
 }
 
 DWORD WINAPI BridgeGetFileType(HANDLE file)
@@ -1090,23 +1181,29 @@ DWORD WINAPI BridgeGetFileType(HANDLE file)
     return FILE_TYPE_UNKNOWN;
 }
 
-DWORD WINAPI BridgeGetFinalPathNameByHandleW(
-    HANDLE file, LPWSTR path, DWORD characterCount, DWORD flags)
+bool QueryGuestFinalPath(HANDLE file, DWORD flags, std::wstring& canonical)
 {
     constexpr DWORD SupportedFlags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
     if ((flags & ~SupportedFlags) != 0)
     {
         SetGuestLastError(ERROR_NOT_SUPPORTED);
-        return 0;
+        return false;
     }
     GuestStorageContext* storage = CurrentGuestStorageContext();
-    std::wstring canonical;
     DWORD error = ERROR_SUCCESS;
     if (!storage || !storage->GetFilePath(file, &canonical, &error))
     {
         SetGuestLastError(storage ? error : ERROR_INVALID_FUNCTION);
-        return 0;
+        return false;
     }
+    return true;
+}
+
+DWORD WINAPI BridgeGetFinalPathNameByHandleW(
+    HANDLE file, LPWSTR path, DWORD characterCount, DWORD flags)
+{
+    std::wstring canonical;
+    if (!QueryGuestFinalPath(file, flags, canonical)) return 0;
     const DWORD required = static_cast<DWORD>(canonical.size());
     if (!path || characterCount <= required)
     {
@@ -1116,6 +1213,14 @@ DWORD WINAPI BridgeGetFinalPathNameByHandleW(
     memcpy(path, canonical.c_str(), (canonical.size() + 1) * sizeof(wchar_t));
     SetGuestLastError(ERROR_SUCCESS);
     return required;
+}
+
+DWORD WINAPI BridgeGetFinalPathNameByHandleA(
+    HANDLE file, LPSTR path, DWORD byteCount, DWORD flags)
+{
+    std::wstring canonical;
+    if (!QueryGuestFinalPath(file, flags, canonical)) return 0;
+    return CopyGuestAnsiString(canonical.c_str(), path ? byteCount : 0, path);
 }
 
 BOOL WINAPI BridgeGetFileInformationByHandleEx(
@@ -1140,20 +1245,26 @@ BOOL WINAPI BridgeGetFileInformationByHandleEx(
         if (error) SetGuestLastError(error);
         return error == ERROR_SUCCESS;
     }
-    BY_HANDLE_FILE_INFORMATION source{};
-    if (!BridgeGetFileInformationByHandle(file, &source)) return FALSE;
-    if (informationClass == FileBasicInfo && informationSize >= sizeof(FILE_BASIC_INFO))
+    if (informationClass == FileBasicInfo)
     {
+        if (informationSize < sizeof(FILE_BASIC_INFO))
+        { SetGuestLastError(ERROR_BAD_LENGTH); return FALSE; }
+        const auto storage = CurrentStorageOrFail();
+        if (!storage) return FALSE;
+        BY_HANDLE_FILE_INFORMATION source{};
         FILE_BASIC_INFO result{};
+        DWORD error = ERROR_SUCCESS;
+        if (!storage->GetFileInformation(file, &source, &error, &result.ChangeTime))
+        { SetGuestLastError(error); return FALSE; }
         result.CreationTime.LowPart = source.ftCreationTime.dwLowDateTime;
         result.CreationTime.HighPart = source.ftCreationTime.dwHighDateTime;
         result.LastAccessTime.LowPart = source.ftLastAccessTime.dwLowDateTime;
         result.LastAccessTime.HighPart = source.ftLastAccessTime.dwHighDateTime;
         result.LastWriteTime.LowPart = source.ftLastWriteTime.dwLowDateTime;
         result.LastWriteTime.HighPart = source.ftLastWriteTime.dwHighDateTime;
-        result.ChangeTime = result.LastWriteTime;
         result.FileAttributes = source.dwFileAttributes;
-        *static_cast<FILE_BASIC_INFO*>(information) = result;
+        if (!CopyConsoleBytes(information, &result, sizeof(result)))
+        { SetGuestLastError(ERROR_NOACCESS); return FALSE; }
         return TRUE;
     }
     SetGuestLastError(ERROR_NOT_SUPPORTED);
@@ -1272,35 +1383,86 @@ BOOL WINAPI BridgeReplaceFileW(
     return replacedFile;
 }
 
+BOOL WINAPI BridgeCreateDirectoryA(LPCSTR path, LPSECURITY_ATTRIBUTES security)
+{
+    std::wstring wide;
+    return DecodeGuestAnsiPath(path, wide) && BridgeCreateDirectoryW(path ? wide.c_str() : nullptr, security);
+}
+
+BOOL WINAPI BridgeRemoveDirectoryA(LPCSTR path)
+{
+    std::wstring wide;
+    return DecodeGuestAnsiPath(path, wide) && BridgeRemoveDirectoryW(path ? wide.c_str() : nullptr);
+}
+
+BOOL WINAPI BridgeDeleteFileA(LPCSTR path)
+{
+    std::wstring wide;
+    return DecodeGuestAnsiPath(path, wide) && BridgeDeleteFileW(path ? wide.c_str() : nullptr);
+}
+
+DWORD WINAPI BridgeGetFileAttributesA(LPCSTR path)
+{
+    std::wstring wide;
+    return DecodeGuestAnsiPath(path, wide)
+        ? BridgeGetFileAttributesW(path ? wide.c_str() : nullptr) : INVALID_FILE_ATTRIBUTES;
+}
+
+BOOL WINAPI BridgeSetFileAttributesA(LPCSTR path, DWORD attributes)
+{
+    std::wstring wide;
+    return DecodeGuestAnsiPath(path, wide) &&
+        BridgeSetFileAttributesW(path ? wide.c_str() : nullptr, attributes);
+}
+
+BOOL WINAPI BridgeSetCurrentDirectoryA(LPCSTR path)
+{
+    std::wstring wide;
+    return DecodeGuestAnsiPath(path, wide) && BridgeSetCurrentDirectoryW(path ? wide.c_str() : nullptr);
+}
+
+DWORD WINAPI BridgeGetCurrentDirectoryA(DWORD capacity, LPSTR buffer)
+{
+    const auto storage = CurrentStorageOrFail();
+    return storage ? CopyGuestAnsiString(storage->CurrentDirectory().c_str(), capacity, buffer) : 0;
+}
+
+BOOL WINAPI BridgeMoveFileExA(LPCSTR source, LPCSTR target, DWORD flags)
+{
+    std::wstring wideSource, wideTarget;
+    return DecodeGuestAnsiPath(source, wideSource) && DecodeGuestAnsiPath(target, wideTarget) &&
+        BridgeMoveFileExW(source ? wideSource.c_str() : nullptr, target ? wideTarget.c_str() : nullptr, flags);
+}
+
+BOOL WINAPI BridgeMoveFileA(LPCSTR source, LPCSTR target)
+{
+    return BridgeMoveFileExA(source, target, 0);
+}
+
+BOOL WINAPI BridgeCopyFileExA(LPCSTR source, LPCSTR target, LPPROGRESS_ROUTINE progress,
+    LPVOID context, LPBOOL cancel, DWORD flags)
+{
+    std::wstring wideSource, wideTarget;
+    return DecodeGuestAnsiPath(source, wideSource) && DecodeGuestAnsiPath(target, wideTarget) &&
+        BridgeCopyFileExW(source ? wideSource.c_str() : nullptr, target ? wideTarget.c_str() : nullptr,
+            progress, context, cancel, flags);
+}
+
+BOOL WINAPI BridgeCopyFileA(LPCSTR source, LPCSTR target, BOOL failIfExists)
+{
+    constexpr DWORD FailIfExists = 1;
+    return BridgeCopyFileExA(source, target, nullptr, nullptr, nullptr, failIfExists ? FailIfExists : 0);
+}
+
 BOOL WINAPI BridgeReplaceFileA(
     LPCSTR replaced, LPCSTR replacement, LPCSTR backup,
     DWORD flags, LPVOID exclude, LPVOID reserved)
 {
-    if (!replaced || !replacement)
-    {
-        SetGuestLastError(ERROR_INVALID_PARAMETER);
-        return FALSE;
-    }
-    try
-    {
-        const auto widen = [](LPCSTR input, std::wstring& output)
-        {
-            const int count = BridgeMultiByteToWideChar(CP_ACP, 0, input, -1, nullptr, 0);
-            if (count <= 0) return false;
-            output.resize(count);
-            return BridgeMultiByteToWideChar(CP_ACP, 0, input, -1, &output[0], count) == count;
-        };
-        std::wstring target, incoming, saved;
-        if (!widen(replaced, target) || !widen(replacement, incoming) || (backup && !widen(backup, saved)))
-            return FALSE;
-        return BridgeReplaceFileW(target.c_str(), incoming.c_str(), backup ? saved.c_str() : nullptr,
-            flags, exclude, reserved);
-    }
-    catch (const std::bad_alloc&)
-    {
-        SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY);
-        return FALSE;
-    }
+    std::wstring target, incoming, saved;
+    return DecodeGuestAnsiPath(replaced, target) && DecodeGuestAnsiPath(replacement, incoming) &&
+        DecodeGuestAnsiPath(backup, saved) &&
+        BridgeReplaceFileW(replaced ? target.c_str() : nullptr, replacement ? incoming.c_str() : nullptr,
+            backup ? saved.c_str() : nullptr, flags, exclude, reserved);
 }
 
 bool GetGuestProcessImagePath(HANDLE process, bool nativePath, std::wstring& path)

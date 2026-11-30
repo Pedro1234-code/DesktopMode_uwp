@@ -119,6 +119,10 @@ namespace Bridge
             bool nativeName, DWORD* win32Error);
         bool FlushFile(HANDLE guestHandle, DWORD* win32Error);
         bool GetFilePath(HANDLE guestHandle, std::wstring* path, DWORD* win32Error) const;
+        bool GetFileInformation(HANDLE guestHandle, BY_HANDLE_FILE_INFORMATION* information,
+            DWORD* win32Error, LARGE_INTEGER* changeTime = nullptr) const;
+        bool SetFileTimes(HANDLE guestHandle, const FILETIME* creation, const FILETIME* access,
+            const FILETIME* write, DWORD* win32Error);
         bool IsDirectoryHandle(HANDLE guestHandle, DWORD* win32Error) const;
         bool LockFileRange(HANDLE guestHandle, ULONGLONG offset, ULONGLONG length,
             bool exclusive, bool failImmediately, DWORD* win32Error, ULONG key = 0);
@@ -202,9 +206,11 @@ namespace Bridge
             HANDLE* guestHandle,
             DWORD* win32Error);
         bool AddFile(
+            Windows::Storage::StorageFile^ file,
             Windows::Storage::Streams::IRandomAccessStream^ stream,
             bool readable,
             bool writable,
+            bool allowMetadataWrite,
             const std::wstring& canonicalPath,
             DWORD desiredAccess,
             DWORD shareMode,
@@ -213,6 +219,7 @@ namespace Bridge
             DWORD* win32Error);
         bool AddDirectory(
             Windows::Storage::StorageFolder^ folder,
+            bool allowMetadataWrite,
             const std::wstring& canonicalPath,
             DWORD desiredAccess,
             DWORD shareMode,

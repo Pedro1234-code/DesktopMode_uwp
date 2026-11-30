@@ -2,6 +2,62 @@
 // state without exporting host KERNEL32 entry points directly to a guest.
 namespace
 {
+    // Match the desktop enum ABI without depending on UWP header visibility.
+    enum class GuestComputerNameFormat : int
+    {
+        NetBios = 0,
+        DnsDomain = 2,
+        PhysicalDnsDomain = 6,
+        End = 8,
+    };
+
+    template<typename Char>
+    BOOL CopyGuestComputerName(GuestComputerNameFormat format, const Char* name, Char* buffer,
+        LPDWORD capacity, DWORD insufficientBuffer)
+    {
+        if (!capacity || static_cast<unsigned>(format) >= static_cast<unsigned>(GuestComputerNameFormat::End))
+        {
+            SetGuestLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        const bool domain = format == GuestComputerNameFormat::DnsDomain ||
+            format == GuestComputerNameFormat::PhysicalDnsDomain;
+        const DWORD length = domain ? 0 : static_cast<DWORD>(std::char_traits<Char>::length(name));
+        if (!buffer || *capacity <= length)
+        {
+            *capacity = length + 1;
+            SetGuestLastError(insufficientBuffer);
+            return FALSE;
+        }
+        std::copy_n(name, length, buffer);
+        buffer[length] = Char{};
+        *capacity = length;
+        SetGuestLastError(ERROR_SUCCESS);
+        return TRUE;
+    }
+
+    BOOL WINAPI BridgeGetComputerNameA(LPSTR buffer, LPDWORD capacity)
+    {
+        return CopyGuestComputerName(GuestComputerNameFormat::NetBios, "Win32Bridge",
+            buffer, capacity, ERROR_BUFFER_OVERFLOW);
+    }
+
+    BOOL WINAPI BridgeGetComputerNameW(LPWSTR buffer, LPDWORD capacity)
+    {
+        return CopyGuestComputerName(GuestComputerNameFormat::NetBios, L"Win32Bridge",
+            buffer, capacity, ERROR_BUFFER_OVERFLOW);
+    }
+
+    BOOL WINAPI BridgeGetComputerNameExA(GuestComputerNameFormat format, LPSTR buffer, LPDWORD capacity)
+    {
+        return CopyGuestComputerName(format, "Win32Bridge", buffer, capacity, ERROR_MORE_DATA);
+    }
+
+    BOOL WINAPI BridgeGetComputerNameExW(GuestComputerNameFormat format, LPWSTR buffer, LPDWORD capacity)
+    {
+        return CopyGuestComputerName(format, L"Win32Bridge", buffer, capacity, ERROR_MORE_DATA);
+    }
+
     int CopyKernelLocaleText(const std::wstring& text, LPWSTR buffer, int characterCount)
     {
         const int required = static_cast<int>(text.size() + 1);
@@ -130,9 +186,10 @@ int WINAPI Win32Bridge::Bridge::BridgeLstrcmpiW(LPCWSTR left, LPCWSTR right)
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeGetVersionExW(LPOSVERSIONINFOW information)
 {
-    if (!information || information->dwOSVersionInfoSize < sizeof(OSVERSIONINFOW))
+    if (!information || (information->dwOSVersionInfoSize != sizeof(OSVERSIONINFOW) &&
+        information->dwOSVersionInfoSize != sizeof(OSVERSIONINFOEXW)))
     {
-        SetGuestLastError(ERROR_INSUFFICIENT_BUFFER);
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
     const DWORD size = information->dwOSVersionInfoSize;
@@ -143,6 +200,38 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeGetVersionExW(LPOSVERSIONINFOW informatio
     information->dwBuildNumber = 19045;
     information->dwPlatformId = VER_PLATFORM_WIN32_NT;
     return TRUE;
+}
+
+namespace
+{
+    BOOL WINAPI BridgeGetVersionExA(LPOSVERSIONINFOA information)
+    {
+        if (!information || (information->dwOSVersionInfoSize != sizeof(OSVERSIONINFOA) &&
+            information->dwOSVersionInfoSize != sizeof(OSVERSIONINFOEXA)))
+        {
+            SetGuestLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        const DWORD size = information->dwOSVersionInfoSize;
+        OSVERSIONINFOEXW wide{};
+        wide.dwOSVersionInfoSize = sizeof(wide);
+        if (!BridgeGetVersionExW(reinterpret_cast<LPOSVERSIONINFOW>(&wide))) return FALSE;
+
+        OSVERSIONINFOEXA result{};
+        result.dwOSVersionInfoSize = size;
+        result.dwMajorVersion = wide.dwMajorVersion;
+        result.dwMinorVersion = wide.dwMinorVersion;
+        result.dwBuildNumber = wide.dwBuildNumber;
+        result.dwPlatformId = wide.dwPlatformId;
+        if (!BridgeWideCharToMultiByte(CP_ACP, 0, wide.szCSDVersion, -1,
+            result.szCSDVersion, _countof(result.szCSDVersion), nullptr, nullptr)) return FALSE;
+        result.wServicePackMajor = wide.wServicePackMajor;
+        result.wServicePackMinor = wide.wServicePackMinor;
+        result.wSuiteMask = wide.wSuiteMask;
+        result.wProductType = wide.wProductType;
+        memcpy(information, &result, size);
+        return TRUE;
+    }
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeWow64DisableWow64FsRedirection(PVOID* oldValue)
@@ -209,31 +298,143 @@ void WINAPI Win32Bridge::Bridge::BridgeGetStartupInfoW(LPSTARTUPINFOW startupInf
     if (!copied) SetGuestLastError(ERROR_NOACCESS);
 }
 
+namespace
+{
+    bool IsDosSeparator(wchar_t value)
+    {
+        return value == L'\\' || value == L'/';
+    }
+
+    enum class GuestDosPathType : ULONG
+    {
+        Unknown, UncAbsolute, DriveAbsolute, DriveRelative, Rooted, Relative,
+        LocalDevice, RootLocalDevice
+    };
+
+    GuestDosPathType ClassifyDosPath(std::wstring_view path)
+    {
+        if (path.empty()) return GuestDosPathType::Relative;
+        if (!IsDosSeparator(path.front()))
+        {
+            if (path.size() < 2 || path[1] != L':') return GuestDosPathType::Relative;
+            return path.size() >= 3 && IsDosSeparator(path[2])
+                ? GuestDosPathType::DriveAbsolute : GuestDosPathType::DriveRelative;
+        }
+        if (path.size() < 2 || !IsDosSeparator(path[1])) return GuestDosPathType::Rooted;
+        if (path.size() >= 3 && (path[2] == L'.' || path[2] == L'?'))
+        {
+            if (path.size() == 3) return GuestDosPathType::RootLocalDevice;
+            if (IsDosSeparator(path[3])) return GuestDosPathType::LocalDevice;
+        }
+        return GuestDosPathType::UncAbsolute;
+    }
+
+    ULONG NTAPI GuestRtlDetermineDosPathNameTypeU(PCWSTR path)
+    {
+        return static_cast<ULONG>(path ? ClassifyDosPath(path) : GuestDosPathType::Unknown);
+    }
+
+    // Qualify everything from the guest's current directory before asking
+    // GetFullPathNameW to normalize the spelling. Fully qualified paths don't
+    // consult the host current directory or per-drive directories.
+    bool BuildGuestFullPath(LPCWSTR fileName, std::wstring& full, size_t& partOffset)
+    {
+        if (!fileName || !*fileName || std::wstring_view(fileName).find_first_not_of(L' ') == std::wstring_view::npos)
+        {
+            SetGuestLastError(ERROR_INVALID_NAME);
+            return false;
+        }
+        std::wstring qualified = fileName;
+        const auto type = ClassifyDosPath(qualified);
+        if (type == GuestDosPathType::Relative || type == GuestDosPathType::DriveRelative ||
+            type == GuestDosPathType::Rooted)
+        {
+            const auto storage = CurrentStorageOrFail();
+            if (!storage) return false;
+            const auto current = storage->CurrentDirectory();
+            if (type == GuestDosPathType::Rooted)
+            {
+                qualified.insert(0, current, 0, 2);
+            }
+            else
+            {
+                std::wstring base = current;
+                if (type == GuestDosPathType::DriveRelative)
+                {
+                    if (std::towupper(qualified.front()) != std::towupper(current[0]))
+                    {
+                        base.assign(qualified, 0, 2);
+                        base += L'\\';
+                    }
+                    qualified.erase(0, 2);
+                }
+                if (!qualified.empty() && base.back() != L'\\') base += L'\\';
+                qualified.insert(0, base);
+            }
+        }
+
+        const DWORD required = ::GetFullPathNameW(qualified.c_str(), 0, nullptr, nullptr);
+        if (!required)
+        {
+            SetGuestLastError(::GetLastError());
+            return false;
+        }
+        full.resize(required);
+        LPWSTR part = nullptr;
+        const DWORD length = ::GetFullPathNameW(qualified.c_str(), required, full.data(), &part);
+        if (!length || length >= required)
+        {
+            SetGuestLastError(length ? ERROR_INSUFFICIENT_BUFFER : ::GetLastError());
+            return false;
+        }
+        partOffset = part ? static_cast<size_t>(part - full.data()) : std::wstring::npos;
+        full.resize(length);
+        return true;
+    }
+
+    DWORD WINAPI BridgeGetFullPathNameA(
+        LPCSTR fileName, DWORD capacity, LPSTR buffer, LPSTR* filePart)
+    {
+        std::wstring decoded, full;
+        size_t partOffset = std::wstring::npos;
+        if (filePart) *filePart = nullptr;
+        if (!DecodeGuestAnsiPath(fileName, decoded) ||
+            !BuildGuestFullPath(fileName ? decoded.c_str() : nullptr, full, partOffset)) return 0;
+        const DWORD length = CopyGuestAnsiString(full.c_str(), buffer ? capacity : 0, buffer);
+        if (filePart && buffer && length && length < capacity && partOffset != std::wstring::npos)
+        {
+            const int prefix = partOffset ? BridgeWideCharToMultiByte(CP_ACP, 0, full.c_str(),
+                static_cast<int>(partOffset), nullptr, 0, nullptr, nullptr) : 0;
+            if (partOffset && !prefix) return 0;
+            *filePart = buffer + prefix;
+        }
+        return length;
+    }
+
+    ULONG NTAPI GuestRtlGetFullPathNameU(PCWSTR fileName, ULONG bytes, PWSTR buffer, PWSTR* filePart)
+    {
+        const DWORD savedError = BridgeGetLastError();
+        const DWORD characters = BridgeGetFullPathNameW(fileName, bytes / sizeof(wchar_t), buffer, filePart);
+        SetGuestLastError(savedError);
+        return characters * sizeof(wchar_t);
+    }
+}
+
 DWORD WINAPI Win32Bridge::Bridge::BridgeGetFullPathNameW(
     LPCWSTR fileName, DWORD bufferLength, LPWSTR buffer, LPWSTR* filePart)
 {
-    if (!fileName || !*fileName) { SetGuestLastError(ERROR_INVALID_NAME); return 0; }
-    std::wstring full = fileName;
-    const bool absolute = full.size() >= 3 && iswalpha(full[0]) && full[1] == L':' &&
-        (full[2] == L'\\' || full[2] == L'/');
-    if (!absolute)
-    {
-        const DWORD required = BridgeGetCurrentDirectoryW(0, nullptr);
-        std::vector<wchar_t> current(static_cast<size_t>(required) + 1);
-        if (!required || !BridgeGetCurrentDirectoryW(static_cast<DWORD>(current.size()), current.data())) return 0;
-        full.assign(current.data());
-        if (!full.empty() && full.back() != L'\\') full.push_back(L'\\');
-        full.append(fileName);
-    }
-    std::replace(full.begin(), full.end(), L'/', L'\\');
+    std::wstring full;
+    size_t partOffset = std::wstring::npos;
+    if (filePart) *filePart = nullptr;
+    if (!BuildGuestFullPath(fileName, full, partOffset)) return 0;
     const DWORD length = static_cast<DWORD>(full.size());
-    if (!buffer || bufferLength <= length) return length + 1;
-    memcpy(buffer, full.c_str(), static_cast<size_t>(length + 1) * sizeof(wchar_t));
-    if (filePart)
+    if (!buffer || bufferLength <= length)
     {
-        const size_t slash = full.find_last_of(L'\\');
-        *filePart = buffer + (slash == std::wstring::npos ? 0 : slash + 1);
+        if (buffer && bufferLength) buffer[0] = L'\0';
+        return length + 1;
     }
+    memcpy(buffer, full.c_str(), static_cast<size_t>(length + 1) * sizeof(wchar_t));
+    if (filePart && partOffset != std::wstring::npos) *filePart = buffer + partOffset;
     SetGuestLastError(ERROR_SUCCESS);
     return length;
 }

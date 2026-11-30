@@ -92,6 +92,8 @@ def extract_bindings(include_generated=True):
         add("psapi.dll", name)
         add("kernel32.dll kernelbase.dll ntdll.dll", "K32" + name)
     scan("kernel32.dll kernelbase.dll ntdll.dll", kernel)
+    for name in ("GetCompressedFileSizeA", "GetCompressedFileSizeW", "SetFileTime"):
+        add("kernel32.dll kernelbase.dll", name, "limited", insensitive=True)
     scan("kernel32.dll kernelbase.dll", resolver("ExtendedKernelShims.inl", "ResolveExtendedKernelImport"))
     native = resolver("NativeGuestShims.inl", "ResolveNativeGuestImport")
     advapi, ntdll = native.split("#define NATIVE_EXPORT", 1)

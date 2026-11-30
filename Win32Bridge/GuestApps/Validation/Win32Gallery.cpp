@@ -1,6 +1,7 @@
 #include "Panel.h"
 #include <commctrl.h>
 #include <commdlg.h>
+#include <cstring>
 #include <initializer_list>
 
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -10,7 +11,10 @@ int RunGalleryPaintAssertions(HINSTANCE);
 
 namespace
 {
-    enum class Page { Lists, Drawing, Inputs, Ranges, Commands, VirtualList };
+    enum class Page { Lists, Drawing, Inputs, Ranges, Commands, VirtualList, HotKeys };
+    constexpr int WindowHotKey = 301;
+    constexpr int ThreadHotKey = 302;
+    constexpr UINT TestHotKeyModifiers = MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT;
     Page page = Page::Lists;
     HWND progress = nullptr;
     HINSTANCE instance = nullptr;
@@ -18,6 +22,7 @@ namespace
     unsigned paintCount = 0;
     bool alternateColor = false;
     bool virtualCallbackSeen = false;
+    bool hoverDelivered = false;
 
     HWND Add(HWND parent, LPCWSTR cls, LPCWSTR label, DWORD style, int x, int y, int w, int h, UINT id = 0)
     {
@@ -139,6 +144,11 @@ namespace
             case Page::Ranges: PopulateRanges(window); break;
             case Page::Commands: PopulateCommands(window); break;
             case Page::VirtualList: PopulateVirtualList(window); break;
+            case Page::HotKeys:
+                Add(window, L"STATIC", L"Focus the edit. Press Ctrl+Shift+F9 or Ctrl+Shift+F10.",
+                    0, 16, 16, 520, 24);
+                Add(window, L"EDIT", L"", WS_TABSTOP | WS_BORDER, 16, 52, 300, 25);
+                break;
             case Page::Drawing:
                 Add(window, L"BUTTON", L"Repaint / change color", WS_TABSTOP, 16, 8, 180, 27, 220);
                 Add(window, L"BUTTON", L"Close", WS_TABSTOP, 204, 8, 90, 27, IDCANCEL);
@@ -211,6 +221,36 @@ namespace
                 events->Write(L"EVENT", L"Context menu command (0 = cancel)", chosen);
                 return 0;
             }
+        case WM_LBUTTONDBLCLK:
+            events->Write(L"EVENT", L"WM_LBUTTONDBLCLK on gallery window");
+            return 0;
+        case WM_HOTKEY:
+            if (page == Page::HotKeys && wp == WindowHotKey)
+            {
+                events->Write(L"EVENT", L"Window hotkey", static_cast<DWORD>(lp));
+                SetWindowTextW(window, L"Window hotkey received");
+                return 0;
+            }
+            break;
+        case WM_MOUSEMOVE:
+            if (page == Page::Inputs && !hoverDelivered)
+            {
+                TRACKMOUSEEVENT tracking{ sizeof(tracking), TME_QUERY };
+                if (TrackMouseEvent(&tracking) && tracking.hwndTrack != window)
+                {
+                    tracking = { sizeof(tracking), TME_HOVER | TME_LEAVE, window, HOVER_DEFAULT };
+                    TrackMouseEvent(&tracking);
+                }
+            }
+            break;
+        case WM_MOUSEHOVER:
+            hoverDelivered = true;
+            events->Write(L"EVENT", L"Mouse hover on gallery window");
+            return 0;
+        case WM_MOUSELEAVE:
+            hoverDelivered = false;
+            events->Write(L"EVENT", L"Mouse left gallery window");
+            return 0;
         }
         return DefWindowProcW(window, msg, wp, lp);
     }
@@ -222,7 +262,9 @@ namespace
         paintCount = 0;
         alternateColor = false;
         virtualCallbackSeen = false;
+        hoverDelivered = false;
         WNDCLASSW cls{};
+        cls.style = CS_DBLCLKS;
         cls.hInstance = instance; cls.lpfnWndProc = Scene; cls.lpszClassName = L"ValidationGalleryScene";
         cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
         if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return GetLastError();
@@ -232,6 +274,32 @@ namespace
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, position ? anchor.left + 24 : CW_USEDEFAULT,
             position ? anchor.top + 24 : CW_USEDEFAULT, 581, 422, owner, nullptr, instance, nullptr);
         if (!window) return GetLastError();
+        const bool hotKeys = selected == Page::HotKeys;
+        if (hotKeys)
+        {
+            if (!RegisterHotKey(window, WindowHotKey, TestHotKeyModifiers, VK_F9))
+            {
+                const DWORD error = GetLastError();
+                DestroyWindow(window);
+                return error;
+            }
+            if (!RegisterHotKey(nullptr, ThreadHotKey, TestHotKeyModifiers, VK_F10))
+            {
+                const DWORD error = GetLastError();
+                UnregisterHotKey(window, WindowHotKey);
+                DestroyWindow(window);
+                return error;
+            }
+            const BOOL duplicate = RegisterHotKey(window, ThreadHotKey, MOD_CONTROL | MOD_SHIFT, VK_F9);
+            if (duplicate || GetLastError() != ERROR_HOTKEY_ALREADY_REGISTERED)
+            {
+                if (duplicate) UnregisterHotKey(window, ThreadHotKey);
+                UnregisterHotKey(window, WindowHotKey);
+                UnregisterHotKey(nullptr, ThreadHotKey);
+                DestroyWindow(window);
+                return __LINE__;
+            }
+        }
         const bool disableOwner = IsWindowEnabled(owner) != FALSE;
         if (disableOwner) EnableWindow(owner, FALSE);
         ShowWindow(window, SW_SHOWNORMAL);
@@ -250,8 +318,14 @@ namespace
                 if (!received) PostQuitMessage(static_cast<int>(msg.wParam));
                 break;
             }
-            if (!IsDialogMessageW(window, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+            if (hotKeys && !msg.hwnd && msg.message == WM_HOTKEY && msg.wParam == ThreadHotKey)
+            {
+                events->Write(L"EVENT", L"Thread hotkey", static_cast<DWORD>(msg.lParam));
+                SetWindowTextW(window, L"Thread hotkey received");
+            }
+            else if (!IsDialogMessageW(window, &msg)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
         }
+        if (hotKeys) UnregisterHotKey(nullptr, ThreadHotKey);
         if (disableOwner && IsWindow(owner))
         {
             EnableWindow(owner, TRUE);
@@ -273,7 +347,35 @@ namespace
 
     int Controls(HWND owner) { return OpenScene(owner, Page::Lists, L"Lists, tree and tabs"); }
     int Gdi(HWND owner) { return OpenScene(owner, Page::Drawing, L"GDI drawing and resize"); }
-    int Inputs(HWND owner) { return OpenScene(owner, Page::Inputs, L"Inputs and buttons"); }
+    int HotKeys(HWND owner) { return OpenScene(owner, Page::HotKeys, L"Registered keyboard shortcuts"); }
+    int Inputs(HWND owner)
+    {
+        POINT cursor{};
+        if (!GetCursorPos(&cursor)) return GetLastError();
+        const HCURSOR cross = LoadCursorW(nullptr, IDC_CROSS);
+        if (!cross) return GetLastError();
+        const HCURSOR previous = SetCursor(cross);
+        const bool changed = GetCursor() == cross;
+        SetCursor(previous);
+        if (!changed) return __LINE__;
+
+        const HWND hidden = CreateWindowExW(0, L"Static", L"", WS_CHILD,
+            0, 0, 20, 20, owner, nullptr, instance, nullptr);
+        if (!hidden) return GetLastError();
+        TRACKMOUSEEVENT tracking{ sizeof(tracking), TME_CANCEL | TME_LEAVE, hidden, HOVER_DEFAULT };
+        MSG message{};
+        const bool cancelled = TrackMouseEvent(&tracking) &&
+            !PeekMessageW(&message, hidden, WM_MOUSELEAVE, WM_MOUSELEAVE, PM_REMOVE);
+        tracking.dwFlags = TME_HOVER | TME_LEAVE;
+        const bool left = TrackMouseEvent(&tracking) &&
+            PeekMessageW(&message, hidden, WM_MOUSELEAVE, WM_MOUSELEAVE, PM_REMOVE) &&
+            message.hwnd == hidden && !message.wParam && !message.lParam &&
+            !PeekMessageW(&message, hidden, WM_MOUSEHOVER, WM_MOUSEHOVER, PM_REMOVE);
+        DestroyWindow(hidden);
+        if (!cancelled || !left) return __LINE__;
+
+        return OpenScene(owner, Page::Inputs, L"Inputs and buttons");
+    }
     int Ranges(HWND owner) { return OpenScene(owner, Page::Ranges, L"Sliders, dates and specialized input"); }
     int Commands(HWND owner) { return OpenScene(owner, Page::Commands, L"Toolbar, header and status bar"); }
     int VirtualList(HWND owner) { return OpenScene(owner, Page::VirtualList, L"Virtual ListView"); }
@@ -285,6 +387,322 @@ namespace
     }
     int Sheets(HWND owner) { return RunGalleryPropertySheet(instance, owner); }
     int PaintAssertions(HWND) { return RunGalleryPaintAssertions(instance); }
+    int AnsiWindowContracts(HWND)
+    {
+        const HWND window = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED,
+            0, 0, 100, 50, nullptr, nullptr, instance, nullptr);
+        if (!window) return GetLastError();
+        const char title[] = "Bridge ANSI contract";
+        char text[64]{};
+        const bool windowText = SetWindowTextA(window, title) &&
+            GetWindowTextLengthA(window) == sizeof(title) - 1 &&
+            SendMessageA(window, WM_GETTEXT, ARRAYSIZE(text), reinterpret_cast<LPARAM>(text)) ==
+                sizeof(title) - 1 && std::strcmp(text, title) == 0;
+        const bool search = FindWindowA("static", "BRIDGE ANSI CONTRACT") == window &&
+            FindWindowW(L"STATIC", L"Bridge ANSI contract") == window;
+        const HANDLE value = reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(45));
+        const bool property = SetPropA(window, "BridgeAnsi", value) &&
+            GetPropW(window, L"BridgeAnsi") == value && GetPropA(window, "BridgeAnsi") == value &&
+            RemovePropA(window, "BridgeAnsi") == value && !GetPropW(window, L"BridgeAnsi");
+        const UINT message = RegisterWindowMessageA("Bridge.ANSI.Contract");
+        const bool registration = message && message == RegisterWindowMessageW(L"Bridge.ANSI.Contract");
+        DestroyWindow(window);
+
+        const HMENU menu = CreatePopupMenu();
+        if (!menu) return GetLastError();
+        MENUITEMINFOW info{};
+        info.cbSize = sizeof(info);
+        info.fMask = MIIM_DATA;
+        const ULONG_PTR ownerData = 0x12345678u;
+        const bool menuText = InsertMenuA(menu, 0, MF_BYPOSITION | MF_STRING, 1, "Before") &&
+            ModifyMenuA(menu, 0, MF_BYPOSITION | MF_STRING, 2, "After") &&
+            GetMenuStringA(menu, 0, text, ARRAYSIZE(text), MF_BYPOSITION) == 5 &&
+            std::strcmp(text, "After") == 0;
+        const bool opaque = AppendMenuW(menu, MF_OWNERDRAW, 3, reinterpret_cast<LPCWSTR>(ownerData)) &&
+            GetMenuItemInfoW(menu, 3, FALSE, &info) && info.dwItemData == ownerData;
+        DestroyMenu(menu);
+        return windowText && search && property && registration && menuText && opaque ? 0 : __LINE__;
+    }
+
+    struct AnsiClassMessages
+    {
+        bool nonClientCreated = false;
+        bool created = false;
+        bool receivedText = false;
+        WPARAM character = 0;
+    };
+
+    LRESULT CALLBACK AnsiContractProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        auto* recorded = reinterpret_cast<AnsiClassMessages*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (message == WM_NCCREATE || message == WM_CREATE)
+        {
+            const auto* create = reinterpret_cast<const CREATESTRUCTA*>(lParam);
+            auto* state = static_cast<AnsiClassMessages*>(create->lpCreateParams);
+            const bool valid = create->lpszName && std::strcmp(create->lpszName, "ANSI creation") == 0;
+            if (message == WM_NCCREATE)
+            {
+                state->nonClientCreated = valid;
+                SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
+            }
+            else
+                state->created = valid;
+        }
+        else if (recorded && message == WM_SETTEXT)
+        {
+            recorded->receivedText = lParam && std::strcmp(reinterpret_cast<LPCSTR>(lParam), "updated") == 0;
+        }
+        else if (recorded && message == WM_CHAR)
+        {
+            recorded->character = wParam;
+        }
+        return DefWindowProcA(window, message, wParam, lParam);
+    }
+
+    constexpr UINT PostedQueueMarker = WM_APP + 40;
+
+    DWORD WINAPI SendQueueProbe(void* parameter)
+    {
+        const auto window = static_cast<HWND>(parameter);
+        return PostMessageW(window, PostedQueueMarker, 0, 0) &&
+            SendNotifyMessageW(window, WM_CHAR, 's', 0) ? 0 : 1;
+    }
+
+    bool QueueSentMessageProbe(HWND window)
+    {
+        const HANDLE worker = CreateThread(nullptr, 0, SendQueueProbe, window, 0, nullptr);
+        if (!worker) return false;
+        DWORD exitCode = 1;
+        const bool sent = WaitForSingleObject(worker, 2000) == WAIT_OBJECT_0 &&
+            GetExitCodeThread(worker, &exitCode) && exitCode == 0;
+        CloseHandle(worker);
+        return sent;
+    }
+
+    bool CheckSentMessagePriority(HWND window, AnsiClassMessages& state)
+    {
+        state.character = 0;
+        MSG received{};
+        if (!QueueSentMessageProbe(window) ||
+            GetMessageW(&received, window, PostedQueueMarker, PostedQueueMarker) <= 0 ||
+            received.message != PostedQueueMarker || state.character != 's')
+            return false;
+
+        state.character = 0;
+        if (!QueueSentMessageProbe(window) ||
+            MsgWaitForMultipleObjectsEx(0, nullptr, 0, QS_POSTMESSAGE, 0) != WAIT_OBJECT_0 ||
+            state.character != 0 ||
+            PeekMessageW(&received, nullptr, PostedQueueMarker, PostedQueueMarker,
+                PM_REMOVE | PM_QS_PAINT) || state.character != 0 ||
+            PeekMessageW(&received, nullptr, PostedQueueMarker, PostedQueueMarker,
+                PM_REMOVE | PM_QS_SENDMESSAGE) || state.character != 's' ||
+            !PeekMessageW(&received, window, PostedQueueMarker, PostedQueueMarker,
+                PM_REMOVE | PM_QS_POSTMESSAGE) || received.message != PostedQueueMarker)
+            return false;
+
+        state.character = 0;
+        return QueueSentMessageProbe(window) &&
+            !PeekMessageW(&received, window, PostedQueueMarker, PostedQueueMarker,
+                PM_REMOVE | PM_QS_PAINT) && state.character == 's' &&
+            PeekMessageW(&received, window, PostedQueueMarker, PostedQueueMarker,
+                PM_REMOVE | PM_QS_POSTMESSAGE) && received.message == PostedQueueMarker;
+    }
+
+    int AnsiWindowCreation(HWND)
+    {
+        const char className[] = "BridgeValidationAnsiClass";
+        WNDCLASSA registered{};
+        registered.hInstance = instance;
+        registered.lpszClassName = className;
+        registered.lpfnWndProc = AnsiContractProcedure;
+        if (!RegisterClassA(&registered)) return GetLastError();
+
+        AnsiClassMessages state{};
+        const HWND window = CreateWindowExA(0, className, "ANSI creation", WS_OVERLAPPED,
+            0, 0, 100, 50, nullptr, nullptr, instance, &state);
+        bool passed = false;
+        if (window)
+        {
+            wchar_t wide[32]{};
+            const bool textChanged = SendMessageW(window, WM_SETTEXT, 0,
+                reinterpret_cast<LPARAM>(L"updated")) && state.receivedText &&
+                SendMessageW(window, WM_GETTEXT, ARRAYSIZE(wide), reinterpret_cast<LPARAM>(wide)) == 7 &&
+                std::wcscmp(wide, L"updated") == 0;
+            MSG message{};
+            const bool queued = PostMessageA(window, WM_CHAR, 'x', 0) &&
+                PeekMessageA(&message, window, WM_CHAR, WM_CHAR, PM_REMOVE) != FALSE;
+            if (queued) DispatchMessageA(&message);
+            const char ansi = static_cast<char>(0x80);
+            wchar_t expected = 0;
+            const bool converted = MultiByteToWideChar(CP_ACP, 0, &ansi, 1, &expected, 1) == 1 &&
+                PostThreadMessageA(GetCurrentThreadId(), WM_CHAR, 0x80, 0) &&
+                PeekMessageW(&message, reinterpret_cast<HWND>(-1), WM_CHAR, WM_CHAR, PM_REMOVE) &&
+                message.hwnd == nullptr && message.wParam == static_cast<WPARAM>(expected);
+            const bool rejected = !PostMessageA(window, WM_SETTEXT, 0,
+                reinterpret_cast<LPARAM>("must not be queued")) && GetLastError() == ERROR_MESSAGE_SYNC_ONLY;
+            passed = state.nonClientCreated && state.created && !IsWindowUnicode(window) &&
+                textChanged && queued && state.character == 'x' && converted && rejected &&
+                CheckSentMessagePriority(window, state);
+            DestroyWindow(window);
+        }
+        const BOOL unregistered = UnregisterClassA(className, instance);
+        return passed && unregistered ? 0 : __LINE__;
+    }
+    int WindowMessageFilters(HWND owner)
+    {
+        constexpr UINT Marker = WM_APP + 41;
+        const HWND parent = CreateWindowExW(0, L"Static", L"", WS_CHILD,
+            0, 0, 32, 32, owner, nullptr, instance, nullptr);
+        const HWND otherParent = CreateWindowExW(0, L"Static", L"", WS_CHILD,
+            0, 0, 32, 32, owner, nullptr, instance, nullptr);
+        const HWND child = parent ? CreateWindowExW(0, L"Static", L"", WS_CHILD,
+            0, 0, 16, 16, parent, nullptr, instance, nullptr) : nullptr;
+        const HWND grandchild = child ? CreateWindowExW(0, L"Static", L"", WS_CHILD,
+            0, 0, 8, 8, child, nullptr, instance, nullptr) : nullptr;
+        bool passed = false;
+        if (grandchild && otherParent)
+        {
+            MSG message{};
+            const bool posted = PostMessageW(otherParent, Marker, 1, 0) &&
+                PostMessageW(grandchild, Marker, 2, 0);
+            passed = posted &&
+                PeekMessageW(&message, parent, Marker, Marker, PM_NOREMOVE) &&
+                message.hwnd == grandchild &&
+                GetMessageW(&message, parent, Marker, Marker) > 0 &&
+                message.hwnd == grandchild && message.wParam == 2 &&
+                PostMessageW(grandchild, Marker, 3, 0) &&
+                SetParent(child, otherParent) == parent &&
+                !PeekMessageW(&message, parent, Marker, Marker, PM_REMOVE) &&
+                PeekMessageW(&message, otherParent, Marker, Marker, PM_REMOVE) &&
+                message.hwnd == otherParent && message.wParam == 1 &&
+                PeekMessageW(&message, otherParent, Marker, Marker, PM_REMOVE) &&
+                message.hwnd == grandchild && message.wParam == 3;
+        }
+        if (parent) DestroyWindow(parent);
+        if (otherParent) DestroyWindow(otherParent);
+        if (passed)
+        {
+            MSG message{};
+            passed = !PeekMessageW(&message, parent, Marker, Marker, PM_REMOVE) &&
+                GetLastError() == ERROR_INVALID_WINDOW_HANDLE;
+        }
+        return passed ? 0 : __LINE__;
+    }
+
+    DWORD WINAPI QueueOrderProbe(void*)
+    {
+        constexpr UINT Marker = WM_APP + 42;
+        MSG message{};
+        PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
+        const UINT_PTR timer = SetTimer(nullptr, 0, 10, nullptr);
+        if (!timer) return __LINE__;
+        const DWORD thread = GetCurrentThreadId();
+        Sleep(50);
+        const bool postedFirst = PostThreadMessageW(thread, Marker, 0, 0) &&
+            PeekMessageW(&message, nullptr, WM_TIMER, Marker, PM_REMOVE) &&
+            message.message == Marker;
+
+        const DWORD started = GetTickCount();
+        bool timerReady = false;
+        do
+        {
+            timerReady = PeekMessageW(&message, nullptr, WM_TIMER, WM_TIMER, PM_NOREMOVE) &&
+                message.wParam == timer;
+            if (!timerReady) Sleep(1);
+        } while (!timerReady && GetTickCount() - started < 2000);
+
+        const bool retainedTimer = timerReady && PostThreadMessageW(thread, Marker, 0, 0) &&
+            PeekMessageW(&message, nullptr, WM_TIMER, Marker, PM_REMOVE) &&
+            message.message == WM_TIMER && message.wParam == timer &&
+            PeekMessageW(&message, nullptr, Marker, Marker, PM_REMOVE) &&
+            message.message == Marker;
+        KillTimer(nullptr, timer);
+        if (!postedFirst || !retainedTimer) return __LINE__;
+
+        constexpr LPARAM Tag = static_cast<LPARAM>(0x123456789abULL);
+        if (SetMessageExtraInfo(Tag) != 0 || GetMessageExtraInfo() != Tag ||
+            !PostThreadMessageW(thread, Marker, 0, 0) ||
+            !PeekMessageW(&message, nullptr, Marker, Marker, PM_NOREMOVE) ||
+            GetMessageExtraInfo() != 0 ||
+            static_cast<DWORD>(GetMessageTime()) != message.time ||
+            GetMessagePos() != static_cast<DWORD>(MAKELONG(message.pt.x, message.pt.y)))
+            return __LINE__;
+        const LONG lastTime = GetMessageTime();
+        const DWORD lastPosition = GetMessagePos();
+        Sleep(25);
+        if (GetMessageTime() != lastTime || GetMessagePos() != lastPosition ||
+            !PeekMessageW(&message, nullptr, Marker, Marker, PM_REMOVE))
+            return __LINE__;
+
+        PostQuitMessage(1);
+        if (!PostThreadMessageW(thread, Marker, 0, 0)) return __LINE__;
+        PostQuitMessage(9);
+        if (!PeekMessageW(&message, nullptr, Marker, Marker, PM_REMOVE) ||
+            message.message != Marker)
+            return __LINE__;
+        const LONG beforeQuit = GetMessageTime();
+        SetMessageExtraInfo(Tag);
+        if (!PeekMessageW(&message, nullptr, Marker, Marker, PM_REMOVE) ||
+            message.message != WM_QUIT || message.wParam != 9 ||
+            GetMessageTime() != beforeQuit || GetMessageExtraInfo() != Tag)
+            return __LINE__;
+
+        if (!PostThreadMessageW(thread, WM_QUIT, 7, 0) ||
+            PeekMessageW(&message, nullptr, Marker, Marker, PM_REMOVE) ||
+            !PeekMessageW(&message, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE) ||
+            message.message != WM_QUIT || message.wParam != 7)
+            return __LINE__;
+        return 0;
+    }
+
+    constexpr UINT QueueWaitMarker = WM_APP + 43;
+
+    DWORD WINAPI WakeQueueWaiter(void* parameter)
+    {
+        Sleep(40);
+        return PostMessageW(static_cast<HWND>(parameter), QueueWaitMarker, 0, 0) ? 0 : 1;
+    }
+
+    int QueueWaits(HWND owner)
+    {
+        MSG message{};
+        PeekMessageW(&message, nullptr, QueueWaitMarker, QueueWaitMarker, PM_NOREMOVE);
+        const HANDLE event = CreateEventW(nullptr, FALSE, TRUE, nullptr);
+        if (!event) return GetLastError();
+
+        bool passed =
+            MsgWaitForMultipleObjectsEx(1, &event, 0, QS_POSTMESSAGE, MWMO_WAITALL) == WAIT_TIMEOUT &&
+            PostThreadMessageW(GetCurrentThreadId(), QueueWaitMarker, 0, 0) &&
+            MsgWaitForMultipleObjectsEx(1, &event, 0, QS_POSTMESSAGE, 0) == WAIT_OBJECT_0 + 1 &&
+            PeekMessageW(&message, nullptr, QueueWaitMarker, QueueWaitMarker, PM_NOREMOVE) &&
+            MsgWaitForMultipleObjectsEx(0, nullptr, 0, QS_POSTMESSAGE, 0) == WAIT_TIMEOUT &&
+            MsgWaitForMultipleObjectsEx(1, &event, 0, QS_POSTMESSAGE,
+                MWMO_WAITALL | MWMO_INPUTAVAILABLE) == WAIT_OBJECT_0 &&
+            WaitForSingleObject(event, 0) == WAIT_TIMEOUT;
+        PeekMessageW(&message, nullptr, QueueWaitMarker, QueueWaitMarker, PM_REMOVE);
+        if (passed)
+        {
+            const HANDLE worker = CreateThread(nullptr, 0, WakeQueueWaiter, owner, 0, nullptr);
+            passed = worker &&
+                MsgWaitForMultipleObjectsEx(1, &event, 2000, QS_POSTMESSAGE, 0) == WAIT_OBJECT_0 + 1 &&
+                PeekMessageW(&message, owner, QueueWaitMarker, QueueWaitMarker, PM_REMOVE);
+            if (worker) CloseHandle(worker);
+        }
+        CloseHandle(event);
+        return passed ? 0 : __LINE__;
+    }
+
+    int QueueOrder(HWND)
+    {
+        const HANDLE worker = CreateThread(nullptr, 0, QueueOrderProbe, nullptr, 0, nullptr);
+        if (!worker) return GetLastError();
+        DWORD result = __LINE__;
+        if (WaitForSingleObject(worker, 5000) == WAIT_OBJECT_0)
+            GetExitCodeThread(worker, &result);
+        CloseHandle(worker);
+        return static_cast<int>(result);
+    }
+
     int Picker(HWND owner)
     {
         wchar_t path[MAX_PATH]{};
@@ -312,6 +730,12 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR, int)
         log.Write(InitCommonControlsEx(&controls) ? L"PASS" : L"FAIL", L"InitCommonControlsEx mask", group);
     }
     const Validation::Button choices[] = {{L"Lists, tree, tabs and context menu", Controls}, {L"GDI drawing and resize", Gdi},
+        {L"ANSI window and menu contracts", AnsiWindowContracts},
+        {L"ANSI window creation and messages", AnsiWindowCreation},
+        {L"Message filters and child windows", WindowMessageFilters},
+        {L"Posted messages, timers and quit order", QueueOrder},
+        {L"Wait for queue input and guest handles", QueueWaits},
+        {L"Registered keyboard shortcuts", HotKeys},
         {L"Modal dialog from PE resources", DialogResource}, {L"Property sheet assertions", Sheets},
         {L"Open-file picker", Picker}, {L"Paint assertions", PaintAssertions},
         {L"Inputs and buttons", Inputs}, {L"Sliders, dates and specialized input", Ranges},

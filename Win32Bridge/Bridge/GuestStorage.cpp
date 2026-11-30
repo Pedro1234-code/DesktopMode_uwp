@@ -5,6 +5,7 @@
 #include "Bridge/RuntimeDiagnostics.h"
 
 #include <windows.storage.fileproperties.h>
+#include <fileapifromapp.h>
 
 #include <algorithm>
 #include <atomic>
@@ -170,6 +171,11 @@ namespace
         return (access & (GENERIC_ALL | GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA)) != 0;
     }
 
+    bool HasWriteAttributes(DWORD access)
+    {
+        return (access & (GENERIC_ALL | GENERIC_WRITE | FILE_WRITE_ATTRIBUTES)) != 0;
+    }
+
     bool HasAppendOnlyAccess(DWORD access)
     {
         return (access & FILE_APPEND_DATA) && !(access & (FILE_WRITE_DATA | GENERIC_WRITE | GENERIC_ALL));
@@ -283,48 +289,59 @@ namespace
         return true;
     }
 
+    std::wstring CompileSearchPattern(std::wstring pattern)
+    {
+        const size_t end = pattern.find_last_not_of(L' ');
+        pattern.resize(end == std::wstring::npos ? 0 : end + 1);
+        if (pattern == L"*.*") return L"*";
+        const bool trailingDot = !pattern.empty() && pattern.back() == L'.';
+        while (!pattern.empty() && pattern.back() == L'.') pattern.pop_back();
+        if (trailingDot && !pattern.empty() && pattern.back() == L'*') pattern.back() = L'<';
+        for (size_t index = 0; index < pattern.size(); ++index)
+        {
+            if (index && pattern[index] == L'.' && pattern[index - 1] == L'*')
+                pattern[index - 1] = L'<'; // DOS_STAR
+            if (index && (pattern[index] == L'?' || pattern[index] == L'*') && pattern[index - 1] == L'.')
+                pattern[index - 1] = L'"'; // DOS_DOT
+            if (pattern[index] == L'?') pattern[index] = L'>'; // DOS_QM
+        }
+        return pattern;
+    }
+
     bool WildcardMatch(const std::wstring& pattern, const std::wstring& name)
     {
-        // Win32 treats *.* as an all-files wildcard, including names without a dot.
-        if (_wcsicmp(pattern.c_str(), L"*.*") == 0)
-        {
-            return true;
-        }
+        if (pattern == L"*") return true;
+        if (pattern.find_first_of(L"*<>\"") == std::wstring::npos)
+            return _wcsicmp(pattern.c_str(), name.c_str()) == 0;
 
-        size_t patternIndex = 0;
-        size_t nameIndex = 0;
-        size_t lastStar = std::wstring::npos;
-        size_t starMatch = 0;
-        while (nameIndex < name.size())
+        // Each row answers whether the remaining pattern matches at a name
+        // offset. Work backwards so a star can consume another character
+        // without backtracking or recursion.
+        std::vector<BYTE> next(name.size() + 1), current(name.size() + 1);
+        const size_t finalDot = name.find_last_of(L'.');
+        next.back() = true;
+        for (auto character = pattern.rbegin(); character != pattern.rend(); ++character)
         {
-            if (patternIndex < pattern.size() &&
-                (pattern[patternIndex] == L'?' ||
-                 std::towlower(pattern[patternIndex]) == std::towlower(name[nameIndex])))
+            const wchar_t token = *character;
+            current.back() = (token == L'*' || token == L'<' || token == L'>' || token == L'"') && next.back();
+            for (size_t end = name.size(); end > 0; --end)
             {
-                ++patternIndex;
-                ++nameIndex;
+                const size_t index = end - 1;
+                const wchar_t value = name[index];
+                switch (token)
+                {
+                case L'*': current[index] = next[index] || current[end]; break;
+                case L'<': current[index] = next[index] || (index != finalDot && current[end]); break;
+                case L'>': current[index] = value == L'.' ? next[index] : next[end]; break;
+                case L'"': current[index] = value == L'.' && next[end]; break;
+                default:
+                    current[index] = std::towlower(token) == std::towlower(value) && next[end];
+                    break;
+                }
             }
-            else if (patternIndex < pattern.size() && pattern[patternIndex] == L'*')
-            {
-                lastStar = patternIndex++;
-                starMatch = nameIndex;
-            }
-            else if (lastStar != std::wstring::npos)
-            {
-                patternIndex = lastStar + 1;
-                nameIndex = ++starMatch;
-            }
-            else
-            {
-                return false;
-            }
+            current.swap(next);
         }
-
-        while (patternIndex < pattern.size() && pattern[patternIndex] == L'*')
-        {
-            ++patternIndex;
-        }
-        return patternIndex == pattern.size();
+        return next.front() != 0;
     }
 
     FILETIME ToFileTime(Windows::Foundation::DateTime value)
@@ -450,22 +467,56 @@ struct ReplacedGuestFile final
 
 struct GuestStorageContext::FileRecord final
 {
-    FileRecord(IRandomAccessStream^ value, bool canRead, bool canWrite,
+    FileRecord(StorageFile^ item, IRandomAccessStream^ value, bool canRead, bool canWrite, bool allowMetadataWrite,
         std::wstring path, DWORD access, DWORD sharing, DWORD flags)
-        : stream(value), readable(canRead), writable(canWrite), canonicalPath(std::move(path)),
+        : stream(value), file(item), readable(canRead), writable(canWrite), canonicalPath(std::move(path)),
           desiredAccess(access), shareMode(sharing), deleteOnClose((flags & FILE_FLAG_DELETE_ON_CLOSE) != 0),
           overlapped((flags & FILE_FLAG_OVERLAPPED) != 0)
     {
+        OpenMetadataHandle(item, allowMetadataWrite);
     }
 
-    FileRecord(StorageFolder^ value, std::wstring path, DWORD access, DWORD sharing, DWORD flags)
+    FileRecord(StorageFolder^ value, bool allowMetadataWrite, std::wstring path, DWORD access, DWORD sharing, DWORD flags)
         : folder(value), readable(true), writable(false), canonicalPath(std::move(path)),
           desiredAccess(access), shareMode(sharing), directory(true), overlapped((flags & FILE_FLAG_OVERLAPPED) != 0)
     {
+        OpenMetadataHandle(value, allowMetadataWrite);
+    }
+
+    ~FileRecord()
+    {
+        if (metadataHandle != INVALID_HANDLE_VALUE) ::CloseHandle(metadataHandle);
+    }
+
+    void OpenMetadataHandle(IStorageItem^ item, bool allowWrite)
+    {
+        try
+        {
+            // Start from a storage item already opened through the guest namespace.
+            // Retain the handle so renames cannot retarget metadata operations.
+            const auto path = item->Path;
+            metadataWritable = allowWrite && HasWriteAttributes(desiredAccess);
+            if (!path || path->Length() == 0) return;
+            const DWORD access = FILE_READ_ATTRIBUTES | (metadataWritable ? FILE_WRITE_ATTRIBUTES : 0);
+            CREATEFILE2_EXTENDED_PARAMETERS parameters{};
+            parameters.dwSize = sizeof(parameters);
+            parameters.dwFileFlags = directory ? FILE_FLAG_BACKUP_SEMANTICS : 0;
+            metadataHandle = ::CreateFile2FromAppW(path->Data(), access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, &parameters);
+            if (metadataHandle == INVALID_HANDLE_VALUE) metadataError = ::GetLastError();
+        }
+        catch (Exception^ exception)
+        {
+            metadataError = ErrorFromException(exception);
+        }
     }
 
     Platform::Agile<IRandomAccessStream^> stream;
+    Platform::Agile<StorageFile^> file;
     Platform::Agile<StorageFolder^> folder;
+    HANDLE metadataHandle = INVALID_HANDLE_VALUE;
+    DWORD metadataError = ERROR_NOT_SUPPORTED;
+    bool metadataWritable = false;
     bool readable;
     bool writable;
     std::wstring canonicalPath; // Protected by the shared handle table lock.
@@ -725,7 +776,7 @@ bool GuestStorageContext::OpenAuthorizedFile(const GuestPath& path, StorageFile^
     try
     {
         IRandomAccessStream^ stream = create_task(file->OpenAsync(FileAccessMode::Read)).get();
-        return AddFile(stream, true, false, path.canonical, desiredAccess, shareMode,
+        return AddFile(file, stream, true, false, false, path.canonical, desiredAccess, shareMode,
             flags & ~FILE_FLAG_DELETE_ON_CLOSE, guestHandle, win32Error);
     }
     catch (Exception^ exception)
@@ -798,9 +849,11 @@ bool GuestStorageContext::EnsureLayout(std::wstring* error)
 }
 
 bool GuestStorageContext::AddFile(
+    StorageFile^ file,
     IRandomAccessStream^ stream,
     bool readable,
     bool writable,
+    bool allowMetadataWrite,
     const std::wstring& canonicalPath,
     DWORD desiredAccess,
     DWORD shareMode,
@@ -814,7 +867,7 @@ bool GuestStorageContext::AddFile(
         return false;
     }
 
-    auto record = std::make_shared<FileRecord>(stream, readable, writable,
+    auto record = std::make_shared<FileRecord>(file, stream, readable, writable, allowMetadataWrite,
         canonicalPath, desiredAccess, shareMode, flags);
     std::lock_guard<std::mutex> guard(m_handlesLock);
     return RegisterFileLocked(record, 0, guestHandle, win32Error);
@@ -822,6 +875,7 @@ bool GuestStorageContext::AddFile(
 
 bool GuestStorageContext::AddDirectory(
     StorageFolder^ folder,
+    bool allowMetadataWrite,
     const std::wstring& canonicalPath,
     DWORD desiredAccess,
     DWORD shareMode,
@@ -835,7 +889,7 @@ bool GuestStorageContext::AddDirectory(
         return false;
     }
     auto record = std::make_shared<FileRecord>(
-        folder, canonicalPath, desiredAccess, shareMode, flags);
+        folder, allowMetadataWrite, canonicalPath, desiredAccess, shareMode, flags);
     std::lock_guard<std::mutex> guard(m_handlesLock);
     return RegisterFileLocked(record, 0, guestHandle, win32Error);
 }
@@ -1050,6 +1104,144 @@ bool GuestStorageContext::IsDirectoryHandle(
     }
     SetWin32Error(win32Error, record->directory ? ERROR_SUCCESS : ERROR_DIRECTORY);
     return record->directory;
+}
+
+bool GuestStorageContext::GetFileInformation(
+    HANDLE guestHandle, BY_HANDLE_FILE_INFORMATION* information, DWORD* win32Error,
+    LARGE_INTEGER* changeTime) const
+{
+    if (!information)
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
+        return false;
+    }
+    std::lock_guard<std::mutex> namespaceGuard(m_sharedFiles->namespaceOperations);
+    const auto record = LookupFile(guestHandle);
+    if (!record || record->closed)
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_HANDLE);
+        return false;
+    }
+
+    try
+    {
+        std::lock_guard<std::mutex> guard(record->lock);
+        IStorageItem^ item;
+        if (record->directory)
+            item = record->folder.Get();
+        else
+            item = record->retiredReplacement ? record->retiredReplacement->file.Get() : record->file.Get();
+        BY_HANDLE_FILE_INFORMATION result{};
+        DWORD attributes;
+        FILE_BASIC_INFO basic{};
+        if (record->metadataHandle != INVALID_HANDLE_VALUE &&
+            ::GetFileInformationByHandleEx(record->metadataHandle, FileBasicInfo, &basic, sizeof(basic)))
+        {
+            constexpr DWORD ReportedAttributes = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE |
+                FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_DIRECTORY;
+            attributes = basic.FileAttributes & ReportedAttributes;
+            if (!attributes) attributes = FILE_ATTRIBUTE_NORMAL;
+            result.ftCreationTime = {basic.CreationTime.LowPart, static_cast<DWORD>(basic.CreationTime.HighPart)};
+            result.ftLastAccessTime = {basic.LastAccessTime.LowPart, static_cast<DWORD>(basic.LastAccessTime.HighPart)};
+            result.ftLastWriteTime = {basic.LastWriteTime.LowPart, static_cast<DWORD>(basic.LastWriteTime.HighPart)};
+        }
+        else
+        {
+            attributes = MapFileAttributes(item, record->directory);
+            auto properties = create_task(item->GetBasicPropertiesAsync()).get();
+            result.ftCreationTime = ToFileTime(item->DateCreated);
+            result.ftLastWriteTime = ToFileTime(properties->DateModified);
+            result.ftLastAccessTime = result.ftLastWriteTime;
+            basic.ChangeTime.LowPart = result.ftLastWriteTime.dwLowDateTime;
+            basic.ChangeTime.HighPart = static_cast<LONG>(result.ftLastWriteTime.dwHighDateTime);
+        }
+        result.dwFileAttributes = record->retiredReplacement
+            ? attributes : ApplyAttributeOverride(record->canonicalPath, attributes);
+        if (!record->directory)
+        {
+            const ULONGLONG size = record->stream.Get()->Size;
+            result.nFileSizeLow = static_cast<DWORD>(size);
+            result.nFileSizeHigh = static_cast<DWORD>(size >> 32);
+        }
+        result.nNumberOfLinks = 1;
+        *information = result;
+        if (changeTime) *changeTime = basic.ChangeTime;
+        SetWin32Error(win32Error, ERROR_SUCCESS);
+        return true;
+    }
+    catch (Exception^ exception)
+    {
+        SetWin32Error(win32Error, ErrorFromException(exception));
+        return false;
+    }
+}
+
+bool GuestStorageContext::SetFileTimes(HANDLE guestHandle, const FILETIME* creation,
+    const FILETIME* access, const FILETIME* write, DWORD* win32Error)
+{
+    const auto hasTime = [](const FILETIME* time)
+    {
+        return time && (time->dwLowDateTime || time->dwHighDateTime);
+    };
+    const auto isControl = [](const FILETIME* time)
+    {
+        return time && time->dwHighDateTime == MAXDWORD && time->dwLowDateTime >= MAXDWORD - 1;
+    };
+    std::lock_guard<std::mutex> namespaceGuard(m_sharedFiles->namespaceOperations);
+    const auto record = LookupFile(guestHandle);
+    if (!record || record->closed)
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_HANDLE);
+        return false;
+    }
+    if (!HasWriteAttributes(record->desiredAccess))
+    {
+        SetWin32Error(win32Error, ERROR_ACCESS_DENIED);
+        return false;
+    }
+    if (isControl(access) || isControl(write))
+    {
+        // The storage stream and the metadata handle are separate descriptions.
+        SetWin32Error(win32Error, ERROR_NOT_SUPPORTED);
+        return false;
+    }
+    if (!hasTime(creation) && !hasTime(access) && !hasTime(write))
+    {
+        SetWin32Error(win32Error, ERROR_SUCCESS);
+        return true;
+    }
+    if (!record->metadataWritable || record->metadataHandle == INVALID_HANDLE_VALUE)
+    {
+        SetWin32Error(win32Error, record->metadataWritable ? record->metadataError : ERROR_ACCESS_DENIED);
+        return false;
+    }
+
+    try
+    {
+        std::lock_guard<std::mutex> guard(record->lock);
+        if (record->writable && !create_task(record->stream.Get()->FlushAsync()).get())
+        {
+            SetWin32Error(win32Error, ERROR_WRITE_FAULT);
+            return false;
+        }
+        if (!::SetFileTime(record->metadataHandle, creation, access, write))
+        {
+            SetWin32Error(win32Error, ::GetLastError());
+            return false;
+        }
+    }
+    catch (Exception^ exception)
+    {
+        SetWin32Error(win32Error, ErrorFromException(exception));
+        return false;
+    }
+    const DWORD changes = (hasTime(creation) ? FILE_NOTIFY_CHANGE_CREATION : 0) |
+        (hasTime(access) ? FILE_NOTIFY_CHANGE_LAST_ACCESS : 0) |
+        (hasTime(write) ? FILE_NOTIFY_CHANGE_LAST_WRITE : 0);
+    if (!record->retiredReplacement)
+        NotifyGuestDirectoryChange(record->canonicalPath, FILE_ACTION_MODIFIED, changes);
+    SetWin32Error(win32Error, ERROR_SUCCESS);
+    return true;
 }
 
 bool GuestStorageContext::LockFileRange(HANDLE guestHandle, ULONGLONG offset,
@@ -1336,10 +1528,10 @@ bool GuestStorageContext::CreateFile(
             return false;
         }
         StorageFolder^ folder = nullptr;
-        if (!GetDirectoryFolder(path, &folder, win32Error) &&
-            !GetAuthorizedFolder(path, &folder))
+        const bool local = GetDirectoryFolder(path, &folder, win32Error);
+        if (!local && !GetAuthorizedFolder(path, &folder))
             return false;
-        return AddDirectory(folder, path.canonical, desiredAccess, shareMode,
+        return AddDirectory(folder, local, path.canonical, desiredAccess, shareMode,
             flagsAndAttributes, guestHandle, win32Error);
     }
 
@@ -1477,7 +1669,7 @@ bool GuestStorageContext::CreateFile(
             stream->Size = 0;
             stream->Seek(0);
         }
-        if (!AddFile(stream, readable || !writable, writable, path.canonical,
+        if (!AddFile(file, stream, readable || !writable, writable, true, path.canonical,
             desiredAccess, shareMode, flagsAndAttributes,
             guestHandle, win32Error))
         {
@@ -1981,7 +2173,12 @@ bool GuestStorageContext::CloseDescription(const std::shared_ptr<FileRecord>& re
     {
         std::lock_guard<std::mutex> guard(record->lock);
         IRandomAccessStream^ stream = record->stream.Get();
-        record->closed = true; record->stream = nullptr; record->folder = nullptr;
+        record->closed = true; record->stream = nullptr; record->folder = nullptr; record->file = nullptr;
+        if (record->metadataHandle != INVALID_HANDLE_VALUE)
+        {
+            ::CloseHandle(record->metadataHandle);
+            record->metadataHandle = INVALID_HANDLE_VALUE;
+        }
         if (stream) delete stream;
     }
     catch (Exception^ exception) { result = ErrorFromException(exception); }
@@ -3322,32 +3519,50 @@ bool GuestStorageContext::FindFirstGuestFile(
     try
     {
         std::vector<WIN32_FIND_DATAW> matches;
-        const auto appendMatches = [&](StorageFolder^ source)
+        const std::wstring expression = CompileSearchPattern(pattern);
+        const bool exact = expression.find_first_of(L"*<>\"") == std::wstring::npos;
+        std::unordered_set<std::wstring> seen;
+        const auto appendItem = [&](IStorageItem^ item, bool lowerLayer)
+        {
+            if (!item) return true;
+            const std::wstring name(item->Name->Data());
+            if (!WildcardMatch(expression, name)) return true;
+            const auto canonical = ChildCanonicalPath(resolvedDirectory.canonical, name);
+            if (lowerLayer && IsLowerLayerTombstoned(canonical)) return true;
+            if (!seen.emplace(MetadataKey(name)).second) return true;
+            WIN32_FIND_DATAW entry{};
+            if (!FillFindData(item, &entry, win32Error)) return false;
+            entry.dwFileAttributes = ApplyAttributeOverride(canonical, entry.dwFileAttributes);
+            matches.push_back(entry);
+            return true;
+        };
+        const auto appendMatches = [&](StorageFolder^ source, bool lowerLayer)
         {
             if (!source) return true;
+            if (exact)
+            {
+                if (expression.empty()) return true;
+                try
+                {
+                    auto item = create_task(source->TryGetItemAsync(
+                        ref new String(expression.c_str()))).get();
+                    if (item) return appendItem(item, lowerLayer);
+                }
+                catch (Exception^)
+                {
+                    // A provider can support directory enumeration without
+                    // supporting lookup by name.
+                }
+            }
             auto items = create_task(source->GetItemsAsync()).get();
             for (unsigned int index = 0; index < items->Size; ++index)
             {
-                IStorageItem^ item = items->GetAt(index);
-                const std::wstring name(item->Name->Data());
-                if (!WildcardMatch(pattern, name)) continue;
-                if (IsLowerLayerTombstoned(
-                    ChildCanonicalPath(resolvedDirectory.canonical, name))) continue;
-                const bool duplicate = std::any_of(matches.begin(), matches.end(),
-                    [&name](const WIN32_FIND_DATAW& entry)
-                    { return _wcsicmp(entry.cFileName, name.c_str()) == 0; });
-                if (duplicate) continue;
-                WIN32_FIND_DATAW entry = {};
-                if (!FillFindData(item, &entry, win32Error)) return false;
-                entry.dwFileAttributes = ApplyAttributeOverride(
-                    ChildCanonicalPath(resolvedDirectory.canonical, name),
-                    entry.dwFileAttributes);
-                matches.push_back(entry);
+                if (!appendItem(items->GetAt(index), lowerLayer)) return false;
             }
             return true;
         };
-        if ((haveLocalFolder && !appendMatches(folder)) ||
-            (haveAuthorizedFolder && !appendMatches(authorizedFolder))) return false;
+        if ((haveLocalFolder && !appendMatches(folder, false)) ||
+            (haveAuthorizedFolder && !appendMatches(authorizedFolder, true))) return false;
 
         // The mount root is virtual, so it has no backing child inside the
         // LocalStorage Documents directory. Materialize it in directory
@@ -3355,7 +3570,7 @@ bool GuestStorageContext::FindFirstGuestFile(
         if (m_externalFolder.Get() &&
             _wcsicmp(resolvedDirectory.canonical.c_str(),
                 L"C:\\Users\\Default\\Documents") == 0 &&
-            WildcardMatch(pattern, L"external"))
+            WildcardMatch(expression, L"external"))
         {
             const bool duplicate = std::any_of(matches.begin(), matches.end(),
                 [](const WIN32_FIND_DATAW& entry)

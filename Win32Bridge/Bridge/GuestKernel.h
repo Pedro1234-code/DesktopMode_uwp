@@ -86,6 +86,10 @@ namespace Bridge
         GuestPipeContext& Pipes() { return m_pipes; }
         GuestThreadpoolTimers& Timers() { return m_timers; }
         ~GuestKernelContext();
+        HANDLE CreatePrivateHeap(DWORD flags, SIZE_T initialSize, SIZE_T maximumSize, DWORD* error);
+        std::shared_ptr<void> RetainPrivateHeap(HANDLE heap) const;
+        bool DestroyPrivateHeap(HANDLE heap);
+        void AppendPrivateHeaps(std::vector<HANDLE>& heaps) const;
 
         GuestKernelContext(const GuestKernelContext&) = delete;
         GuestKernelContext& operator=(const GuestKernelContext&) = delete;
@@ -130,7 +134,8 @@ namespace Bridge
         bool ReleaseSemaphore(HANDLE guestHandle, LONG releaseCount, LPLONG previousCount, DWORD* win32Error);
         DWORD WaitForSingleObject(HANDLE guestHandle, DWORD milliseconds, DWORD* win32Error);
         DWORD WaitForMultipleObjects(DWORD count, const HANDLE* handles, bool waitAll, DWORD milliseconds,
-            DWORD* win32Error, bool (*hasPendingApc)() = nullptr);
+            DWORD* win32Error, bool (*hasPendingApc)() = nullptr,
+            const std::function<bool()>* inputReady = nullptr);
         DWORD SignalObjectAndWait(HANDLE signal, HANDLE wait, DWORD milliseconds, DWORD* win32Error,
             bool (*hasPendingApc)() = nullptr);
         using WaitDeadline = std::chrono::steady_clock::time_point;
@@ -170,11 +175,11 @@ namespace Bridge
         std::shared_ptr<GuestIoCompletionPort> LookupIoPort(HANDLE handle, DWORD* win32Error,
             DWORD access = IoCompletionModify, bool nativeErrors = false) const;
         DWORD WaitForMultipleObjectsUntil(DWORD count, const HANDLE* handles, bool waitAll, WaitDeadline deadline,
-            DWORD* win32Error, bool (*hasPendingApc)());
+            DWORD* win32Error, bool (*hasPendingApc)(),
+            const std::function<bool()>* inputReady = nullptr);
         DWORD SignalObjectAndWaitUntil(HANDLE signal, HANDLE wait, WaitDeadline deadline,
             DWORD* win32Error, bool (*hasPendingApc)());
-        static void NotifyAlertableWaiters();
-        bool ValidateWaitHandles(DWORD count, const HANDLE* handles, bool waitAll, DWORD* win32Error) const;
+        static void NotifyDispatcherWaiters();
         bool CreateCompletionObject(DWORD objectId, bool process, Completion* completion, HANDLE* handle,
             DWORD* win32Error, bool inherit = false, DWORD owningProcessId = 0, bool startSuspended = false);
         bool ResumeThread(HANDLE thread, DWORD* previousCount, DWORD* win32Error);
@@ -215,6 +220,8 @@ namespace Bridge
         GuestThreadpoolTimers m_timers;
         GuestConsoleContext m_console;
         GuestPipeContext m_pipes;
+        mutable std::mutex m_heapsLock;
+        std::unordered_map<HANDLE, std::shared_ptr<void>> m_privateHeaps;
         enum class ObjectKind
         {
             Event,
@@ -359,7 +366,8 @@ namespace Bridge
         bool ResolveWaitHandles(DWORD count, const HANDLE* handles, bool waitAll, WaitObjects* objects, DWORD* win32Error) const;
         DWORD WaitForResolvedObjects(const WaitObjects& objects, DWORD count, bool waitAll,
             WaitDeadline deadline, std::unique_lock<std::mutex>& lock,
-            DWORD* win32Error, bool (*hasPendingApc)());
+            DWORD* win32Error, bool (*hasPendingApc)(),
+            const std::function<bool()>* inputReady = nullptr);
         static bool IsWaitReady(const ObjectRecord& object, std::thread::id caller);
         static DWORD AcquireWaitObjects(const WaitObjects& objects, DWORD first, DWORD last, bool waitAll,
             std::thread::id caller, DWORD* win32Error);

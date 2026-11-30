@@ -125,6 +125,64 @@ GuestKernelContext::~GuestKernelContext()
     CloseAll();
 }
 
+HANDLE GuestKernelContext::CreatePrivateHeap(
+    DWORD flags, SIZE_T initialSize, SIZE_T maximumSize, DWORD* error)
+{
+    const HANDLE native = ::HeapCreate(flags, initialSize, maximumSize);
+    if (!native)
+    {
+        SetWin32Error(error, ::GetLastError());
+        return nullptr;
+    }
+    try
+    {
+        std::shared_ptr<void> heap(native, [](void* handle) { ::HeapDestroy(handle); });
+        std::lock_guard<std::mutex> guard(m_heapsLock);
+        if (IsStopping())
+        {
+            SetWin32Error(error, ERROR_INVALID_HANDLE);
+            return nullptr;
+        }
+        static std::atomic<ULONG_PTR> next{0x100000000ull};
+        const HANDLE token = reinterpret_cast<HANDLE>(next.fetch_add(1, std::memory_order_relaxed));
+        m_privateHeaps.emplace(token, std::move(heap));
+        SetWin32Error(error, ERROR_SUCCESS);
+        return token;
+    }
+    catch (const std::bad_alloc&)
+    {
+        SetWin32Error(error, ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+}
+
+std::shared_ptr<void> GuestKernelContext::RetainPrivateHeap(HANDLE heap) const
+{
+    std::lock_guard<std::mutex> guard(m_heapsLock);
+    const auto found = m_privateHeaps.find(heap);
+    return found == m_privateHeaps.end() ? nullptr : found->second;
+}
+
+bool GuestKernelContext::DestroyPrivateHeap(HANDLE heap)
+{
+    std::shared_ptr<void> retired;
+    {
+        std::lock_guard<std::mutex> guard(m_heapsLock);
+        const auto found = m_privateHeaps.find(heap);
+        if (found == m_privateHeaps.end()) return false;
+        retired = std::move(found->second);
+        m_privateHeaps.erase(found);
+    }
+    return true;
+}
+
+void GuestKernelContext::AppendPrivateHeaps(std::vector<HANDLE>& heaps) const
+{
+    std::lock_guard<std::mutex> guard(m_heapsLock);
+    heaps.reserve(heaps.size() + m_privateHeaps.size());
+    for (const auto& entry : m_privateHeaps) heaps.push_back(entry.first);
+}
+
 GuestKernelContext::FileSignal GuestKernelContext::CreateFileSignal()
 {
     FileSignal signal;
@@ -234,7 +292,7 @@ DWORD GuestIoCompletionPort::Post(const GuestIoPacket& packet)
             return error;
         }
     }
-    GuestKernelContext::NotifyAlertableWaiters();
+    GuestKernelContext::NotifyDispatcherWaiters();
     return ERROR_SUCCESS;
 }
 
@@ -1590,12 +1648,6 @@ bool GuestKernelContext::ResolveWaitHandles(
     return true;
 }
 
-bool GuestKernelContext::ValidateWaitHandles(DWORD count, const HANDLE* handles, bool waitAll, DWORD* win32Error) const
-{
-    WaitObjects objects;
-    return ResolveWaitHandles(count, handles, waitAll, &objects, win32Error);
-}
-
 bool GuestKernelContext::IsWaitReady(const ObjectRecord& object, std::thread::id caller)
 {
     if (object.ioPort) return object.ioPort->IsReady();
@@ -1659,19 +1711,23 @@ DWORD GuestKernelContext::WaitForSingleObject(HANDLE guestHandle, DWORD millisec
 
 DWORD GuestKernelContext::WaitForMultipleObjects(
     DWORD count, const HANDLE* handles, bool waitAll, DWORD milliseconds, DWORD* win32Error,
-    bool (*hasPendingApc)())
+    bool (*hasPendingApc)(), const std::function<bool()>* inputReady)
 {
-    return WaitForMultipleObjectsUntil(count, handles, waitAll, DispatcherDeadline(milliseconds), win32Error, hasPendingApc);
+    return WaitForMultipleObjectsUntil(count, handles, waitAll, DispatcherDeadline(milliseconds),
+        win32Error, hasPendingApc, inputReady);
 }
 
 DWORD GuestKernelContext::WaitForMultipleObjectsUntil(DWORD count, const HANDLE* handles, bool waitAll,
-    WaitDeadline deadline, DWORD* win32Error, bool (*hasPendingApc)())
+    WaitDeadline deadline, DWORD* win32Error, bool (*hasPendingApc)(),
+    const std::function<bool()>* inputReady)
 {
     WaitObjects objects;
-    if (!ResolveWaitHandles(count, handles, waitAll, &objects, win32Error)) return WAIT_FAILED;
+    if ((count || !inputReady) && !ResolveWaitHandles(count, handles, waitAll, &objects, win32Error))
+        return WAIT_FAILED;
 
     std::unique_lock<std::mutex> lock(s_dispatcherLock);
-    return WaitForResolvedObjects(objects, count, waitAll, deadline, lock, win32Error, hasPendingApc);
+    return WaitForResolvedObjects(objects, count, waitAll, deadline, lock, win32Error,
+        hasPendingApc, inputReady);
 }
 
 DWORD GuestKernelContext::SignalObjectAndWait(HANDLE signal, HANDLE wait, DWORD milliseconds,
@@ -1723,7 +1779,7 @@ DWORD GuestKernelContext::SignalObjectAndWaitUntil(HANDLE signal, HANDLE wait, W
 
 DWORD GuestKernelContext::WaitForResolvedObjects(const WaitObjects& objects, DWORD count, bool waitAll,
     WaitDeadline deadline, std::unique_lock<std::mutex>& lock,
-    DWORD* win32Error, bool (*hasPendingApc)())
+    DWORD* win32Error, bool (*hasPendingApc)(), const std::function<bool()>* inputReady)
 {
     const bool infinite = deadline == (std::chrono::steady_clock::time_point::max)();
     const bool cancellable = CurrentGuestKernelContext() == this;
@@ -1745,6 +1801,12 @@ DWORD GuestKernelContext::WaitForResolvedObjects(const WaitObjects& objects, DWO
         for (auto entry = objects.begin(); entry != end; ++entry)
             if ((*entry)->timer) RefreshWaitableTimerLocked(**entry, now);
         if (hasPendingApc && hasPendingApc()) return WAIT_IO_COMPLETION;
+        const bool input = inputReady && (*inputReady)();
+        if (input && (!waitAll || count == 0))
+        {
+            SetWin32Error(win32Error, ERROR_SUCCESS);
+            return WAIT_OBJECT_0 + count;
+        }
         const auto ready = [caller](const auto& entry)
         {
             auto& object = *entry;
@@ -1758,7 +1820,7 @@ DWORD GuestKernelContext::WaitForResolvedObjects(const WaitObjects& objects, DWO
         };
         if (waitAll)
         {
-            if (std::all_of(objects.begin(), end, ready))
+            if ((!inputReady || input) && std::all_of(objects.begin(), end, ready))
                 return AcquireWaitObjects(objects, 0, count, true, caller, win32Error);
         }
         else
@@ -1787,9 +1849,9 @@ DWORD GuestKernelContext::WaitForResolvedObjects(const WaitObjects& objects, DWO
     }
 }
 
-void GuestKernelContext::NotifyAlertableWaiters()
+void GuestKernelContext::NotifyDispatcherWaiters()
 {
-    // APC producers release the APC queue lock before taking this lock.
+    // APC and USER32 producers release their queue locks before taking this lock.
     std::lock_guard<std::mutex> guard(s_dispatcherLock);
     s_dispatcherChanged.notify_all();
 }
@@ -1963,6 +2025,11 @@ void GuestKernelContext::CloseAll()
     { std::lock_guard<std::mutex> guard(m_traceLock); m_traceProviders.clear(); }
     m_console.CloseHandles();
     m_pipes.CloseAll();
+    decltype(m_privateHeaps) heaps;
+    {
+        std::lock_guard<std::mutex> guard(m_heapsLock);
+        heaps.swap(m_privateHeaps);
+    }
     decltype(m_handles) handles;
     std::shared_ptr<IUnknown> factory;
     {

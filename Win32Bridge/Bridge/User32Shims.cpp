@@ -41,6 +41,84 @@ namespace
     constexpr DWORD GuestExitException = 0xE0424242u;
     using GuestHookProc = LRESULT (CALLBACK*)(int, WPARAM, LPARAM);
 
+    bool CanSendGuestMessageAsynchronously(UINT message, WPARAM wParam)
+    {
+        // USER32 rejects system messages that require synchronous dispatch.
+        // Private messages carry application-defined values unchanged.
+        switch (message)
+        {
+        case WM_DEVICECHANGE:
+            if ((wParam & 0x8000) == 0) return true;
+            break;
+        case WM_CREATE:
+        case WM_SETTEXT:
+        case WM_GETTEXT:
+        case WM_GETTEXTLENGTH:
+        case WM_WININICHANGE:
+        case WM_DEVMODECHANGE:
+        case WM_GETMINMAXINFO:
+        case WM_DRAWITEM:
+        case WM_MEASUREITEM:
+        case WM_DELETEITEM:
+        case WM_COMPAREITEM:
+        case WM_WINDOWPOSCHANGING:
+        case WM_WINDOWPOSCHANGED:
+        case WM_COPYDATA:
+        case WM_HELP:
+        case WM_STYLECHANGING:
+        case WM_STYLECHANGED:
+        case WM_NCCREATE:
+        case WM_NCCALCSIZE:
+        case WM_GETDLGCODE:
+        case WM_INITDIALOG:
+        case EM_GETSEL:
+        case EM_GETRECT:
+        case EM_SETRECT:
+        case EM_SETRECTNP:
+        case EM_REPLACESEL:
+        case EM_GETLINE:
+        case EM_SETTABSTOPS:
+        case SBM_GETRANGE:
+        case SBM_SETSCROLLINFO:
+        case SBM_GETSCROLLINFO:
+        case SBM_GETSCROLLBARINFO:
+        case CB_GETEDITSEL:
+        case CB_ADDSTRING:
+        case CB_DIR:
+        case CB_GETLBTEXT:
+        case CB_INSERTSTRING:
+        case CB_FINDSTRING:
+        case CB_SELECTSTRING:
+        case CB_GETDROPPEDCONTROLRECT:
+        case CB_FINDSTRINGEXACT:
+        case CB_GETCOMBOBOXINFO:
+        case LB_ADDSTRING:
+        case LB_INSERTSTRING:
+        case LB_GETTEXT:
+        case LB_SELECTSTRING:
+        case LB_DIR:
+        case LB_FINDSTRING:
+        case LB_GETSELITEMS:
+        case LB_SETTABSTOPS:
+        case LB_ADDFILE:
+        case LB_GETITEMRECT:
+        case LB_FINDSTRINGEXACT:
+        case WM_NEXTMENU:
+        case WM_SIZING:
+        case WM_MOVING:
+        case WM_MDICREATE:
+        case WM_MDIGETACTIVE:
+        case WM_ASKCBFORMATNAME:
+        case WM_GETTITLEBARINFOEX:
+            break;
+        default:
+            return true;
+        }
+        constexpr DWORD MessageSyncOnlyError = 1159; // ERROR_MESSAGE_SYNC_ONLY.
+        BridgeSetLastError(MessageSyncOnlyError);
+        return false;
+    }
+
     void ResetGuestHookState();
 
     constexpr DWORD BitmapCompressionAlphaBitFields = 6;
@@ -64,6 +142,7 @@ namespace
     };
     std::mutex g_cursorLock;
     std::unordered_map<ULONG_PTR, GuestCursorRecord> g_guestCursors;
+    thread_local ULONG_PTR g_currentGuestCursor = 0;
     std::mutex g_ansiClassStringLock;
     std::unordered_map<std::wstring, std::string> g_ansiClassStrings;
 
@@ -869,10 +948,10 @@ namespace
             *converted = reinterpret_cast<LPCWSTR>(raw);
             return true;
         }
-        const int count = ::MultiByteToWideChar(CP_ACP, 0, source, -1, nullptr, 0);
+        const int count = BridgeMultiByteToWideChar(CP_ACP, 0, source, -1, nullptr, 0);
         if (count <= 0) return false;
         storage->resize(static_cast<size_t>(count));
-        if (::MultiByteToWideChar(CP_ACP, 0, source, -1, &(*storage)[0], count) != count)
+        if (BridgeMultiByteToWideChar(CP_ACP, 0, source, -1, &(*storage)[0], count) != count)
         {
             storage->clear();
             return false;
@@ -1115,10 +1194,167 @@ namespace
     std::unordered_map<ULONG_PTR, HMENU> g_windowMenus;
     std::unordered_map<ULONG_PTR, HMENU> g_systemMenus;
     ULONG_PTR g_nextMenu = 0x7fff5000;
+    std::mutex g_clipboardLock;
     UINT g_nextClipboardFormat = 0xc000;
-    std::unordered_map<UINT, HANDLE> g_clipboardData;
+    struct ClipboardEntry
+    {
+        UINT format;
+        HANDLE memory;
+        bool ownsGlobalMemory;
+        bool synthesized;
+    };
+    std::vector<ClipboardEntry> g_clipboardData;
     std::unordered_map<std::wstring, UINT> g_clipboardFormats;
+    std::vector<std::wstring> g_clipboardFormatNames;
+    DWORD g_clipboardOpenThread = 0;
+    DWORD g_clipboardOpenWindowThread = 0;
+    HWND g_clipboardOpenWindow = nullptr;
+    HWND g_clipboardOwner = nullptr;
+    DWORD g_clipboardOwnerThread = 0;
+    std::uint64_t g_clipboardOpenGeneration = 0;
+    std::uint64_t g_clipboardRenderGeneration = 0;
+    struct ClipboardRenderRequest
+    {
+        UINT format = 0;
+        HWND owner = nullptr;
+        DWORD thread = 0;
+        std::uint64_t openGeneration = 0;
+        std::uint64_t renderGeneration = 0;
+    };
+    ClipboardRenderRequest g_clipboardRender;
     DWORD g_clipboardSequence = 0;
+    bool g_clipboardModified = false;
+    std::vector<HWND> g_clipboardListeners;
+
+    bool IsClipboardText(UINT format)
+    {
+        return format == CF_TEXT || format == CF_OEMTEXT || format == CF_UNICODETEXT;
+    }
+
+    auto FindClipboardFormatLocked(UINT format)
+    {
+        return std::find_if(g_clipboardData.begin(), g_clipboardData.end(),
+            [format](const ClipboardEntry& entry) { return entry.format == format; });
+    }
+
+    void ReleaseClipboardMemoryIfUnusedLocked(HANDLE memory, bool owned)
+    {
+        if (!owned) return;
+        const auto remaining = std::find_if(g_clipboardData.begin(), g_clipboardData.end(),
+            [memory](const ClipboardEntry& entry) { return entry.memory == memory; });
+        if (remaining != g_clipboardData.end()) remaining->ownsGlobalMemory = true;
+        else ::HeapFree(::GetProcessHeap(), 0, memory);
+    }
+
+    void ClearClipboardDataLocked(bool synthesizedOnly = false)
+    {
+        for (auto entry = g_clipboardData.begin(); entry != g_clipboardData.end();)
+        {
+            if (!synthesizedOnly || entry->synthesized)
+            {
+                const auto removed = *entry;
+                entry = g_clipboardData.erase(entry);
+                ReleaseClipboardMemoryIfUnusedLocked(removed.memory, removed.ownsGlobalMemory);
+            }
+            else
+                ++entry;
+        }
+    }
+
+    constexpr UINT ConvertibleClipboardFormats[] = {CF_UNICODETEXT, CF_TEXT, CF_OEMTEXT, CF_LOCALE};
+
+    bool CanSynthesizeClipboardFormatLocked(UINT format)
+    {
+        if (!IsClipboardText(format) && format != CF_LOCALE) return false;
+        return std::any_of(g_clipboardData.begin(), g_clipboardData.end(),
+            [](const ClipboardEntry& entry) { return !entry.synthesized && IsClipboardText(entry.format); });
+    }
+
+    std::vector<UINT> ClipboardFormatOrderLocked()
+    {
+        std::vector<UINT> order;
+        order.reserve(g_clipboardData.size() + ARRAYSIZE(ConvertibleClipboardFormats));
+        for (const auto& entry : g_clipboardData)
+            if (!entry.synthesized) order.push_back(entry.format);
+        for (UINT format : ConvertibleClipboardFormats)
+            if (CanSynthesizeClipboardFormatLocked(format) &&
+                std::find(order.begin(), order.end(), format) == order.end())
+                order.push_back(format);
+        return order;
+    }
+
+    auto FindClipboardTextSourceLocked()
+    {
+        const auto supported = [](const ClipboardEntry& entry)
+        {
+            return !entry.synthesized && IsClipboardText(entry.format);
+        };
+        const auto ready = std::find_if(g_clipboardData.begin(), g_clipboardData.end(),
+            [&supported](const ClipboardEntry& entry) { return entry.memory && supported(entry); });
+        return ready != g_clipboardData.end() ? ready :
+            std::find_if(g_clipboardData.begin(), g_clipboardData.end(), supported);
+    }
+
+    bool DecodeClipboardText(const ClipboardEntry& entry, std::wstring& text)
+    {
+        const auto bytes = BridgeGlobalSize(static_cast<HGLOBAL>(entry.memory));
+        if (!bytes) return false;
+        if (entry.format == CF_UNICODETEXT)
+        {
+            const auto first = static_cast<const wchar_t*>(entry.memory);
+            const size_t count = bytes / sizeof(wchar_t);
+            const auto terminator = std::wmemchr(first, L'\0', count);
+            text.assign(first, terminator ? terminator : first + count);
+            return true;
+        }
+
+        const auto first = static_cast<const char*>(entry.memory);
+        const auto terminator = static_cast<const char*>(std::memchr(first, '\0', bytes));
+        const size_t length = terminator ? static_cast<size_t>(terminator - first) : bytes;
+        if (!length) return true;
+        if (length > static_cast<size_t>((std::numeric_limits<int>::max)())) return false;
+        const UINT codePage = entry.format == CF_OEMTEXT ? CP_OEMCP : CP_ACP;
+        const int count = static_cast<int>(length);
+        const int needed = BridgeMultiByteToWideChar(codePage, 0, first, count, nullptr, 0);
+        if (!needed) return false;
+        text.resize(needed);
+        return BridgeMultiByteToWideChar(codePage, 0, first, count, text.data(), needed) == needed;
+    }
+
+    HGLOBAL SynthesizeClipboardFormatLocked(UINT format)
+    {
+        if (format == CF_LOCALE)
+        {
+            const auto memory = BridgeGlobalAlloc(0, sizeof(LCID));
+            if (memory) *static_cast<LCID*>(memory) = MAKELCID(MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US), 0);
+            return memory;
+        }
+        std::wstring text;
+        const auto source = FindClipboardTextSourceLocked();
+        if (source == g_clipboardData.end() || !source->memory || !DecodeClipboardText(*source, text))
+        {
+            BridgeSetLastError(ERROR_INVALID_DATA);
+            return nullptr;
+        }
+        if (format == CF_UNICODETEXT)
+        {
+            const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+            const auto memory = BridgeGlobalAlloc(0, bytes);
+            if (memory) std::memcpy(memory, text.c_str(), bytes);
+            return memory;
+        }
+        const UINT codePage = format == CF_OEMTEXT ? CP_OEMCP : CP_ACP;
+        const int needed = BridgeWideCharToMultiByte(codePage, 0, text.c_str(), -1,
+            nullptr, 0, nullptr, nullptr);
+        if (!needed) return nullptr;
+        const auto memory = BridgeGlobalAlloc(0, needed);
+        if (!memory) return nullptr;
+        if (BridgeWideCharToMultiByte(codePage, 0, text.c_str(), -1,
+            static_cast<LPSTR>(memory), needed, nullptr, nullptr) == needed)
+            return memory;
+        ::HeapFree(::GetProcessHeap(), 0, memory);
+        return nullptr;
+    }
 
     VirtualMenu* FindMenuLocked(HMENU menu)
     {
@@ -1379,10 +1615,23 @@ void Win32Bridge::Bridge::ResetGuestUser32State()
         g_windowMenus.clear();
         g_systemMenus.clear();
         g_nextMenu = 0x7fff5000;
+    }
+    {
+        std::lock_guard<std::mutex> guard(g_clipboardLock);
         g_nextClipboardFormat = 0xc000;
-        g_clipboardData.clear();
+        ClearClipboardDataLocked();
         g_clipboardFormats.clear();
+        g_clipboardFormatNames.clear();
+        g_clipboardOpenThread = 0;
+        g_clipboardOpenWindowThread = 0;
+        g_clipboardOpenWindow = nullptr;
+        g_clipboardOwner = nullptr;
+        g_clipboardOwnerThread = 0;
+        ++g_clipboardOpenGeneration;
+        g_clipboardRender = {};
         g_clipboardSequence = 0;
+        g_clipboardModified = false;
+        g_clipboardListeners.clear();
     }
     g_guestThreadDpiAwareness = GuestDpiAwarenessSystem;
     g_guestProcessDpiAwareness.store(1);
@@ -1441,7 +1690,12 @@ ATOM WINAPI Win32Bridge::Bridge::BridgeRegisterClassExA(const GuestAbi::WndClass
     converted.lpszMenuName = menuName;
     converted.lpszClassName = className;
     converted.hIconSm = source->hIconSm;
-    return BridgeRegisterClassExW(&converted);
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return 0;
+    DWORD error = ERROR_SUCCESS;
+    const ATOM result = manager->RegisterGuestClass(&converted, &error, false);
+    BridgeSetLastError(error);
+    return result;
 }
 
 ATOM WINAPI Win32Bridge::Bridge::BridgeRegisterClassA(const GuestAbi::WndClassA* source)
@@ -1568,8 +1822,7 @@ HCURSOR WINAPI Win32Bridge::Bridge::BridgeLoadCursorFromFileA(LPCSTR fileName)
 
 HCURSOR WINAPI Win32Bridge::Bridge::BridgeSetCursor(HCURSOR cursor)
 {
-    static thread_local HCURSOR current = nullptr;
-    HCURSOR previous = current;
+    const HCURSOR previous = reinterpret_cast<HCURSOR>(g_currentGuestCursor);
     DWORD systemIdentifier = 0;
     if (cursor)
     {
@@ -1582,7 +1835,7 @@ HCURSOR WINAPI Win32Bridge::Bridge::BridgeSetCursor(HCURSOR cursor)
         }
         systemIdentifier = found->second.systemIdentifier;
     }
-    current = cursor;
+    g_currentGuestCursor = reinterpret_cast<ULONG_PTR>(cursor);
     try
     {
         using Windows::UI::Core::CoreCursor;
@@ -1615,6 +1868,11 @@ HCURSOR WINAPI Win32Bridge::Bridge::BridgeSetCursor(HCURSOR cursor)
     }
     BridgeSetLastError(ERROR_SUCCESS);
     return previous;
+}
+
+HCURSOR WINAPI BridgeGetCursor()
+{
+    return reinterpret_cast<HCURSOR>(g_currentGuestCursor);
 }
 
 bool Win32Bridge::Bridge::CopyGuestExecutableIconPixels(int size, MiniGdi::Surface* destination)
@@ -2885,6 +3143,8 @@ LRESULT WINAPI Win32Bridge::Bridge::BridgeDefWindowProcW(HWND window, UINT messa
 
 BOOL WINAPI Win32Bridge::Bridge::BridgePostMessageW(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 {
+    if (!CanSendGuestMessageAsynchronously(message, wParam)) return FALSE;
+
     GuestWindowManager* manager = CurrentManagerOrFail();
     if (!manager)
     {
@@ -2938,7 +3198,8 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeGetMessageW(
         return static_cast<BOOL>(-1);
     }
 
-    const auto result = manager->GetGuestMessage(message, window, minimumMessage, maximumMessage);
+    DWORD error = ERROR_INVALID_PARAMETER;
+    const auto result = manager->GetGuestMessage(message, window, minimumMessage, maximumMessage, &error);
     ExitGuestThreadOnShutdown();
     switch (result)
     {
@@ -2951,7 +3212,7 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeGetMessageW(
         BridgeSetLastError(ERROR_SUCCESS);
         return FALSE;
     default:
-        BridgeSetLastError(ERROR_INVALID_PARAMETER);
+        BridgeSetLastError(error);
         return static_cast<BOOL>(-1);
     }
 }
@@ -2968,20 +3229,31 @@ BOOL WINAPI Win32Bridge::Bridge::BridgePeekMessageW(
     {
         return FALSE;
     }
-    if (!message || (removeMessage & ~(GuestAbi::PeekRemove | GuestAbi::PeekNoYield)) != 0)
+    if (!message)
     {
         BridgeSetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+    if ((removeMessage & ~GuestAbi::PeekValidFlags) != 0)
+    {
+        BridgeSetLastError(ERROR_INVALID_FLAGS);
+        return FALSE;
+    }
 
     ExitGuestThreadOnShutdown();
-    const BOOL result = manager->PeekGuestMessage(message, window, minimumMessage, maximumMessage, removeMessage);
+    DWORD error = ERROR_SUCCESS;
+    const BOOL result = manager->PeekGuestMessage(
+        message, window, minimumMessage, maximumMessage, removeMessage, &error);
     if (result)
     {
         DispatchGuestHook(WH_GETMESSAGE, HC_ACTION,
             (removeMessage & GuestAbi::PeekRemove) != 0 ? PM_REMOVE : PM_NOREMOVE,
             reinterpret_cast<LPARAM>(message), BridgeGetCurrentThreadId());
         BridgeSetLastError(ERROR_SUCCESS);
+    }
+    else if (error != ERROR_SUCCESS)
+    {
+        BridgeSetLastError(error);
     }
     return result;
 }
@@ -3534,6 +3806,13 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeEndDialog(HWND dialog, INT_PTR result)
 BOOL WINAPI Win32Bridge::Bridge::BridgeSystemParametersInfoW(
     UINT action, UINT parameter, PVOID value, UINT)
 {
+    if (action == SPI_SETDOUBLECLICKTIME)
+    {
+        const auto manager = CurrentManagerOrFail();
+        if (!manager) return FALSE;
+        manager->SetGuestDoubleClickTime(parameter);
+        return TRUE;
+    }
     if (action == SPI_GETWORKAREA && value)
     {
         *static_cast<RECT*>(value) = { 0, 0,
@@ -3549,6 +3828,10 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeSystemParametersInfoW(
         *static_cast<UINT*>(value) = 3;
     else if (value && action == SPI_GETWHEELSCROLLCHARS)
         *static_cast<UINT*>(value) = 3;
+    else if (value && (action == SPI_GETMOUSEHOVERWIDTH || action == SPI_GETMOUSEHOVERHEIGHT))
+        *static_cast<UINT*>(value) = GuestMetrics::MouseHoverExtent;
+    else if (value && action == SPI_GETMOUSEHOVERTIME)
+        *static_cast<UINT*>(value) = GuestMetrics::MouseHoverTime;
     else if (value && action == SPI_GETKEYBOARDSPEED)
         *static_cast<UINT*>(value) = 31;
     else if (value && action == SPI_GETKEYBOARDDELAY)
@@ -3607,45 +3890,188 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeGetMonitorInfoA(HMONITOR monitor, PVOID m
     return TRUE;
 }
 
-BOOL WINAPI Win32Bridge::Bridge::BridgeOpenClipboard(HWND)
+BOOL WINAPI Win32Bridge::Bridge::BridgeOpenClipboard(HWND window)
 {
-    BridgeSetLastError(ERROR_SUCCESS);
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    const DWORD windowThread = window ? manager->GetGuestWindowThreadId(window, nullptr) : 0;
+    if (window && !windowThread)
+    {
+        BridgeSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
+    }
+    const DWORD thread = BridgeGetCurrentThreadId();
+    std::lock_guard<std::mutex> guard(g_clipboardLock);
+    if (g_clipboardOpenThread &&
+        (g_clipboardOpenThread != thread || g_clipboardOpenWindow != window))
+    {
+        BridgeSetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
+    if (!g_clipboardOpenThread) ++g_clipboardOpenGeneration;
+    g_clipboardOpenThread = thread;
+    g_clipboardOpenWindow = window;
+    g_clipboardOpenWindowThread = windowThread;
     return TRUE;
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeCloseClipboard()
 {
-    BridgeSetLastError(ERROR_SUCCESS);
+    const DWORD thread = BridgeGetCurrentThreadId();
+    std::vector<HWND> listeners;
+    {
+        std::lock_guard<std::mutex> guard(g_clipboardLock);
+        if (g_clipboardOpenThread != thread)
+        {
+            BridgeSetLastError(ERROR_CLIPBOARD_NOT_OPEN);
+            return FALSE;
+        }
+        g_clipboardOpenThread = 0;
+        g_clipboardOpenWindowThread = 0;
+        g_clipboardOpenWindow = nullptr;
+        g_clipboardRender = {};
+        ++g_clipboardOpenGeneration;
+        if (std::exchange(g_clipboardModified, false))
+        {
+            try { listeners = g_clipboardListeners; }
+            catch (const std::bad_alloc&) {}
+        }
+    }
+    const DWORD lastError = BridgeGetLastError();
+    for (const HWND listener : listeners)
+        BridgePostMessageW(listener, WM_CLIPBOARDUPDATE, 0, 0);
+    BridgeSetLastError(lastError);
     return TRUE;
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeEmptyClipboard()
 {
-    std::lock_guard<std::mutex> guard(g_menuLock);
-    g_clipboardData.clear();
+    const DWORD thread = BridgeGetCurrentThreadId();
+    std::lock_guard<std::mutex> guard(g_clipboardLock);
+    if (g_clipboardOpenThread != thread)
+    {
+        BridgeSetLastError(ERROR_CLIPBOARD_NOT_OPEN);
+        return FALSE;
+    }
+    ClearClipboardDataLocked();
+    g_clipboardOwner = g_clipboardOpenWindow;
+    g_clipboardOwnerThread = g_clipboardOpenWindowThread;
+    g_clipboardRender = {};
     ++g_clipboardSequence;
+    g_clipboardModified = true;
     BridgeSetLastError(ERROR_SUCCESS);
     return TRUE;
 }
 
 HANDLE WINAPI Win32Bridge::Bridge::BridgeSetClipboardData(UINT format, HANDLE memory)
 {
-    std::lock_guard<std::mutex> guard(g_menuLock);
-    g_clipboardData[format] = memory;
-    ++g_clipboardSequence;
+    const DWORD thread = BridgeGetCurrentThreadId();
+    std::lock_guard<std::mutex> guard(g_clipboardLock);
+    const bool rendering = memory && g_clipboardRender.format == format &&
+        thread == g_clipboardRender.thread && g_clipboardOwner == g_clipboardRender.owner &&
+        g_clipboardOpenGeneration == g_clipboardRender.openGeneration;
+    if (!rendering && g_clipboardOpenThread != thread)
+    {
+        BridgeSetLastError(ERROR_CLIPBOARD_NOT_OPEN);
+        return nullptr;
+    }
+    if (!g_clipboardOwner || (!rendering && g_clipboardOwner != g_clipboardOpenWindow))
+    {
+        BridgeSetLastError(ERROR_ACCESS_DENIED);
+        return nullptr;
+    }
+    if (!format)
+    {
+        BridgeSetLastError(ERROR_INVALID_PARAMETER);
+        return nullptr;
+    }
+    const bool globalMemory = IsClipboardText(format) || format == CF_LOCALE ||
+        format == CF_HDROP || format == CF_DIB || format == CF_DIBV5 || format >= 0xc000;
+    if (memory && globalMemory && !BridgeGlobalSize(static_cast<HGLOBAL>(memory)))
+    {
+        BridgeSetLastError(ERROR_INVALID_HANDLE);
+        return nullptr;
+    }
+    const ClipboardEntry replacement{format, memory, memory && globalMemory, false};
+    const auto existing = FindClipboardFormatLocked(format);
+    if (existing == g_clipboardData.end())
+    {
+        try { g_clipboardData.push_back(replacement); }
+        catch (const std::bad_alloc&)
+        {
+            BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return nullptr;
+        }
+    }
+    else
+    {
+        const auto previous = *existing;
+        *existing = replacement;
+        ReleaseClipboardMemoryIfUnusedLocked(previous.memory, previous.ownsGlobalMemory);
+    }
+    if (IsClipboardText(format) || format == CF_LOCALE) ClearClipboardDataLocked(true);
+    if (memory) ++g_clipboardSequence;
+    g_clipboardModified = true;
     BridgeSetLastError(ERROR_SUCCESS);
     return memory;
+}
+
+HANDLE WINAPI Win32Bridge::Bridge::BridgeGetClipboardData(UINT format)
+{
+    const DWORD thread = BridgeGetCurrentThreadId();
+    std::lock_guard<std::mutex> guard(g_clipboardLock);
+    if (g_clipboardOpenThread != thread)
+    {
+        BridgeSetLastError(ERROR_CLIPBOARD_NOT_OPEN);
+        return nullptr;
+    }
+    const auto found = FindClipboardFormatLocked(format);
+    if (found != g_clipboardData.end()) return found->memory;
+    if (!CanSynthesizeClipboardFormatLocked(format))
+    {
+        BridgeSetLastError(ERROR_NOT_FOUND);
+        return nullptr;
+    }
+    try
+    {
+        g_clipboardData.reserve(g_clipboardData.size() + 1);
+        const auto memory = SynthesizeClipboardFormatLocked(format);
+        if (memory) g_clipboardData.push_back({format, memory, true, true});
+        return memory;
+    }
+    catch (const std::bad_alloc&)
+    {
+        BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+}
+
+void Win32Bridge::Bridge::ClearGuestClipboardAssociations(HWND window, DWORD threadId)
+{
+    std::lock_guard<std::mutex> guard(g_clipboardLock);
+    if ((window && g_clipboardOpenWindow == window) ||
+        (threadId && g_clipboardOpenThread == threadId))
+    {
+        g_clipboardOpenThread = 0;
+        g_clipboardOpenWindow = nullptr;
+        g_clipboardModified = false;
+    }
+    if (window)
+        g_clipboardListeners.erase(std::remove(g_clipboardListeners.begin(),
+            g_clipboardListeners.end(), window), g_clipboardListeners.end());
+    if (window && g_clipboardOwner == window) g_clipboardOwner = nullptr;
 }
 
 UINT WINAPI Win32Bridge::Bridge::BridgeRegisterClipboardFormatW(LPCWSTR name)
 {
     if (!name || !*name) { BridgeSetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    const std::wstring displayName(name);
     std::wstring key(name);
     std::transform(key.begin(), key.end(), key.begin(), [](wchar_t value)
     {
         return static_cast<wchar_t>(towlower(value));
     });
-    std::lock_guard<std::mutex> guard(g_menuLock);
+    std::lock_guard<std::mutex> guard(g_clipboardLock);
     const auto found = g_clipboardFormats.find(key);
     if (found != g_clipboardFormats.end()) return found->second;
     if (g_nextClipboardFormat > 0xffffu)
@@ -3653,8 +4079,19 @@ UINT WINAPI Win32Bridge::Bridge::BridgeRegisterClipboardFormatW(LPCWSTR name)
         BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return 0;
     }
-    const UINT format = g_nextClipboardFormat++;
-    g_clipboardFormats.emplace(std::move(key), format);
+    const UINT format = g_nextClipboardFormat;
+    try
+    {
+        g_clipboardFormatNames.push_back(displayName);
+        try { g_clipboardFormats.emplace(std::move(key), format); }
+        catch (...) { g_clipboardFormatNames.pop_back(); throw; }
+    }
+    catch (const std::bad_alloc&)
+    {
+        BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    }
+    ++g_nextClipboardFormat;
     BridgeSetLastError(ERROR_SUCCESS);
     return format;
 }
@@ -3722,7 +4159,11 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeAppendMenuW(HMENU menu, UINT flags, UINT_
     item.type = flags;
     item.state = flags & (kMfGrayed | kMfDisabled | kMfChecked | kMfHighlighted | kMfDefault);
     item.subMenu = (flags & kMfPopup) ? reinterpret_cast<HMENU>(identifier) : nullptr;
-    if (text)
+    if (flags & MF_OWNERDRAW)
+        item.itemData = reinterpret_cast<ULONG_PTR>(text);
+    else if (flags & MF_BITMAP)
+        item.itemBitmap = reinterpret_cast<HBITMAP>(const_cast<LPWSTR>(text));
+    else if (text && !(flags & MF_SEPARATOR))
     {
         GuestMenuItemInfoW source = {};
         source.dwTypeData = const_cast<LPWSTR>(text);
@@ -3963,48 +4404,23 @@ DWORD WINAPI Win32Bridge::Bridge::BridgeMsgWaitForMultipleObjectsEx(
     }
     GuestWindowManager* manager = CurrentManagerOrFail();
     if (!manager) return WAIT_FAILED;
-    const bool waitAll = (flags & MWMO_WAITALL) != 0;
+    const auto queue = manager->CurrentGuestMessageQueue();
+    if (!queue)
+    {
+        BridgeSetLastError(ERROR_INVALID_HANDLE);
+        return WAIT_FAILED;
+    }
     std::array<HANDLE, MAXIMUM_WAIT_OBJECTS> captured;
-    if (count)
+    if (count && !CaptureGuestWaitHandles(count, handles, captured.data())) return WAIT_FAILED;
+
+    const auto inputReady = [&]()
     {
-        if (!CaptureGuestWaitHandles(count, handles, captured.data())) return WAIT_FAILED;
-        auto kernel = CurrentGuestKernelContext();
-        DWORD error = ERROR_INVALID_HANDLE;
-        if (!kernel || !kernel->ValidateWaitHandles(count, captured.data(), waitAll, &error))
-        { BridgeSetLastError(error); return WAIT_FAILED; }
-    }
-    const ULONGLONG started = GetTickCount64();
-    for (;;)
-    {
-        if ((flags & MWMO_ALERTABLE) && BridgeSleepEx(0, TRUE) == WAIT_IO_COMPLETION)
-            return WAIT_IO_COMPLETION;
-        const DWORD queueStatus = manager->GetGuestQueueStatus(wakeMask, false, true);
-        const bool inputReady = (flags & MWMO_INPUTAVAILABLE)
+        const DWORD queueStatus = queue->GetStatus(wakeMask, false);
+        return (flags & MWMO_INPUTAVAILABLE)
             ? HIWORD(queueStatus) != 0 : LOWORD(queueStatus) != 0;
-        if (waitAll)
-        {
-            // Handle state may only be consumed when the queue is ready too.
-            if (inputReady)
-            {
-                if (!count) return WAIT_OBJECT_0;
-                const DWORD result = BridgeWaitForMultipleObjects(count, captured.data(), TRUE, 0);
-                if (result != WAIT_TIMEOUT) return result;
-            }
-        }
-        else
-        {
-            if (count)
-            {
-                const DWORD result = BridgeWaitForMultipleObjects(count, captured.data(), FALSE, 0);
-                if (result != WAIT_TIMEOUT) return result;
-            }
-            if (inputReady) return WAIT_OBJECT_0 + count;
-        }
-        if (milliseconds == 0) return WAIT_TIMEOUT;
-        if (milliseconds != INFINITE && GetTickCount64() - started >= milliseconds)
-            return WAIT_TIMEOUT;
-        BridgeSleep(1);
-    }
+    };
+    return WaitForGuestObjectsWithInput(count, captured.data(), (flags & MWMO_WAITALL) != 0,
+        milliseconds, (flags & MWMO_ALERTABLE) != 0, inputReady);
 }
 
 DWORD WINAPI Win32Bridge::Bridge::BridgeMsgWaitForMultipleObjects(
@@ -4663,6 +5079,45 @@ INT_PTR WINAPI Win32Bridge::Bridge::BridgeDialogBoxParamW(HINSTANCE instance, LP
 }
 
 #include "Bridge/User32CompatibilityShims.inl"
+
+BOOL WINAPI Win32Bridge::Bridge::BridgeTrackMouseEvent(GuestAbi::TrackMouseEvent* event)
+{
+    GuestAbi::TrackMouseEvent request{};
+    __try
+    {
+        if (!event || event->cbSize != sizeof(request))
+        {
+            BridgeSetLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        request = *event;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        BridgeSetLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    const bool query = (request.dwFlags & GuestAbi::TrackQuery) != 0;
+    DWORD error = ERROR_SUCCESS;
+    if (!manager->TrackGuestMouseEvent(request, &error))
+    {
+        BridgeSetLastError(error);
+        return FALSE;
+    }
+    if (query)
+    {
+        __try { *event = request; }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            BridgeSetLastError(ERROR_NOACCESS);
+            return FALSE;
+        }
+    }
+    return TRUE;
+}
+
 #include "Bridge/ClassicControlShims.inl"
 
 LRESULT Win32Bridge::Bridge::DispatchGuestHook(
@@ -4724,6 +5179,8 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegisterClassA);
     else if (_wcsicmp(symbol.name.c_str(), L"createwindowexw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateWindowExW);
+    else if (_wcsicmp(symbol.name.c_str(), L"createwindowexa") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateWindowExA);
     else if (_wcsicmp(symbol.name.c_str(), L"loadcursorw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeLoadCursorW);
     else if (_wcsicmp(symbol.name.c_str(), L"loadcursora") == 0)
@@ -4754,6 +5211,8 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDrawIconEx);
     else if (_wcsicmp(symbol.name.c_str(), L"setcursor") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetCursor);
+    else if (_wcsicmp(symbol.name.c_str(), L"getcursor") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetCursor);
     else if (_wcsicmp(symbol.name.c_str(), L"destroycursor") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDestroyCursor);
     else if (_wcsicmp(symbol.name.c_str(), L"destroyicon") == 0)
@@ -4794,10 +5253,14 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowRect);
     else if (_wcsicmp(symbol.name.c_str(), L"setwindowtextw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetWindowTextW);
+    else if (_wcsicmp(symbol.name.c_str(), L"setwindowtexta") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetWindowTextA);
     else if (_wcsicmp(symbol.name.c_str(), L"getwindowtextw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowTextW);
     else if (_wcsicmp(symbol.name.c_str(), L"getwindowtextlengthw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowTextLengthW);
+    else if (_wcsicmp(symbol.name.c_str(), L"getwindowtextlengtha") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowTextLengthA);
     // Break the resolver into independent chains to keep C++/CX below its
     // nested-block compiler limit. Export names are mutually exclusive.
     if (_wcsicmp(symbol.name.c_str(), L"getdlgitem") == 0)
@@ -4856,14 +5319,20 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeKillTimer);
     else if (_wcsicmp(symbol.name.c_str(), L"defwindowprocw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDefWindowProcW);
+    else if (_wcsicmp(symbol.name.c_str(), L"defwindowproca") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDefWindowProcA);
     else if (_wcsicmp(symbol.name.c_str(), L"postmessagew") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePostMessageW);
+    else if (_wcsicmp(symbol.name.c_str(), L"postmessagea") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePostMessageA);
     else if (_wcsicmp(symbol.name.c_str(), L"postthreadmessagew") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePostThreadMessageW);
     else if (_wcsicmp(symbol.name.c_str(), L"postthreadmessagea") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePostThreadMessageA);
     else if (_wcsicmp(symbol.name.c_str(), L"sendmessagew") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSendMessageW);
+    else if (_wcsicmp(symbol.name.c_str(), L"sendmessagea") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSendMessageA);
     else if (_wcsicmp(symbol.name.c_str(), L"sendmessagetimeoutw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSendMessageTimeoutW);
     else if (_wcsicmp(symbol.name.c_str(), L"sendmessagetimeouta") == 0)
@@ -4884,8 +5353,12 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePostQuitMessage);
     if (_wcsicmp(symbol.name.c_str(), L"getmessagew") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetMessageW);
+    else if (_wcsicmp(symbol.name.c_str(), L"getmessagea") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetMessageA);
     else if (_wcsicmp(symbol.name.c_str(), L"peekmessagew") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePeekMessageW);
+    else if (_wcsicmp(symbol.name.c_str(), L"peekmessagea") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePeekMessageA);
     else if (_wcsicmp(symbol.name.c_str(), L"waitmessage") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeWaitMessage);
     else if (_wcsicmp(symbol.name.c_str(), L"msgwaitformultipleobjectsex") == 0)
@@ -4896,6 +5369,8 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeTranslateMessage);
     else if (_wcsicmp(symbol.name.c_str(), L"dispatchmessagew") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDispatchMessageW);
+    else if (_wcsicmp(symbol.name.c_str(), L"dispatchmessagea") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDispatchMessageA);
     else if (_wcsicmp(symbol.name.c_str(), L"invalidaterect") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeInvalidateRect);
     else if (_wcsicmp(symbol.name.c_str(), L"updatewindow") == 0)
@@ -4986,6 +5461,8 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetMenuState);
     else if (_wcsicmp(symbol.name.c_str(), L"getmenustringw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetMenuStringW);
+    else if (_wcsicmp(symbol.name.c_str(), L"getmenustringa") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetMenuStringA);
     else if (_wcsicmp(symbol.name.c_str(), L"setmenudefaultitem") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetMenuDefaultItem);
     else if (_wcsicmp(symbol.name.c_str(), L"getmenudefaultitem") == 0)
@@ -5004,6 +5481,8 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDrawMenuBar);
     else if (_wcsicmp(symbol.name.c_str(), L"loadmenuw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeLoadMenuW);
+    else if (_wcsicmp(symbol.name.c_str(), L"loadmenua") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeLoadMenuA);
     else if (_wcsicmp(symbol.name.c_str(), L"trackpopupmenuex") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeTrackPopupMenuEx);
     else if (_wcsicmp(symbol.name.c_str(), L"trackpopupmenu") == 0)
@@ -5069,12 +5548,15 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
     else if (_wcsicmp(symbol.name.c_str(), L"childwindowfrompoint") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeChildWindowFromPoint);
     else if (_wcsicmp(symbol.name.c_str(), L"getsystemmenu") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetSystemMenu);
     else if (_wcsicmp(symbol.name.c_str(), L"registerwindowmessagew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegisterWindowMessageW);
+    else if (_wcsicmp(symbol.name.c_str(), L"registerwindowmessagea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegisterWindowMessageA);
     else if (_wcsicmp(symbol.name.c_str(), L"setscrollpos") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetScrollPos);
     else if (_wcsicmp(symbol.name.c_str(), L"createdialogparamw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateDialogParamW);
     else if (_wcsicmp(symbol.name.c_str(), L"createdialogparama") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateDialogParamA);
     else if (_wcsicmp(symbol.name.c_str(), L"drawtextexw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDrawTextExW);
     else if (_wcsicmp(symbol.name.c_str(), L"getancestor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetAncestor);
     else if (_wcsicmp(symbol.name.c_str(), L"findwindoww") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFindWindowW);
+    else if (_wcsicmp(symbol.name.c_str(), L"findwindowa") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFindWindowA);
+    else if (_wcsicmp(symbol.name.c_str(), L"iswindowunicode") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsWindowUnicode);
     else if (_wcsicmp(symbol.name.c_str(), L"setforegroundwindow") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetForegroundWindow);
     else if (_wcsicmp(symbol.name.c_str(), L"setwineventhook") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetWinEventHook);
     else if (_wcsicmp(symbol.name.c_str(), L"unhookwinevent") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeUnhookWinEvent);
@@ -5095,6 +5577,9 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
     else if (_wcsicmp(symbol.name.c_str(), L"ischaralphanumericw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsCharAlphaNumericW);
     else if (_wcsicmp(symbol.name.c_str(), L"ischarlowerw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsCharLowerW);
     else if (_wcsicmp(symbol.name.c_str(), L"getdoubleclicktime") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetDoubleClickTime);
+    else if (_wcsicmp(symbol.name.c_str(), L"setdoubleclicktime") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetDoubleClickTime);
+    else if (_wcsicmp(symbol.name.c_str(), L"registerhotkey") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegisterHotKey);
+    else if (_wcsicmp(symbol.name.c_str(), L"unregisterhotkey") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeUnregisterHotKey);
     else if (_wcsicmp(symbol.name.c_str(), L"getcaretblinktime") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetCaretBlinkTime);
     else if (_wcsicmp(symbol.name.c_str(), L"getwindowtexta") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowTextA);
     else if (_wcsicmp(symbol.name.c_str(), L"getdlgitemtexta") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetDlgItemTextA);
@@ -5107,6 +5592,7 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
     else if (_wcsicmp(symbol.name.c_str(), L"getclassnamew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetClassNameW);
     else if (_wcsicmp(symbol.name.c_str(), L"getclassnamea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetClassNameA);
     else if (_wcsicmp(symbol.name.c_str(), L"findwindowexw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFindWindowExW);
+    else if (_wcsicmp(symbol.name.c_str(), L"findwindowexa") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFindWindowExA);
     else if (_wcsicmp(symbol.name.c_str(), L"ischild") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsChild);
     else if (_wcsicmp(symbol.name.c_str(), L"setparent") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetParent);
     else if (_wcsicmp(symbol.name.c_str(), L"getwindow") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindow);
@@ -5120,8 +5606,11 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
     else if (_wcsicmp(symbol.name.c_str(), L"bringwindowtotop") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeBringWindowToTop);
     if (_wcsicmp(symbol.name.c_str(), L"getwindowthreadprocessid") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowThreadProcessId);
     else if (_wcsicmp(symbol.name.c_str(), L"setpropw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetPropW);
+    else if (_wcsicmp(symbol.name.c_str(), L"setpropa") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetPropA);
     else if (_wcsicmp(symbol.name.c_str(), L"getpropw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetPropW);
+    else if (_wcsicmp(symbol.name.c_str(), L"getpropa") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetPropA);
     else if (_wcsicmp(symbol.name.c_str(), L"removepropw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRemovePropW);
+    else if (_wcsicmp(symbol.name.c_str(), L"removepropa") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRemovePropA);
     else if (_wcsicmp(symbol.name.c_str(), L"createcaret") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateCaret);
     else if (_wcsicmp(symbol.name.c_str(), L"destroycaret") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDestroyCaret);
     else if (_wcsicmp(symbol.name.c_str(), L"setcaretpos") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetCaretPos);
@@ -5130,6 +5619,9 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
     else if (_wcsicmp(symbol.name.c_str(), L"showcursor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeShowCursor);
     else if (_wcsicmp(symbol.name.c_str(), L"getkeyboardstate") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetKeyboardState);
     else if (_wcsicmp(symbol.name.c_str(), L"getmessagetime") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetMessageTime);
+    else if (_wcsicmp(symbol.name.c_str(), L"getmessagepos") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetMessagePos);
+    else if (_wcsicmp(symbol.name.c_str(), L"getmessageextrainfo") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetMessageExtraInfo);
+    else if (_wcsicmp(symbol.name.c_str(), L"setmessageextrainfo") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetMessageExtraInfo);
     else if (_wcsicmp(symbol.name.c_str(), L"getqueuestatus") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetQueueStatus);
     else if (_wcsicmp(symbol.name.c_str(), L"getinputstate") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetInputState);
     else if (_wcsicmp(symbol.name.c_str(), L"getclipboarddata") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetClipboardData);
@@ -5138,6 +5630,11 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
     else if (_wcsicmp(symbol.name.c_str(), L"countclipboardformats") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCountClipboardFormats);
     else if (_wcsicmp(symbol.name.c_str(), L"enumclipboardformats") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEnumClipboardFormats);
     else if (_wcsicmp(symbol.name.c_str(), L"getclipboardsequencenumber") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetClipboardSequenceNumber);
+    else if (_wcsicmp(symbol.name.c_str(), L"getclipboardowner") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetClipboardOwner);
+    else if (_wcsicmp(symbol.name.c_str(), L"getopenclipboardwindow") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetOpenClipboardWindow);
+    else if (_wcsicmp(symbol.name.c_str(), L"getpriorityclipboardformat") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetPriorityClipboardFormat);
+    else if (_wcsicmp(symbol.name.c_str(), L"getclipboardformatnamew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetClipboardFormatNameW);
+    else if (_wcsicmp(symbol.name.c_str(), L"getclipboardformatnamea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetClipboardFormatNameA);
     else if (_wcsicmp(symbol.name.c_str(), L"addclipboardformatlistener") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeAddClipboardFormatListener);
     else if (_wcsicmp(symbol.name.c_str(), L"removeclipboardformatlistener") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRemoveClipboardFormatListener);
     else if (_wcsicmp(symbol.name.c_str(), L"setclipboardviewer") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetClipboardViewer);
@@ -5174,7 +5671,9 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
     else if (_wcsicmp(symbol.name.c_str(), L"lockwindowupdate") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeLockWindowUpdate);
     else if (_wcsicmp(symbol.name.c_str(), L"flashwindowex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFlashWindowEx);
     else if (_wcsicmp(symbol.name.c_str(), L"insertmenuw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeInsertMenuW);
+    else if (_wcsicmp(symbol.name.c_str(), L"insertmenua") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeInsertMenuA);
     else if (_wcsicmp(symbol.name.c_str(), L"modifymenuw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeModifyMenuW);
+    else if (_wcsicmp(symbol.name.c_str(), L"modifymenua") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeModifyMenuA);
     else if (_wcsicmp(symbol.name.c_str(), L"setmenuitembitmaps") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetMenuItemBitmaps);
     else if (_wcsicmp(symbol.name.c_str(), L"framerect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFrameRect);
     else if (_wcsicmp(symbol.name.c_str(), L"drawfocusrect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDrawFocusRect);

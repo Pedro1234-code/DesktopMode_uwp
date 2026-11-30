@@ -401,6 +401,7 @@ browser/
 Contexto CoreShell_DesktopModeUWP.html
 Contexto Win32Bridge.html
 /Win32Bridge/GuestApps/w7_INSTALL
+/Win32Bridge/GuestApps/W7PE/
 /.gecko-rust
 /Files-main_reference
 /ImmersiveControlPanel

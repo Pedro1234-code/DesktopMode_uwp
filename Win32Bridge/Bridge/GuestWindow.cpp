@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Bridge/CRT/CrtExceptions.h"
 #include "Bridge/GuestKernel.h"
+#include "Bridge/GuestCodePages.h"
 #include "Bridge/GuestRuntime.h"
 #include "Bridge\\CommonControlsShims.h"
 #include "Bridge\\ActivationContext.h"
@@ -54,10 +55,6 @@ namespace
 {
     constexpr DWORD GuestExitException = 0xE0424242u;
 
-    // Reserved strictly inside the bridge queues. It is consumed before a
-    // message can become visible to guest GetMessage/PeekMessage callers.
-    constexpr UINT InternalSentMessage = 0xffffffffu;
-    constexpr UINT InternalSentCallbackMessage = 0xfffffffeu;
     constexpr DWORD GroupBoxButtonStyle = 0x0007u;
     constexpr DWORD OwnerDrawStaticStyle = 0x000du;
     constexpr DWORD StaticTypeMask = 0x001fu;
@@ -65,6 +62,14 @@ namespace
     constexpr DWORD GuestIsmexSend = 0x00000001u;
     constexpr DWORD GuestIsmexNotify = 0x00000002u;
     constexpr DWORD GuestIsmexCallback = 0x00000004u;
+    constexpr UINT HotKeyModifiers = MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN;
+    constexpr UINT HotKeyNoRepeat = 0x4000u;
+    constexpr UINT GuestHotKeyMessage = 0x0312u;
+
+    UINT HotKeyScan(CorePhysicalKeyStatus status)
+    {
+        return (status.ScanCode & 0xffu) | (status.IsExtendedKey ? 0x100u : 0u);
+    }
 
     // The UWP partition omits these desktop USER32 declarations, but hook
     // callbacks in an x64 guest still consume their documented binary layout.
@@ -1219,6 +1224,8 @@ namespace
     constexpr UINT ListViewNotifyEndLabelEditW = static_cast<UINT>(-176); // LVN_ENDLABELEDITW
     constexpr UINT NotifyClick = static_cast<UINT>(-2); // NM_CLICK
     constexpr UINT NotifyDoubleClick = static_cast<UINT>(-3); // NM_DBLCLK
+    constexpr UINT NotifyRightDoubleClick = static_cast<UINT>(-6); // NM_RDBLCLK
+    constexpr UINT NotifyReleasedCapture = static_cast<UINT>(-16); // NM_RELEASEDCAPTURE
     constexpr BYTE ToolbarStateEnabled = 0x04;
     constexpr BYTE ToolbarStateChecked = 0x01;
     constexpr BYTE ToolbarStatePressed = 0x02;
@@ -1961,21 +1968,10 @@ namespace
         return result;
     }
 
-    LPARAM MousePosition(
-        int rootWidth,
-        int rootHeight,
-        int targetWidth,
-        int targetHeight,
-        int targetLeft,
-        int targetTop,
-        const Point& hostPosition,
-        Image^ image,
-        bool clampToTarget = true)
+    POINT MapHostPointerToGuestScreen(
+        int viewportWidth, int viewportHeight, POINT viewportOrigin,
+        const Point& hostPosition, Image^ image)
     {
-        const int hostWidth = (std::max)(1, rootWidth);
-        const int hostHeight = (std::max)(1, rootHeight);
-        const int width = (std::max)(1, targetWidth);
-        const int height = (std::max)(1, targetHeight);
         double x = hostPosition.X;
         double y = hostPosition.Y;
 
@@ -1993,12 +1989,12 @@ namespace
                     ? inverse->TransformPoint(hostPosition)
                     : hostPosition;
                 const double scale = (std::min)(
-                    image->ActualWidth / static_cast<double>(hostWidth),
-                    image->ActualHeight / static_cast<double>(hostHeight));
+                    image->ActualWidth / static_cast<double>(viewportWidth),
+                    image->ActualHeight / static_cast<double>(viewportHeight));
                 if (scale > 0.0)
                 {
-                    const double renderedWidth = static_cast<double>(hostWidth) * scale;
-                    const double renderedHeight = static_cast<double>(hostHeight) * scale;
+                    const double renderedWidth = viewportWidth * scale;
+                    const double renderedHeight = viewportHeight * scale;
                     // Convert the CoreWindow point all the way back into the
                     // Image's local coordinate space first.  Subtracting only
                     // the transformed origin mixes physical view coordinates
@@ -2015,20 +2011,23 @@ namespace
             }
         }
 
-        int pixelX = static_cast<int>(x) - targetLeft;
-        int pixelY = static_cast<int>(y) - targetTop;
-        if (clampToTarget)
+        const auto screenCoordinate = [](double pixel, LONG origin)
         {
-            pixelX = (std::max)(0, (std::min)(width - 1, pixelX));
-            pixelY = (std::max)(0, (std::min)(height - 1, pixelY));
-        }
-        else
-        {
-            pixelX = static_cast<int>(static_cast<short>(SignedCoordinateWord(pixelX)));
-            pixelY = static_cast<int>(static_cast<short>(SignedCoordinateWord(pixelY)));
-        }
-        return GuestAbi::MakeMouseLParam(
-            SignedCoordinateWord(pixelX), SignedCoordinateWord(pixelY));
+            if (!std::isfinite(pixel)) return origin;
+            const double screen = std::trunc(pixel) + origin;
+            return static_cast<LONG>(std::clamp(screen,
+                static_cast<double>((std::numeric_limits<LONG>::min)()),
+                static_cast<double>((std::numeric_limits<LONG>::max)())));
+        };
+        return {screenCoordinate(x, viewportOrigin.x), screenCoordinate(y, viewportOrigin.y)};
+    }
+
+    int PointerOffset(LONG screen, LONG origin)
+    {
+        const auto offset = static_cast<std::int64_t>(screen) - origin;
+        return static_cast<int>(std::clamp(offset,
+            static_cast<std::int64_t>((std::numeric_limits<int>::min)()),
+            static_cast<std::int64_t>((std::numeric_limits<int>::max)())));
     }
 
     WORD XButtonFromUpdate(PointerUpdateKind update)
@@ -2279,6 +2278,78 @@ struct GuestTimerState final
         }
 
         owner->PostGuestTimerMessage(found->second.window, found->second.timerId);
+    }
+};
+
+struct GuestMouseTrackingState final : std::enable_shared_from_this<GuestMouseTrackingState>
+{
+    std::mutex lock;
+    HWND window = nullptr;
+    LRESULT hit = GuestAbi::HtNowhere;
+    POINT screen{};
+    POINT client{};
+    WPARAM keys = 0;
+    DWORD flags = 0;
+    DWORD thread = 0;
+    DWORD hoverTime = 0;
+    POINT hoverAnchor{};
+    ULONGLONG deadline = 0;
+    std::uint64_t generation = 0;
+    std::weak_ptr<GuestMessageQueue> queue;
+    ThreadPoolTimer^ timer = nullptr;
+
+    ThreadPoolTimer^ StopHoverLocked()
+    {
+        ++generation;
+        flags &= ~GuestAbi::TrackHover;
+        ThreadPoolTimer^ previous = timer;
+        timer = nullptr;
+        return previous;
+    }
+
+    bool ArmHoverLocked(ULONGLONG milliseconds)
+    {
+        try
+        {
+            TimeSpan delay{};
+            delay.Duration = static_cast<INT64>(milliseconds) * 10000;
+            const std::weak_ptr<GuestMouseTrackingState> weak = shared_from_this();
+            const auto armedGeneration = ++generation;
+            timer = ThreadPoolTimer::CreateTimer(ref new TimerElapsedHandler(
+                [weak, armedGeneration](ThreadPoolTimer^)
+            {
+                if (const auto state = weak.lock()) state->DeliverHover(armedGeneration);
+            }), delay);
+            return timer != nullptr;
+        }
+        catch (...) { return false; }
+    }
+
+    void DeliverHover(std::uint64_t armedGeneration)
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (generation != armedGeneration || !(flags & GuestAbi::TrackHover)) return;
+        timer = nullptr;
+        const ULONGLONG now = GetTickCount64();
+        if (now < deadline && ArmHoverLocked(deadline - now)) return;
+
+        flags &= ~GuestAbi::TrackHover;
+        if (now < deadline) return;
+        const auto targetQueue = queue.lock();
+        if (!targetQueue) return;
+        const bool nonClient = hit != GuestAbi::HtClient;
+        const POINT point = nonClient ? screen : client;
+        try
+        {
+            targetQueue->Post(window, nonClient ? GuestAbi::WmNcMouseHover : GuestAbi::WmMouseHover,
+                nonClient ? static_cast<WPARAM>(hit) : keys,
+                GuestAbi::MakeMouseLParam(SignedCoordinateWord(point.x), SignedCoordinateWord(point.y)),
+                QS_POSTMESSAGE, screen);
+        }
+        catch (...)
+        {
+            RuntimeDiagnostics::Record(L"INPUT: mouse hover delivery failed.");
+        }
     }
 };
 }
@@ -2655,6 +2726,7 @@ struct GuestWindowManager::WindowClass final
     std::wstring menuResourceName;
     ULONG_PTR menuResourceAtom = 0;
     GuestAbi::WndProc procedure = nullptr;
+    bool unicode = true;
     HINSTANCE instance = nullptr;
     HINSTANCE registrationScope = nullptr;
     HICON icon = nullptr;
@@ -2751,8 +2823,6 @@ struct GuestWindowManager::WindowRecord final
     int listViewEditItem = -1;
     std::wstring listViewEditText;
     size_t listViewEditCaret = 0;
-    std::chrono::steady_clock::time_point listViewLastClick = {};
-    int listViewLastClickItem = -1;
     std::vector<int> toolbarCommands;
     std::vector<int> toolbarBitmaps;
     std::vector<BYTE> toolbarButtonStates;
@@ -2829,9 +2899,8 @@ struct GuestWindowManager::WindowRecord final
     bool visible = false;
     bool enabled = true;
     bool invalidated = false;
-    bool paintPosted = false;
+    std::uint64_t paintValidationSerial = 0;
     bool erasePending = false;
-    bool internalPaintPending = false;
     bool paintActive = false;
     MiniGdi::Region updateRegion;
     MiniGdi::GdiContext::ClipSelection paintPreviousClip;
@@ -2870,7 +2939,8 @@ struct GuestWindowManager::SentMessageRecord final
 GuestWindowManager::GuestWindowManager(CoreWindow^ coreWindow, Panel^ surfaceHost)
     : m_coreWindow(coreWindow),
       m_dispatcher(coreWindow ? coreWindow->Dispatcher : nullptr),
-      m_timers(std::make_shared<GuestTimerState>())
+      m_timers(std::make_shared<GuestTimerState>()),
+      m_mouseTracking(std::make_shared<GuestMouseTrackingState>())
 {
     if (!coreWindow || !surfaceHost)
     {
@@ -2966,6 +3036,22 @@ GuestWindowManager::GuestWindowManager(CoreWindow^ coreWindow, Panel^ surfaceHos
         }
         catch (Exception^ error) { RuntimeDiagnostics::Record(L"HOST INPUT EXCEPTION: PointerWheelChanged HRESULT " + std::to_wstring(static_cast<unsigned long>(error->HResult)) + L"."); }
         catch (...) { RuntimeDiagnostics::Record(L"HOST INPUT EXCEPTION: PointerWheelChanged raised an unknown exception."); }
+    });
+    m_pointerExitedToken = coreWindow->PointerExited += ref new TypedEventHandler<CoreWindow^, PointerEventArgs^>(
+        [callbacks](CoreWindow^, PointerEventArgs^ args)
+    {
+        try
+        {
+            std::lock_guard<std::mutex> guard(callbacks->lock);
+            const auto point = args ? args->CurrentPoint : nullptr;
+            if (callbacks->owner && point && point->PointerDevice &&
+                point->PointerDevice->PointerDeviceType == PointerDeviceType::Mouse)
+            {
+                const POINT screen = callbacks->owner->UpdateGuestPointerPosition(point->Position);
+                callbacks->owner->UpdateTrackedPointer(nullptr, GuestAbi::HtNowhere, 0, screen, {});
+            }
+        }
+        catch (...) { RuntimeDiagnostics::Record(L"HOST INPUT EXCEPTION: PointerExited failed."); }
     });
     m_keyDownToken = coreWindow->KeyDown += ref new TypedEventHandler<CoreWindow^, KeyEventArgs^>(
         [callbacks](CoreWindow^, KeyEventArgs^ args)
@@ -3115,6 +3201,7 @@ void GuestWindowManager::Activate()
         m_messageQueues.clear();
     }
     MessageQueueForThread(BridgeGetCurrentThreadId(), true);
+    RecordGuestPointerPosition(ViewportOrigin());
     m_focusWindow.store(0);
     const auto timers = m_timers;
     if (timers)
@@ -3166,6 +3253,12 @@ void GuestWindowManager::Deactivate()
     m_focusWindow.store(0);
     m_captureWindow.store(0);
     StopGuestTimers();
+    ClearTrackedPointer();
+    {
+        std::lock_guard<std::mutex> guard(m_hotKeyLock);
+        m_hotKeys.clear();
+    }
+    m_suppressedHotKeyScan.store(NoHotKeyScan);
     std::vector<std::shared_ptr<SentMessageRecord>> pendingSends;
     {
         std::lock_guard<std::mutex> guard(m_sentMessagesLock);
@@ -3246,9 +3339,11 @@ void GuestWindowManager::Deactivate()
     }
 }
 
-ATOM GuestWindowManager::RegisterGuestClass(const GuestAbi::WndClassExW* windowClass, DWORD* win32Error)
+ATOM GuestWindowManager::RegisterGuestClass(const GuestAbi::WndClassExW* windowClass, DWORD* win32Error,
+    bool unicode)
 {
     if (!windowClass || windowClass->cbSize < sizeof(GuestAbi::WndClassExW) || !windowClass->lpszClassName ||
+        IsAtomPointer(windowClass->lpszClassName) ||
         !windowClass->lpfnWndProc || windowClass->cbClsExtra < 0 || windowClass->cbWndExtra < 0 ||
         windowClass->cbWndExtra > MaximumWindowExtraBytes ||
         windowClass->cbClsExtra > MaximumWindowExtraBytes)
@@ -3291,6 +3386,7 @@ ATOM GuestWindowManager::RegisterGuestClass(const GuestAbi::WndClassExW* windowC
         }
     }
     registered->procedure = windowClass->lpfnWndProc;
+    registered->unicode = unicode;
     registered->instance = windowClass->hInstance;
     registered->registrationScope = classScope;
     registered->icon = windowClass->hIcon;
@@ -3319,6 +3415,14 @@ ATOM GuestWindowManager::RegisterGuestClass(const GuestAbi::WndClassExW* windowC
     m_classesByAtom.emplace(registered->atom, registered);
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return registered->atom;
+}
+
+BOOL GuestWindowManager::IsGuestWindowUnicode(HWND window) const
+{
+    const auto record = FindWindow(window);
+    if (!record) return FALSE;
+    std::lock_guard<std::mutex> guard(record->lock);
+    return !record->destroyed && record->windowClass && record->windowClass->unicode;
 }
 
 ATOM GuestWindowManager::RegisterGuestClass(const GuestAbi::WndClassW* windowClass, DWORD* win32Error)
@@ -3534,6 +3638,8 @@ HWND GuestWindowManager::CreateGuestWindow(
         registered->name = Lowercase(className);
         registered->background = BuiltinControlBackground(builtinKind);
         registered->builtinKind = builtinKind;
+        if (builtinKind == BuiltinControlKind::ListView)
+            registered->style |= GuestAbi::ClassDoubleClicks;
     }
     if (parent && !IsGuestWindow(parent))
     {
@@ -3644,6 +3750,7 @@ HWND GuestWindowManager::CreateGuestWindow(
         window->zOrder = parent ? m_nextChildBottomZOrder-- : m_nextZOrder++;
         m_windows.emplace(token, window);
     }
+    if (parent) InvalidateGuestMessageWindowFilters();
 
     // CreateWindowEx associates a top-level window with either the supplied
     // menu handle or the menu resource declared in its WNDCLASS.  The old
@@ -3888,6 +3995,7 @@ void GuestWindowManager::LayoutGuestRebar(HWND rebar)
     availableWidth = (std::max)(1, availableWidth);
     availableHeight = (std::max)(1, availableHeight);
 
+    bool reparented = false;
     for (auto& band : bands)
     {
         if (!band.child)
@@ -3898,6 +4006,7 @@ void GuestWindowManager::LayoutGuestRebar(HWND rebar)
         if (child)
         {
             std::lock_guard<std::mutex> childGuard(child->lock);
+            reparented |= child->parent != rebar;
             child->parent = rebar;
             band.naturalWidth = child->surface.Width();
             band.naturalHeight = child->surface.Height();
@@ -3929,6 +4038,8 @@ void GuestWindowManager::LayoutGuestRebar(HWND rebar)
                 &ignored);
         }
     }
+
+    if (reparented) InvalidateGuestMessageWindowFilters();
 
     int rowTop = 0;
     size_t first = 0;
@@ -4239,6 +4350,85 @@ bool GuestWindowManager::WouldCreateParentCycle(HWND window, HWND proposedParent
     return false;
 }
 
+namespace
+{
+    LPCSTR EncodeWindowText(LPCWSTR source, std::string& encoded)
+    {
+        if (reinterpret_cast<ULONG_PTR>(source) <= 0xffff)
+            return reinterpret_cast<LPCSTR>(source);
+        const int required = ::WideCharToMultiByte(GuestAnsiCodePage, 0, source, -1,
+            nullptr, 0, nullptr, nullptr);
+        if (!required) return nullptr;
+        encoded.resize(static_cast<size_t>(required));
+        return ::WideCharToMultiByte(GuestAnsiCodePage, 0, source, -1, encoded.data(), required,
+            nullptr, nullptr) ? encoded.c_str() : nullptr;
+    }
+
+    LRESULT InvokeAnsiWindowProcedure(GuestAbi::WndProc procedure, HWND window, UINT message,
+        WPARAM wParam, LPARAM lParam, DWORD* exception)
+    {
+        const auto invoke = [&](WPARAM argument, LPARAM parameter)
+        {
+            return InvokeGuestWindowProcedure(procedure, window, message, argument, parameter, exception);
+        };
+        switch (message)
+        {
+        case GuestAbi::WmNcCreate:
+        case GuestAbi::WmCreate:
+        {
+            GuestAbi::CreateStructW wide{};
+            if (!TryReadGuestValue(reinterpret_cast<const GuestAbi::CreateStructW*>(lParam), &wide))
+                return message == GuestAbi::WmCreate ? -1 : FALSE;
+            GuestAbi::CreateStructA ansi{};
+            std::memcpy(&ansi, &wide, sizeof(ansi));
+            std::string name, className;
+            ansi.lpszName = EncodeWindowText(wide.lpszName, name);
+            ansi.lpszClass = EncodeWindowText(wide.lpszClass, className);
+            if ((wide.lpszName && !ansi.lpszName) || (wide.lpszClass && !ansi.lpszClass))
+                return message == GuestAbi::WmCreate ? -1 : FALSE;
+            return invoke(wParam, reinterpret_cast<LPARAM>(&ansi));
+        }
+        case GuestAbi::WmSetText:
+        {
+            std::string text;
+            const LPCSTR encoded = EncodeWindowText(reinterpret_cast<LPCWSTR>(lParam), text);
+            if (lParam && !encoded) return FALSE;
+            return invoke(wParam, reinterpret_cast<LPARAM>(encoded));
+        }
+        case GuestAbi::WmGetText:
+        {
+            constexpr WPARAM MaxCapacity = MaximumBuiltinControlTextLength + 1;
+            const auto capacity = static_cast<int>((std::min)(wParam, MaxCapacity));
+            if (!lParam || !capacity) return 0;
+            std::vector<char> text(static_cast<size_t>(capacity));
+            const LRESULT copied = invoke(capacity, reinterpret_cast<LPARAM>(text.data()));
+            auto* output = reinterpret_cast<LPWSTR>(lParam);
+            text.back() = '\0';
+            if (*exception || copied <= 0)
+            {
+                *output = L'\0';
+                return 0;
+            }
+            const int written = ::MultiByteToWideChar(GuestAnsiCodePage, 0, text.data(), -1, output, capacity);
+            if (!written) *output = L'\0';
+            return written ? written - 1 : 0;
+        }
+        case WM_CHAR:
+        case WM_DEADCHAR:
+        case WM_SYSCHAR:
+        case WM_SYSDEADCHAR:
+        {
+            const wchar_t character = static_cast<wchar_t>(wParam);
+            char encoded = '?';
+            ::WideCharToMultiByte(GuestAnsiCodePage, 0, &character, 1, &encoded, 1, nullptr, nullptr);
+            return invoke((wParam & ~WPARAM{0xffff}) | static_cast<unsigned char>(encoded), lParam);
+        }
+        default:
+            return invoke(wParam, lParam);
+        }
+    }
+}
+
 LRESULT GuestWindowManager::CallWindowProcedure(const std::shared_ptr<WindowRecord>& window, UINT message, WPARAM wParam, LPARAM lParam)
 {
     if (!window)
@@ -4250,6 +4440,8 @@ LRESULT GuestWindowManager::CallWindowProcedure(const std::shared_ptr<WindowReco
     HWND handle = nullptr;
     BuiltinControlKind builtinKind = BuiltinControlKind::None;
     DWORD targetThreadId = 0;
+    bool unicode = true;
+    std::uint64_t paintValidationSerial = 0;
     std::wstring className;
     {
         std::lock_guard<std::mutex> guard(window->lock);
@@ -4258,8 +4450,10 @@ LRESULT GuestWindowManager::CallWindowProcedure(const std::shared_ptr<WindowReco
         procedure = window->procedure;
         handle = window->handle;
         targetThreadId = window->threadId;
+        paintValidationSerial = window->paintValidationSerial;
         if (window->windowClass)
         {
+            unicode = window->windowClass->unicode;
             builtinKind = window->windowClass->builtinKind;
             className = window->windowClass->displayName;
         }
@@ -4291,7 +4485,7 @@ LRESULT GuestWindowManager::CallWindowProcedure(const std::shared_ptr<WindowReco
 
         GuestWindowDispatchScope dispatchScope(handle, message, procedure);
         DWORD guestException = ERROR_SUCCESS;
-        const LRESULT result = InvokeGuestWindowProcedure(
+        const LRESULT result = (unicode ? InvokeGuestWindowProcedure : InvokeAnsiWindowProcedure)(
             procedure,
             handle,
             message,
@@ -4312,6 +4506,7 @@ LRESULT GuestWindowManager::CallWindowProcedure(const std::shared_ptr<WindowReco
         {
             bool paintActive = false;
             bool paintStillPending = false;
+            bool validatedDuringPaint = false;
             int surfaceWidth = 0;
             int surfaceHeight = 0;
             HWND paintParent = nullptr;
@@ -4323,8 +4518,8 @@ LRESULT GuestWindowManager::CallWindowProcedure(const std::shared_ptr<WindowReco
             {
                 std::lock_guard<std::mutex> guard(window->lock);
                 paintActive = window->paintActive;
-                paintStillPending = window->invalidated ||
-                    window->internalPaintPending;
+                paintStillPending = window->invalidated;
+                validatedDuringPaint = window->paintValidationSerial != paintValidationSerial;
                 surfaceWidth = window->surface.Width();
                 surfaceHeight = window->surface.Height();
                 paintParent = window->parent;
@@ -4369,7 +4564,7 @@ LRESULT GuestWindowManager::CallWindowProcedure(const std::shared_ptr<WindowReco
             // their own procedure. ComboBoxEx is the exception in this bridge:
             // its guest procedure consumes WM_PAINT but has no host drawing
             // target, so the retained ComboBox renderer must supply its field.
-            const bool needsBuiltinFallback = paintStillPending ||
+            const bool needsBuiltinFallback = (paintStillPending && !validatedDuringPaint) ||
                 builtinKind == BuiltinControlKind::ComboBox;
             if (needsBuiltinFallback && !paintActive)
             {
@@ -4547,6 +4742,9 @@ BOOL GuestWindowManager::DestroyGuestWindow(HWND window, DWORD* win32Error)
     // lock. Removing its entries before ClearForWindow below ensures it cannot
     // append a WM_TIMER after this HWND has been torn down.
     CancelGuestTimersForWindow(window);
+    ClearTrackedPointer(window);
+    RemoveGuestHotKeys(window, 0);
+    ClearGuestClipboardAssociations(window, 0);
     ClearGuestCaptureForSubtree(window);
     ClearGuestFocusForSubtree(window);
     ClearGuestForegroundForSubtree(window);
@@ -4560,6 +4758,7 @@ BOOL GuestWindowManager::DestroyGuestWindow(HWND window, DWORD* win32Error)
         std::lock_guard<std::mutex> guard(m_windowsLock);
         m_windows.erase(reinterpret_cast<ULONG_PTR>(window));
     }
+    InvalidateGuestMessageWindowFilters();
     if (owner && IsGuestWindowVisibleInternal(owner) &&
         IsGuestWindowEnabledInternal(owner))
     {
@@ -5248,10 +5447,14 @@ void GuestWindowManager::DestroyGuestWindowsForProcess(
     {
         DetachSwapChainPanel(m_presentation, victim->handle);
         CancelGuestTimersForWindow(victim->handle);
+        ClearTrackedPointer(victim->handle);
+        RemoveGuestHotKeys(victim->handle, 0);
+        ClearGuestClipboardAssociations(victim->handle, 0);
         if (const auto queue = MessageQueueForThread(victim->threadId, false))
             queue->ClearForWindow(victim->handle);
         m_gdi.DestroyDc(victim->dc);
     }
+    if (!victims.empty()) InvalidateGuestMessageWindowFilters();
 
     const auto clearOwnedAtomic = [&victimHandles](std::atomic<ULONG_PTR>& value)
     {
@@ -5632,19 +5835,13 @@ HWND GuestWindowManager::FindGuestWindowEx(HWND parent, HWND after, LPCWSTR clas
         }
         const auto record = FindWindow(candidate);
         if (!record) continue;
-        std::wstring candidateClass;
-        std::wstring candidateTitle;
-        {
-            std::lock_guard<std::mutex> guard(record->lock);
-            if (record->destroyed) continue;
-            candidateClass = record->windowClass ? record->windowClass->name : L"";
-            candidateTitle = record->title;
-        }
+        std::lock_guard<std::mutex> guard(record->lock);
+        if (record->destroyed) continue;
         const bool classMatches = !className ||
-            (reinterpret_cast<ULONG_PTR>(className) <= 0xffff
-                ? record->windowClass && record->windowClass->atom == LOWORD(reinterpret_cast<ULONG_PTR>(className))
-                : _wcsicmp(candidateClass.c_str(), className) == 0);
-        if (classMatches && (!title || candidateTitle == title))
+            (record->windowClass && (reinterpret_cast<ULONG_PTR>(className) <= 0xffff
+                ? record->windowClass->atom == LOWORD(reinterpret_cast<ULONG_PTR>(className))
+                : _wcsicmp(record->windowClass->name.c_str(), className) == 0));
+        if (classMatches && (!title || _wcsicmp(record->title.c_str(), title) == 0))
         {
             SetWin32Error(win32Error, ERROR_SUCCESS);
             return candidate;
@@ -5719,6 +5916,7 @@ HWND GuestWindowManager::SetGuestParent(HWND window, HWND parent, DWORD* win32Er
         if (parent) record->style |= WS_CHILD;
         else record->style &= ~WS_CHILD;
     }
+    if (previous != parent) InvalidateGuestMessageWindowFilters();
     RECT bounds{};
     GetGuestWindowRect(window, &bounds, nullptr);
     InvalidateGuestRect(window, nullptr, TRUE, nullptr);
@@ -7451,6 +7649,9 @@ LONG_PTR GuestWindowManager::SetGuestWindowLongPtr(HWND window, int index, LONG_
         }
     }
 
+    if (index == GuestAbi::GwlpHwndParent && previous != value)
+        InvalidateGuestMessageWindowFilters();
+
     if (styleChanged)
     {
         // SetWindowLongPtr does not synthesize WM_SHOWWINDOW or WM_ENABLE on
@@ -7610,11 +7811,11 @@ BOOL GuestWindowManager::SetGuestWindowPos(
             m_gdi.ResetClip(record->dc);
             // A damage rectangle expressed against the old surface cannot be
             // reused after resize. The normal full invalidation below creates
-            // a fresh client-sized update region and leaves any old queued
-            // WM_PAINT harmlessly coalesced.
+            // a fresh client-sized update region.
             record->invalidated = false;
             record->erasePending = false;
             record->updateRegion = MiniGdi::Region{};
+            ChangeQueuedPaintLocked(*record, 0, GuestPaintDirty);
             changedSize = true;
         }
 
@@ -8167,6 +8368,13 @@ LRESULT GuestWindowManager::DefaultNonClientProcedure(
             GuestAbi::ScClose, lParam, nullptr);
         return 0;
     }
+    if (message == WM_NCLBUTTONDBLCLK && wParam == GuestAbi::HtCaption &&
+        !child && (style & WS_MAXIMIZEBOX))
+    {
+        return SendGuestMessage(window->handle, GuestAbi::WmSysCommand,
+            (style & GuestAbi::WindowStyleMaximized) ? GuestAbi::ScRestore : GuestAbi::ScMaximize,
+            lParam, nullptr);
+    }
     if (message == GuestAbi::WmNcLButtonDown ||
         message == GuestAbi::WmNcLButtonUp ||
         message == GuestAbi::WmNcMouseMove ||
@@ -8417,6 +8625,83 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
 
     const bool textEditor = controlKind == BuiltinControlKind::Edit ||
         controlKind == BuiltinControlKind::ComboBox;
+    if (controlKind == BuiltinControlKind::Edit && message == GuestAbi::WmKeyDown &&
+        (MouseInput().GetKeyState(VK_CONTROL) & 0x8000) &&
+        !(MouseInput().GetKeyState(VK_MENU) & 0x8000))
+    {
+        const UINT command = wParam == 'C' ? WM_COPY : wParam == 'X' ? WM_CUT :
+            wParam == 'V' ? WM_PASTE : 0;
+        if (command) return CallWindowProcedure(window, command, 0, 0);
+    }
+    if (controlKind == BuiltinControlKind::Edit &&
+        (message == WM_COPY || message == WM_CUT || message == WM_PASTE || message == WM_CLEAR))
+    {
+        std::wstring selection;
+        DWORD style = 0;
+        {
+            std::lock_guard<std::mutex> guard(window->lock);
+            if (window->destroyed) return 0;
+            style = window->style;
+            if (message != WM_COPY && (style & GuestAbi::EsReadOnly)) return 0;
+            if (message == WM_COPY || message == WM_CUT)
+            {
+                if (window->editPasswordCharacter || (style & GuestAbi::EsPassword)) return 0;
+                const auto start = (std::min)(window->title.size(),
+                    (std::min)(window->editSelectionAnchor, window->editSelectionEnd));
+                const auto end = (std::min)(window->title.size(),
+                    (std::max)(window->editSelectionAnchor, window->editSelectionEnd));
+                if (start == end) return 0;
+                selection = window->title.substr(start, end - start);
+            }
+        }
+
+        if (message == WM_COPY || message == WM_CUT)
+        {
+            const size_t bytes = (selection.size() + 1) * sizeof(wchar_t);
+            const HGLOBAL memory = BridgeGlobalAlloc(0, bytes);
+            if (!memory) return 0;
+            std::memcpy(memory, selection.c_str(), bytes);
+            bool transferred = false;
+            if (BridgeOpenClipboard(window->handle))
+            {
+                transferred = BridgeEmptyClipboard() && BridgeSetClipboardData(CF_UNICODETEXT, memory);
+                BridgeCloseClipboard();
+            }
+            if (!transferred) BridgeGlobalFree(memory);
+            if (!transferred || message == WM_COPY) return 0;
+        }
+        std::wstring pasted;
+        if (message == WM_PASTE)
+        {
+            if (!BridgeOpenClipboard(window->handle)) return 0;
+            const auto memory = static_cast<HGLOBAL>(BridgeGetClipboardData(CF_UNICODETEXT));
+            const auto text = static_cast<const wchar_t*>(memory);
+            const auto length = memory ? BridgeGlobalSize(memory) / sizeof(wchar_t) : 0;
+            try
+            {
+                if (length)
+                {
+                    const auto end = std::wmemchr(text, L'\0', length);
+                    pasted.assign(text, end ? end : text + length);
+                }
+            }
+            catch (const std::bad_alloc&)
+            {
+                BridgeCloseClipboard();
+                return 0;
+            }
+            BridgeCloseClipboard();
+            if (!length) return 0;
+            if (!(style & GuestAbi::EsMultiline))
+            {
+                const auto lineEnd = pasted.find_first_of(L"\r\n");
+                if (lineEnd != std::wstring::npos) pasted.resize(lineEnd);
+            }
+        }
+        BuiltinControlProcedure(window, EditReplaceSelection, TRUE,
+            reinterpret_cast<LPARAM>(pasted.c_str()));
+        return 0;
+    }
     if (controlKind == BuiltinControlKind::Edit && message == EditGetHandle)
     {
         std::lock_guard<std::mutex> guard(window->lock);
@@ -12302,6 +12587,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
     case GuestAbi::WmNcMouseMove:
     case GuestAbi::WmNcLButtonDown:
     case GuestAbi::WmNcLButtonUp:
+    case WM_NCLBUTTONDBLCLK:
     case GuestAbi::WmNcRButtonDown:
     case GuestAbi::WmNcRButtonUp:
     case GuestAbi::WmNcMButtonDown:
@@ -15413,7 +15699,8 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
 
     case BuiltinControlKind::ListView:
     {
-        const auto notifyOwner = [this, window](UINT code, int item, UINT oldState, UINT newState, UINT changed, POINT point)
+        const auto notifyOwner = [this, window](UINT code, int item, UINT oldState, UINT newState,
+            UINT changed, POINT point, int subItem = 0, UINT keyFlags = 0)
         {
             HWND parent = nullptr;
             HWND handle = nullptr;
@@ -15442,11 +15729,13 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             notification.header.identifier = controlId;
             notification.header.code = code;
             notification.item = item;
+            notification.subItem = subItem;
             notification.newState = newState;
             notification.oldState = oldState;
             notification.changed = changed;
             notification.action = point;
             notification.itemData = itemData;
+            notification.keyFlags = keyFlags;
             SendGuestMessage(
                 parent,
                 GuestAbi::WmNotify,
@@ -15535,6 +15824,24 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             if (changed) invalidate();
             return 0;
         }
+        case GuestAbi::WmLButtonDoubleClick:
+        case WM_RBUTTONDBLCLK:
+        {
+            notifyOwner(NotifyReleasedCapture, -1, 0, 0, 0, POINT{});
+            GuestListViewHitTestInfo hit{};
+            hit.item = -1;
+            hit.point = { static_cast<SHORT>(LOWORD(lParam)), static_cast<SHORT>(HIWORD(lParam)) };
+            BuiltinControlProcedure(window, ListViewHitTest, 0, reinterpret_cast<LPARAM>(&hit));
+            const UINT keys = ((wParam & GuestAbi::MkControl) ? 0x0002u : 0) |
+                ((wParam & GuestAbi::MkShift) ? 0x0004u : 0); // LVKF_CONTROL / LVKF_SHIFT
+            const bool left = message == GuestAbi::WmLButtonDoubleClick;
+            notifyOwner(left ? NotifyDoubleClick : NotifyRightDoubleClick,
+                hit.item, 0, 0, 0, hit.point, hit.subItem, keys);
+            if (left && hit.item >= 0)
+                notifyOwner(ListViewNotifyItemActivate, hit.item, 0, ListViewStateSelected,
+                    ListViewStateSelected, hit.point, hit.subItem, keys);
+            return 0;
+        }
         case GuestAbi::WmLButtonDown:
         {
             bool wasEditing = false;
@@ -15547,7 +15854,6 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             const int y = static_cast<int>(static_cast<WORD>((static_cast<ULONG_PTR>(lParam) >> 16) & 0xffff));
             HWND handle = nullptr;
             bool changed = false;
-            bool activate = false;
             bool checkChanged = false;
             bool selected = false;
             std::vector<int> deselected;
@@ -15617,11 +15923,6 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                         checkChanged = true;
                         changed = true;
                     }
-                    const auto now = std::chrono::steady_clock::now();
-                    activate = !toggle && !range && window->listViewLastClickItem == item &&
-                        now - window->listViewLastClick <= std::chrono::milliseconds(500);
-                    window->listViewLastClick = now;
-                    window->listViewLastClickItem = item;
                     handle = window->handle;
                 }
             }
@@ -15656,12 +15957,6 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             if (checkChanged)
                 notifyOwner(ListViewNotifyItemChanged, item, oldCheckState,
                     newCheckState, ListViewStateImageMask, POINT{ x, y });
-            if (activate)
-            {
-                notifyOwner(NotifyDoubleClick, item, 0, 0, 0, POINT{ x, y });
-                notifyOwner(ListViewNotifyItemActivate, item, 0, ListViewStateSelected,
-                    ListViewStateSelected, POINT{ x, y });
-            }
             return 0;
         }
         case GuestAbi::WmLButtonUp:
@@ -16352,6 +16647,20 @@ LRESULT GuestWindowManager::DefaultGuestWindowProcedure(HWND window, UINT messag
 
     switch (message)
     {
+    case GuestAbi::WmGetTextLength:
+        return GetGuestWindowTextLength(window, nullptr);
+    case GuestAbi::WmGetText:
+        return GetGuestWindowText(window, reinterpret_cast<LPWSTR>(lParam),
+            static_cast<int>((std::min)(wParam, static_cast<WPARAM>((std::numeric_limits<int>::max)()))), nullptr);
+    case GuestAbi::WmSetText:
+    {
+        if (!record) return FALSE;
+        const auto text = reinterpret_cast<LPCWSTR>(lParam);
+        std::lock_guard<std::mutex> guard(record->lock);
+        if (record->destroyed) return FALSE;
+        record->title = text ? text : L"";
+        return TRUE;
+    }
     case GuestAbi::WmNcCreate:
         return TRUE;
     case GuestAbi::WmNcCalcSize:
@@ -16361,6 +16670,7 @@ LRESULT GuestWindowManager::DefaultGuestWindowProcedure(HWND window, UINT messag
     case GuestAbi::WmNcMouseMove:
     case GuestAbi::WmNcLButtonDown:
     case GuestAbi::WmNcLButtonUp:
+    case WM_NCLBUTTONDBLCLK:
     case GuestAbi::WmNcRButtonDown:
     case GuestAbi::WmNcRButtonUp:
     case GuestAbi::WmNcMButtonDown:
@@ -16498,8 +16808,7 @@ void GuestWindowManager::DispatchSentMessageToken(ULONG_PTR token)
     if (sent->callback)
     {
         const auto callbackQueue = MessageQueueForThread(sent->senderThread, false);
-        if (callbackQueue && callbackQueue->Post(nullptr, InternalSentCallbackMessage,
-            static_cast<WPARAM>(token), 0)) return;
+        if (callbackQueue && callbackQueue->EnqueueSend({token, true})) return;
     }
     if (sent->autoRelease)
     {
@@ -16526,23 +16835,321 @@ void GuestWindowManager::DispatchSentCallbackToken(ULONG_PTR token)
 bool GuestWindowManager::DispatchOneSentMessage(DWORD threadId)
 {
     const auto queue = MessageQueueForThread(threadId, false);
-    if (!queue) return false;
-    GuestAbi::Message internal{};
-    const HWND threadOnly = reinterpret_cast<HWND>(static_cast<LONG_PTR>(-1));
-    if (queue->Peek(&internal, threadOnly, InternalSentMessage,
-        InternalSentMessage, GuestAbi::PeekRemove))
-        DispatchSentMessageToken(static_cast<ULONG_PTR>(internal.wParam));
-    else if (queue->Peek(&internal, threadOnly, InternalSentCallbackMessage,
-        InternalSentCallbackMessage, GuestAbi::PeekRemove))
-        DispatchSentCallbackToken(static_cast<ULONG_PTR>(internal.wParam));
-    else return false;
+    GuestSentMessage work{};
+    if (!queue || !queue->TakeSend(work)) return false;
+    DispatchSentWork(work);
     return true;
 }
 
+void GuestWindowManager::DispatchSentWork(const GuestSentMessage& work)
+{
+    if (work.callback) DispatchSentCallbackToken(work.token);
+    else DispatchSentMessageToken(work.token);
+}
+
+POINT GuestWindowManager::GuestPointerPosition() const
+{
+    const auto packed = m_guestPointerPosition.load(std::memory_order_relaxed);
+    return {static_cast<LONG>(packed), static_cast<LONG>(packed >> 32)};
+}
+
+UINT GuestWindowManager::GuestDoubleClickTime() const
+{
+    return m_doubleClickTime.load(std::memory_order_relaxed);
+}
+
+void GuestWindowManager::SetGuestDoubleClickTime(UINT milliseconds)
+{
+    m_doubleClickTime.store(milliseconds
+        ? (std::min)(milliseconds, GuestAbi::MaximumDoubleClickTime)
+        : GuestAbi::DefaultDoubleClickTime, std::memory_order_relaxed);
+}
+
+void GuestWindowManager::RecordGuestPointerPosition(POINT position)
+{
+    const auto packed = static_cast<std::uint64_t>(static_cast<DWORD>(position.x)) |
+        (static_cast<std::uint64_t>(static_cast<DWORD>(position.y)) << 32);
+    m_guestPointerPosition.store(packed, std::memory_order_relaxed);
+}
+
+POINT GuestWindowManager::UpdateGuestPointerPosition(Point hostPosition)
+{
+    const POINT position = MapHostPointerToGuestScreen(
+        (std::max)(1, m_viewportWidth.load()), (std::max)(1, m_viewportHeight.load()),
+        ViewportOrigin(), hostPosition, m_surfaceImage.Get());
+    RecordGuestPointerPosition(position);
+    return position;
+}
+
+void GuestWindowManager::SetInputEnabled(bool enabled)
+{
+    m_inputEnabled.store(enabled);
+    if (!enabled)
+    {
+        m_suppressedHotKeyScan.store(NoHotKeyScan);
+        ClearTrackedPointer();
+    }
+}
+
+BOOL GuestWindowManager::RegisterGuestHotKey(
+    HWND window, int id, UINT modifiers, UINT key, DWORD* win32Error)
+{
+    if (!key || key > 0xffu || key == VK_PACKET || (modifiers & ~(HotKeyModifiers | HotKeyNoRepeat)))
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
+    const DWORD thread = BridgeGetCurrentThreadId();
+    const auto record = window ? FindWindow(window) : nullptr;
+    std::unique_lock<std::mutex> windowGuard;
+    if (window)
+    {
+        if (record) windowGuard = std::unique_lock<std::mutex>(record->lock);
+        if (!record || record->destroyed)
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+            return FALSE;
+        }
+        if (record->threadId != thread)
+        {
+            SetWin32Error(win32Error, ERROR_WINDOW_OF_OTHER_THREAD);
+            return FALSE;
+        }
+    }
+
+    const auto queue = MessageQueueForThread(thread, true);
+    if (!queue)
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    std::lock_guard<std::mutex> guard(m_hotKeyLock);
+    if (!m_active.load())
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
+    const auto duplicate = std::find_if(m_hotKeys.begin(), m_hotKeys.end(),
+        [key, modifiers](const GuestHotKey& entry)
+        {
+            return entry.key == key && ((entry.modifiers ^ modifiers) & HotKeyModifiers) == 0;
+        });
+    if (duplicate != m_hotKeys.end())
+    {
+        SetWin32Error(win32Error, ERROR_HOTKEY_ALREADY_REGISTERED);
+        return FALSE;
+    }
+    try
+    {
+        m_hotKeys.push_back({window, thread, id, modifiers, key, queue});
+    }
+    catch (const std::bad_alloc&)
+    {
+        SetWin32Error(win32Error, ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+BOOL GuestWindowManager::UnregisterGuestHotKey(HWND window, int id, DWORD* win32Error)
+{
+    const DWORD thread = BridgeGetCurrentThreadId();
+    if (window)
+    {
+        const DWORD owner = GetGuestWindowThreadId(window, win32Error);
+        if (!owner) return FALSE;
+        if (owner != thread)
+        {
+            SetWin32Error(win32Error, ERROR_WINDOW_OF_OTHER_THREAD);
+            return FALSE;
+        }
+    }
+    std::lock_guard<std::mutex> guard(m_hotKeyLock);
+    const auto removed = std::remove_if(m_hotKeys.begin(), m_hotKeys.end(),
+        [window, thread, id](const GuestHotKey& entry)
+        {
+            return entry.window == window && entry.thread == thread && entry.id == id;
+        });
+    if (removed == m_hotKeys.end())
+    {
+        SetWin32Error(win32Error, ERROR_HOTKEY_NOT_REGISTERED);
+        return FALSE;
+    }
+    m_hotKeys.erase(removed, m_hotKeys.end());
+    return TRUE;
+}
+
+void GuestWindowManager::RemoveGuestHotKeys(HWND window, DWORD thread)
+{
+    std::lock_guard<std::mutex> guard(m_hotKeyLock);
+    m_hotKeys.erase(std::remove_if(m_hotKeys.begin(), m_hotKeys.end(),
+        [window, thread](const GuestHotKey& entry)
+        {
+            return window ? entry.window == window : entry.thread == thread;
+        }), m_hotKeys.end());
+}
+
+bool GuestWindowManager::PostMatchingHotKey(UINT key, bool repeated, bool altDown)
+{
+    const auto down = [](int virtualKey) { return (MouseInput().GetKeyState(virtualKey) & 0x8000) != 0; };
+    UINT modifiers = 0;
+    if (altDown || down(VK_MENU)) modifiers |= MOD_ALT;
+    if (down(VK_CONTROL)) modifiers |= MOD_CONTROL;
+    if (down(VK_SHIFT)) modifiers |= MOD_SHIFT;
+    if (down(VK_LWIN) || down(VK_RWIN)) modifiers |= MOD_WIN;
+
+    std::lock_guard<std::mutex> guard(m_hotKeyLock);
+    const auto entry = std::find_if(m_hotKeys.begin(), m_hotKeys.end(),
+        [key, modifiers](const GuestHotKey& candidate)
+        {
+            return candidate.key == key && (candidate.modifiers & HotKeyModifiers) == modifiers;
+        });
+    if (entry == m_hotKeys.end()) return false;
+    const auto queue = entry->queue.lock();
+    if (!queue) return false;
+    if (repeated && (entry->modifiers & HotKeyNoRepeat)) return true;
+    return queue->Post(entry->window, GuestHotKeyMessage, static_cast<WPARAM>(entry->id),
+        MAKELONG(modifiers, key), QS_HOTKEY, GuestPointerPosition());
+}
+
+void GuestWindowManager::ClearTrackedPointer(HWND window)
+{
+    ThreadPoolTimer^ timer = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(m_mouseTracking->lock);
+        if (window && window != m_mouseTracking->window) return;
+        timer = m_mouseTracking->StopHoverLocked();
+        m_mouseTracking->window = nullptr;
+        m_mouseTracking->flags = 0;
+        m_mouseTracking->queue.reset();
+    }
+    CancelThreadPoolTimer(timer);
+}
+
+void GuestWindowManager::UpdateTrackedPointer(
+    HWND window, LRESULT hit, WPARAM keys, POINT screen, POINT client)
+{
+    ThreadPoolTimer^ timer = nullptr;
+    {
+        auto& state = *m_mouseTracking;
+        std::lock_guard<std::mutex> guard(state.lock);
+        if (!m_active.load() || !m_inputEnabled.load()) return;
+        const bool wasClient = state.hit == GuestAbi::HtClient;
+        if (state.window != window || wasClient != (hit == GuestAbi::HtClient))
+        {
+            if (state.flags & GuestAbi::TrackLeave)
+            {
+                if (const auto queue = state.queue.lock())
+                    queue->Post(state.window, wasClient ? GuestAbi::WmMouseLeave : GuestAbi::WmNcMouseLeave,
+                        0, 0, QS_POSTMESSAGE, screen);
+            }
+            timer = state.StopHoverLocked();
+            state.flags = 0;
+            state.queue.reset();
+        }
+
+        state.window = window;
+        state.hit = hit;
+        state.screen = screen;
+        state.client = client;
+        state.keys = keys;
+        constexpr auto halfExtent = GuestMetrics::MouseHoverExtent / 2;
+        const auto deltaX = static_cast<std::int64_t>(screen.x) - state.hoverAnchor.x;
+        const auto deltaY = static_cast<std::int64_t>(screen.y) - state.hoverAnchor.y;
+        if ((state.flags & GuestAbi::TrackHover) &&
+            (deltaX < -halfExtent || deltaX >= halfExtent ||
+             deltaY < -halfExtent || deltaY >= halfExtent))
+        {
+            state.hoverAnchor = screen;
+            state.deadline = GetTickCount64() + state.hoverTime;
+        }
+    }
+    CancelThreadPoolTimer(timer);
+}
+
+BOOL GuestWindowManager::TrackGuestMouseEvent(GuestAbi::TrackMouseEvent& event, DWORD* win32Error)
+{
+    using namespace GuestAbi;
+    auto& state = *m_mouseTracking;
+    if (event.dwFlags & TrackQuery)
+    {
+        const DWORD caller = BridgeGetCurrentThreadId();
+        std::lock_guard<std::mutex> guard(state.lock);
+        event = {sizeof(event), 0, nullptr, 0};
+        if (state.flags && state.thread == caller)
+        {
+            event.dwFlags = state.flags | (state.hit != HtClient ? TrackNonClient : 0);
+            event.hwndTrack = state.window;
+            if (state.flags & TrackHover) event.dwHoverTime = state.hoverTime;
+        }
+        return TRUE;
+    }
+
+    const auto record = FindWindow(event.hwndTrack);
+    if (!record)
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
+    }
+    ThreadPoolTimer^ timer = nullptr;
+    {
+        std::lock_guard<std::mutex> windowGuard(record->lock);
+        if (record->destroyed)
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+            return FALSE;
+        }
+        const bool nonClient = (event.dwFlags & TrackNonClient) != 0;
+        const DWORD requested = event.dwFlags & (TrackHover | TrackLeave);
+        const auto queue = MessageQueueForThread(record->threadId, false);
+        std::lock_guard<std::mutex> guard(state.lock);
+        const bool overWindow = state.window == event.hwndTrack &&
+            nonClient == (state.hit != HtClient);
+        if (event.dwFlags & TrackCancel)
+        {
+            if (overWindow)
+            {
+                if (requested & TrackHover) timer = state.StopHoverLocked();
+                state.flags &= ~requested;
+            }
+        }
+        else if (!overWindow)
+        {
+            if ((requested & TrackLeave) && queue)
+                queue->Post(event.hwndTrack, nonClient ? WmNcMouseLeave : WmMouseLeave,
+                    0, 0, QS_POSTMESSAGE, GuestPointerPosition());
+        }
+        else
+        {
+            if (requested & TrackHover)
+            {
+                const DWORD hoverTime = event.dwHoverTime && event.dwHoverTime != HoverDefault
+                    ? event.dwHoverTime : GuestMetrics::MouseHoverTime;
+                if (!state.timer && !state.ArmHoverLocked(hoverTime))
+                {
+                    SetWin32Error(win32Error, ERROR_NOT_ENOUGH_MEMORY);
+                    return FALSE;
+                }
+                state.hoverTime = hoverTime;
+                state.hoverAnchor = state.screen;
+                state.deadline = GetTickCount64() + hoverTime;
+            }
+            state.queue = queue;
+            state.thread = record->threadId;
+            state.flags |= requested;
+        }
+    }
+    CancelThreadPoolTimer(timer);
+    return TRUE;
+}
+
 BOOL GuestWindowManager::PostGuestMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
-    DWORD* win32Error, UINT queueBits)
+    DWORD* win32Error, UINT queueBits, const POINT* position)
 {
     DWORD targetThread = BridgeGetCurrentThreadId();
+    bool allowDoubleClick = false;
+    std::shared_ptr<WindowClass> windowClass;
     if (window)
     {
         const auto record = FindWindow(window);
@@ -16558,9 +17165,21 @@ BOOL GuestWindowManager::PostGuestMessage(HWND window, UINT message, WPARAM wPar
             return FALSE;
         }
         targetThread = record->threadId;
+        if (queueBits & QS_MOUSEBUTTON) windowClass = record->windowClass;
+    }
+    if (queueBits & QS_MOUSEBUTTON)
+    {
+        allowDoubleClick = message >= GuestAbi::WmNcLButtonDown &&
+            message <= GuestAbi::WmNcXButtonUp;
+        if (!allowDoubleClick && windowClass)
+        {
+            std::lock_guard<std::mutex> guard(m_classesLock);
+            allowDoubleClick = (windowClass->style & GuestAbi::ClassDoubleClicks) != 0;
+        }
     }
     const auto queue = MessageQueueForThread(targetThread, true);
-    if (!queue || !queue->Post(window, message, wParam, lParam, queueBits))
+    if (!queue || !queue->Post(window, message, wParam, lParam, queueBits,
+        position ? *position : GuestPointerPosition(), allowDoubleClick))
     {
         SetWin32Error(win32Error, ERROR_NOT_ENOUGH_QUOTA);
         return FALSE;
@@ -16582,7 +17201,7 @@ BOOL GuestWindowManager::PostGuestThreadMessage(
         SetWin32Error(win32Error, InvalidThreadIdError);
         return FALSE;
     }
-    if (!queue->Post(nullptr, message, wParam, lParam))
+    if (!queue->Post(nullptr, message, wParam, lParam, QS_POSTMESSAGE, GuestPointerPosition()))
     {
         SetWin32Error(win32Error, ERROR_NOT_ENOUGH_QUOTA);
         return FALSE;
@@ -16608,7 +17227,7 @@ bool GuestWindowManager::PostGuestTimerMessage(HWND window, UINT_PTR timerId)
         targetThread = record->threadId;
     }
     const auto queue = MessageQueueForThread(targetThread, true);
-    return queue && queue->PostTimer(window, timerId);
+    return queue && queue->PostTimer(window, timerId, GuestPointerPosition());
 }
 
 LRESULT GuestWindowManager::SendGuestMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam, DWORD* win32Error)
@@ -16655,12 +17274,11 @@ LRESULT GuestWindowManager::SendGuestMessage(HWND window, UINT message, WPARAM w
         if (!token) token = ++m_nextSentMessage;
         m_sentMessages[token] = sent;
     }
-    if (!targetQueue->Post(nullptr, InternalSentMessage,
-        static_cast<WPARAM>(token), 0))
+    if (!targetQueue->EnqueueSend({token, false}))
     {
         std::lock_guard<std::mutex> guard(m_sentMessagesLock);
         m_sentMessages.erase(token);
-        SetWin32Error(win32Error, ERROR_NOT_ENOUGH_QUOTA);
+        SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
         return 0;
     }
 
@@ -16744,11 +17362,11 @@ BOOL GuestWindowManager::SendGuestMessageTimeout(HWND window, UINT message,
         if (!token) token = ++m_nextSentMessage;
         m_sentMessages[token] = sent;
     }
-    if (!targetQueue->Post(nullptr, InternalSentMessage, static_cast<WPARAM>(token), 0))
+    if (!targetQueue->EnqueueSend({token, false}))
     {
         std::lock_guard<std::mutex> guard(m_sentMessagesLock);
         m_sentMessages.erase(token);
-        SetWin32Error(win32Error, ERROR_NOT_ENOUGH_QUOTA);
+        SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
         return FALSE;
     }
 
@@ -16780,6 +17398,7 @@ BOOL GuestWindowManager::SendGuestMessageTimeout(HWND window, UINT message,
         std::lock_guard<std::mutex> guard(m_sentMessagesLock);
         m_sentMessages.erase(token);
     }
+    if (!completed) targetQueue->CancelSend(token);
     if (completed && result) *result = static_cast<DWORD_PTR>(value);
     SetWin32Error(win32Error, completed ? ERROR_SUCCESS : TimeoutError);
     return completed ? TRUE : FALSE;
@@ -16844,11 +17463,11 @@ BOOL GuestWindowManager::QueueAsynchronousSentMessage(HWND window, UINT message,
         if (!token) token = ++m_nextSentMessage;
         m_sentMessages[token] = sent;
     }
-    if (!targetQueue->Post(nullptr, InternalSentMessage, static_cast<WPARAM>(token), 0))
+    if (!targetQueue->EnqueueSend({token, false}))
     {
         std::lock_guard<std::mutex> guard(m_sentMessagesLock);
         m_sentMessages.erase(token);
-        SetWin32Error(win32Error, ERROR_NOT_ENOUGH_QUOTA);
+        SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
         return FALSE;
     }
     SetWin32Error(win32Error, ERROR_SUCCESS);
@@ -16897,6 +17516,8 @@ void GuestWindowManager::InterruptGuestThreadMessages(DWORD threadId, bool threa
         queue->Close();
         queue->Clear();
     }
+    RemoveGuestHotKeys(nullptr, threadId);
+    ClearGuestClipboardAssociations(nullptr, threadId);
     std::lock_guard<std::mutex> guard(m_sentMessagesLock);
     for (auto item = m_sentMessages.begin(); item != m_sentMessages.end();)
     {
@@ -16919,33 +17540,100 @@ void GuestWindowManager::InterruptGuestThreadMessages(DWORD threadId, bool threa
     }
 }
 
-GuestGetMessageResult GuestWindowManager::GetGuestMessage(GuestAbi::Message* message, HWND filter, UINT minimum, UINT maximum)
+void GuestWindowManager::InvalidateGuestMessageWindowFilters()
 {
+    std::lock_guard<std::mutex> guard(m_messageQueuesLock);
+    for (const auto& entry : m_messageQueues)
+        entry.second->InvalidateWindowFilters();
+}
+
+GuestMessageQueue::ReadResult GuestWindowManager::ReadGuestMessage(GuestAbi::Message& message,
+    HWND filter, UINT minimum, UINT maximum, bool wait, UINT flags, DWORD* win32Error)
+{
+    using ReadResult = GuestMessageQueue::ReadResult;
     const auto queue = MessageQueueForThread(BridgeGetCurrentThreadId(), true);
     const auto kernel = CurrentGuestKernelContext();
-    if (!queue || (kernel && kernel->IsStopping())) return GuestGetMessageResult::Error;
+    if (!queue || (kernel && kernel->IsStopping())) return ReadResult::Closed;
+
+    const bool remove = (flags & GuestAbi::PeekRemove) != 0;
+    const UINT requestedMask = HIWORD(flags);
+    constexpr UINT PostedCategories = QS_POSTMESSAGE | QS_TIMER | QS_HOTKEY;
+    const bool implicitSendPass = requestedMask && !(requestedMask & QS_SENDMESSAGE) &&
+        (filter != nullptr || (requestedMask & PostedCategories));
+    UINT queueMask = requestedMask ? requestedMask : 0xffffu;
+    if (implicitSendPass) queueMask |= QS_SENDMESSAGE;
+    if (requestedMask & PostedCategories)
+    {
+        queueMask |= PostedCategories;
+        if (!minimum && !maximum) queueMask |= QS_ALLPOSTMESSAGE;
+    }
+
+    constexpr ULONG_PTR BroadcastWindow = 0xffff;
+    const HWND threadOnly = reinterpret_cast<HWND>(static_cast<LONG_PTR>(-1));
+    const auto filterHandle = reinterpret_cast<ULONG_PTR>(filter);
+    GuestMessageWindowFilter windowFilter{};
+    windowFilter.window = filterHandle == 1 || filterHandle == BroadcastWindow
+        ? threadOnly : filter;
+
+    // Resolve the hierarchy outside the queue lock. Its revision makes a
+    // blocked reader take a fresh snapshot when a window is reparented.
+    bool refresh = windowFilter.window && windowFilter.window != threadOnly;
     for (;;)
     {
-        const GuestGetMessageResult result = queue->Get(message, filter, minimum, maximum);
-        if (result != GuestGetMessageResult::Message || message->hwnd != nullptr ||
-            (message->message != InternalSentMessage &&
-             message->message != InternalSentCallbackMessage))
-            return result;
-        if (message->message == InternalSentMessage)
-            DispatchSentMessageToken(static_cast<ULONG_PTR>(message->wParam));
+        if (refresh)
+        {
+            windowFilter.revision = queue->WindowFilterRevision();
+            if (!GetGuestWindowThreadId(windowFilter.window, nullptr))
+            {
+                SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+                return ReadResult::Closed;
+            }
+            windowFilter.descendants = SnapshotGuestWindows(windowFilter.window, true);
+            std::sort(windowFilter.descendants.begin(), windowFilter.descendants.end(),
+                std::less<HWND>{});
+            refresh = false;
+        }
+        GuestSentMessage work{};
+        const auto result = queue->Read(message, work, windowFilter, minimum, maximum,
+            wait, remove, queueMask, m_doubleClickTime);
+        if (result == ReadResult::Synthesized)
+        {
+            message.pt = GuestPointerPosition();
+            return ReadResult::Posted;
+        }
+        if (result == ReadResult::Sent)
+        {
+            DispatchSentWork(work);
+            // A filtered HWND or posted-message peek may implicitly pump sends.
+            // If it did so, this pass ends after draining the sent work.
+            if (implicitSendPass) queueMask = QS_SENDMESSAGE;
+        }
+        else if (result == ReadResult::FilterChanged)
+            refresh = true;
         else
-            DispatchSentCallbackToken(static_cast<ULONG_PTR>(message->wParam));
+            return result;
     }
 }
 
-DWORD GuestWindowManager::GetGuestQueueStatus(UINT mask, bool clearChanges, bool dispatchSent)
+GuestGetMessageResult GuestWindowManager::GetGuestMessage(GuestAbi::Message* message,
+    HWND filter, UINT minimum, UINT maximum, DWORD* win32Error)
 {
-    const DWORD threadId = BridgeGetCurrentThreadId();
-    const auto queue = MessageQueueForThread(threadId, true);
-    if (!queue) return 0;
-    if (dispatchSent && !(mask & QS_SENDMESSAGE))
-        while (DispatchOneSentMessage(threadId)) {}
-    return queue->GetStatus(mask, clearChanges);
+    if (!message || ReadGuestMessage(*message, filter, minimum, maximum,
+        true, GuestAbi::PeekRemove, win32Error) != GuestMessageQueue::ReadResult::Posted)
+        return GuestGetMessageResult::Error;
+    return message->message == GuestAbi::WmQuit
+        ? GuestGetMessageResult::Quit : GuestGetMessageResult::Message;
+}
+
+std::shared_ptr<GuestMessageQueue> GuestWindowManager::CurrentGuestMessageQueue()
+{
+    return MessageQueueForThread(BridgeGetCurrentThreadId(), true);
+}
+
+DWORD GuestWindowManager::GetGuestQueueStatus(UINT mask, bool clearChanges)
+{
+    const auto queue = CurrentGuestMessageQueue();
+    return queue ? queue->GetStatus(mask, clearChanges) : 0;
 }
 
 bool GuestWindowManager::WaitForGuestMessage(DWORD milliseconds)
@@ -16955,29 +17643,13 @@ bool GuestWindowManager::WaitForGuestMessage(DWORD milliseconds)
     return queue && (!kernel || !kernel->IsStopping()) && queue->WaitForMessage(milliseconds);
 }
 
-BOOL GuestWindowManager::PeekGuestMessage(GuestAbi::Message* message, HWND filter, UINT minimum, UINT maximum, UINT removeFlags)
+BOOL GuestWindowManager::PeekGuestMessage(GuestAbi::Message* message, HWND filter,
+    UINT minimum, UINT maximum, UINT removeFlags, DWORD* win32Error)
 {
-    const auto queue = MessageQueueForThread(BridgeGetCurrentThreadId(), true);
-    if (!queue) return FALSE;
-    // USER32 dispatches pending sent messages before returning posted work.
-    // Repeat after the filtered peek as well, closing the race where a sender
-    // enqueues between the first drain and the queue inspection.
-    for (;;)
-    {
-        while (DispatchOneSentMessage(BridgeGetCurrentThreadId())) {}
-        if (!queue->Peek(message, filter, minimum, maximum, removeFlags)) return FALSE;
-        if (message->hwnd != nullptr ||
-            (message->message != InternalSentMessage &&
-             message->message != InternalSentCallbackMessage))
-            return TRUE;
-        GuestAbi::Message removed{};
-        queue->Peek(&removed, reinterpret_cast<HWND>(static_cast<LONG_PTR>(-1)),
-            message->message, message->message, GuestAbi::PeekRemove);
-        if (removed.message == InternalSentMessage)
-            DispatchSentMessageToken(static_cast<ULONG_PTR>(removed.wParam));
-        else
-            DispatchSentCallbackToken(static_cast<ULONG_PTR>(removed.wParam));
-    }
+    if (!message || (removeFlags & ~GuestAbi::PeekValidFlags) != 0)
+        return FALSE;
+    return ReadGuestMessage(*message, filter, minimum, maximum,
+        false, removeFlags, win32Error) == GuestMessageQueue::ReadResult::Posted;
 }
 
 DWORD GuestWindowManager::GetGuestWindowThreadId(HWND window, DWORD* win32Error) const
@@ -17025,24 +17697,8 @@ LRESULT GuestWindowManager::DispatchGuestMessage(const GuestAbi::Message* messag
         return 0;
     }
 
-    // UpdateWindow can synchronously consume the invalid region while the
-    // coalesced WM_PAINT remains in the posted queue. Do not turn that stale
-    // notification into an extra guest paint.
     if (message->message == GuestAbi::WmPaint)
     {
-        const auto record = FindWindow(message->hwnd);
-        if (!record)
-        {
-            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
-            return 0;
-        }
-        std::lock_guard<std::mutex> guard(record->lock);
-        record->paintPosted = false;
-        if (!record->invalidated && !record->internalPaintPending)
-        {
-            SetWin32Error(win32Error, ERROR_SUCCESS);
-            return 0;
-        }
         RuntimeDiagnostics::Record(
             L"PAINT DISPATCH: handle " +
             std::to_wstring(reinterpret_cast<ULONG_PTR>(message->hwnd)) + L".");
@@ -17158,51 +17814,24 @@ void GuestWindowManager::PostPaintRegion(
     BOOL erase)
 {
     if (!window || region.Empty()) return;
-    bool post = false;
-    {
-        std::lock_guard<std::mutex> guard(window->lock);
-        if (window->destroyed) return;
-        const MiniGdi::Region clipped = MiniGdi::IntersectRegion(
-            MiniGdi::RectRegion(window->surface.Bounds()), region);
-        if (clipped.Empty()) return;
-        window->updateRegion = MiniGdi::UnionRegion(window->updateRegion, clipped);
-        window->invalidated = !window->updateRegion.Empty();
-        window->erasePending = window->erasePending || erase != FALSE;
-        if (!window->paintPosted)
-        {
-            window->paintPosted = true;
-            post = true;
-        }
-    }
-    if (post && !PostGuestMessage(window->handle, GuestAbi::WmPaint, 0, 0, nullptr, QS_PAINT))
-    {
-        // A bounded queue can reject a paint while the region remains dirty.
-        // Do not strand that region behind a phantom "posted" bit: a later
-        // invalidation or UpdateWindow gets another chance to schedule it.
-        std::lock_guard<std::mutex> guard(window->lock);
-        window->paintPosted = false;
-    }
+    std::lock_guard<std::mutex> guard(window->lock);
+    if (window->destroyed) return;
+    const MiniGdi::Region clipped = MiniGdi::IntersectRegion(
+        MiniGdi::RectRegion(window->surface.Bounds()), region);
+    if (clipped.Empty()) return;
+    const bool alreadyDirty = window->invalidated;
+    window->updateRegion = MiniGdi::UnionRegion(window->updateRegion, clipped);
+    window->invalidated = !window->updateRegion.Empty();
+    window->erasePending = window->erasePending || erase != FALSE;
+    if (window->invalidated && !alreadyDirty)
+        ChangeQueuedPaintLocked(*window, GuestPaintDirty, 0);
 }
 
-void GuestWindowManager::PostInternalPaint(const std::shared_ptr<WindowRecord>& window)
+UINT GuestWindowManager::ChangeQueuedPaintLocked(const WindowRecord& window, UINT add, UINT clear)
 {
-    if (!window) return;
-    bool post = false;
-    {
-        std::lock_guard<std::mutex> guard(window->lock);
-        if (window->destroyed) return;
-        window->internalPaintPending = true;
-        if (!window->paintPosted)
-        {
-            window->paintPosted = true;
-            post = true;
-        }
-    }
-    if (post && !PostGuestMessage(window->handle, GuestAbi::WmPaint, 0, 0, nullptr, QS_PAINT))
-    {
-        std::lock_guard<std::mutex> guard(window->lock);
-        window->paintPosted = false;
-    }
+    if (const auto queue = MessageQueueForThread(window.threadId, false))
+        return queue->ChangePaint(window.handle, add, clear);
+    return 0;
 }
 
 BOOL GuestWindowManager::InvalidateGuestRect(HWND window, const RECT* rect, BOOL erase, DWORD* win32Error)
@@ -17282,7 +17911,12 @@ BOOL GuestWindowManager::ValidateGuestRegion(
     std::lock_guard<std::mutex> guard(record->lock);
     record->updateRegion = MiniGdi::SubtractRegion(record->updateRegion, region);
     record->invalidated = !record->updateRegion.Empty();
-    if (!record->invalidated) record->erasePending = false;
+    ++record->paintValidationSerial;
+    if (!record->invalidated)
+    {
+        record->erasePending = false;
+        ChangeQueuedPaintLocked(*record, 0, GuestPaintDirty);
+    }
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return TRUE;
 }
@@ -17373,11 +18007,15 @@ BOOL GuestWindowManager::SetGuestInternalPaint(HWND window, BOOL pending, DWORD*
         SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
         return FALSE;
     }
-    if (pending) PostInternalPaint(record);
-    else
     {
         std::lock_guard<std::mutex> guard(record->lock);
-        record->internalPaintPending = false;
+        if (record->destroyed)
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+            return FALSE;
+        }
+        ChangeQueuedPaintLocked(*record, pending ? GuestPaintInternal : 0,
+            pending ? 0 : GuestPaintInternal);
     }
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return TRUE;
@@ -17393,9 +18031,11 @@ BOOL GuestWindowManager::UpdateGuestWindow(HWND window, DWORD* win32Error)
     }
 
     bool needsPaint = false;
+    UINT internalPaint = 0;
     {
         std::lock_guard<std::mutex> guard(record->lock);
-        needsPaint = record->invalidated || record->internalPaintPending;
+        internalPaint = ChangeQueuedPaintLocked(*record, 0, GuestPaintInternal) & GuestPaintInternal;
+        needsPaint = record->invalidated || internalPaint != 0;
     }
     if (needsPaint)
     {
@@ -17403,6 +18043,11 @@ BOOL GuestWindowManager::UpdateGuestWindow(HWND window, DWORD* win32Error)
         SendGuestMessage(window, GuestAbi::WmPaint, 0, 0, &error);
         if (error != ERROR_SUCCESS)
         {
+            if (internalPaint)
+            {
+                std::lock_guard<std::mutex> guard(record->lock);
+                if (!record->destroyed) ChangeQueuedPaintLocked(*record, internalPaint, 0);
+            }
             SetWin32Error(win32Error, error);
             return FALSE;
         }
@@ -17424,6 +18069,7 @@ HDC GuestWindowManager::BeginGuestPaint(HWND window, GuestAbi::PaintStruct* pain
     MiniGdi::Region updateRegion;
     RECT update = {};
     bool erase = false;
+    UINT queuedPaint = 0;
     {
         std::lock_guard<std::mutex> guard(record->lock);
         if (record->destroyed)
@@ -17447,7 +18093,7 @@ HDC GuestWindowManager::BeginGuestPaint(HWND window, GuestAbi::PaintStruct* pain
         }
         record->invalidated = false;
         record->erasePending = false;
-        record->internalPaintPending = false;
+        queuedPaint = ChangeQueuedPaintLocked(*record, 0, GuestPaintDirty | GuestPaintInternal);
         record->updateRegion = MiniGdi::Region{};
         record->paintActive = true;
     }
@@ -17465,6 +18111,8 @@ HDC GuestWindowManager::BeginGuestPaint(HWND window, GuestAbi::PaintStruct* pain
             record->invalidated = !record->updateRegion.Empty();
             record->erasePending = record->erasePending || erase;
         }
+        if (!record->destroyed && queuedPaint)
+            ChangeQueuedPaintLocked(*record, queuedPaint, 0);
         SetWin32Error(win32Error, ERROR_INVALID_HANDLE);
         return nullptr;
     }
@@ -17472,6 +18120,7 @@ HDC GuestWindowManager::BeginGuestPaint(HWND window, GuestAbi::PaintStruct* pain
         std::lock_guard<std::mutex> guard(record->lock);
         record->paintPreviousClip = std::move(previousClip);
         record->paintPreviousApplicationClip = std::move(previousApplicationClip);
+        ++record->paintValidationSerial;
     }
 
     memset(paint, 0, sizeof(*paint));
@@ -18551,7 +19200,7 @@ void GuestWindowManager::HandlePointer(PointerEventArgs^ args, UINT requestedMes
     }
 
     const auto point = args->CurrentPoint;
-    const POINT viewportOrigin = ViewportOrigin();
+    const POINT messagePosition = UpdateGuestPointerPosition(point->Position);
     // A tracked popup is modal: it owns input even if a guest control still
     // has capture from the right-click that opened it. Route pointer input to
     // the menu before consulting capture/hit-testing, otherwise its only way
@@ -18587,16 +19236,11 @@ void GuestWindowManager::HandlePointer(PointerEventArgs^ args, UINT requestedMes
     if (GetGuestSurfaceGeometry(menuForeground, &menuRoot, &menuRootWidth, &menuRootHeight,
         &ignoredWidth, &ignoredHeight, &menuRootLeft, &menuRootTop))
     {
-        const LPARAM menuPosition = MousePosition(
-            (std::max)(1, m_viewportWidth.load()),
-            (std::max)(1, m_viewportHeight.load()),
-            menuRootWidth, menuRootHeight, menuRootLeft - viewportOrigin.x,
-            menuRootTop - viewportOrigin.y,
-            point->Position, m_surfaceImage.Get(), false);
-        if (HandleGuestMenuPointer(menuRoot,
-            static_cast<int>(static_cast<short>(menuPosition & 0xffff)),
-            static_cast<int>(static_cast<short>((menuPosition >> 16) & 0xffff)), menuMessage))
+        const int menuX = PointerOffset(messagePosition.x, menuRootLeft);
+        const int menuY = PointerOffset(messagePosition.y, menuRootTop);
+        if (HandleGuestMenuPointer(menuRoot, menuX, menuY, menuMessage))
         {
+            UpdateTrackedPointer(nullptr, GuestAbi::HtNowhere, 0, messagePosition, {});
             return;
         }
     }
@@ -18612,21 +19256,6 @@ void GuestWindowManager::HandlePointer(PointerEventArgs^ args, UINT requestedMes
     }
     if (!target)
     {
-        const auto menuProperties = point->Properties;
-        UINT menuMessage = requestedMessage;
-        if (menuMessage == 0 && menuProperties)
-        {
-            switch (menuProperties->PointerUpdateKind)
-            {
-            case PointerUpdateKind::LeftButtonPressed: menuMessage = GuestAbi::WmLButtonDown; break;
-            case PointerUpdateKind::LeftButtonReleased: menuMessage = GuestAbi::WmLButtonUp; break;
-            case PointerUpdateKind::RightButtonPressed: menuMessage = GuestAbi::WmRButtonDown; break;
-            case PointerUpdateKind::RightButtonReleased: menuMessage = GuestAbi::WmRButtonUp; break;
-            case PointerUpdateKind::MiddleButtonPressed: menuMessage = GuestAbi::WmMButtonDown; break;
-            case PointerUpdateKind::MiddleButtonReleased: menuMessage = GuestAbi::WmMButtonUp; break;
-            default: menuMessage = GuestAbi::WmMouseMove; break;
-            }
-        }
         const HWND foreground = reinterpret_cast<HWND>(m_foregroundWindow.load());
         HWND root = nullptr;
         int rootWidth = 0;
@@ -18645,22 +19274,15 @@ void GuestWindowManager::HandlePointer(PointerEventArgs^ args, UINT requestedMes
             &rootLeft,
             &rootTop))
         {
+            UpdateTrackedPointer(nullptr, GuestAbi::HtNowhere, 0, messagePosition, {});
             return;
         }
 
-        const LPARAM rootPosition = MousePosition(
-            (std::max)(1, m_viewportWidth.load()),
-            (std::max)(1, m_viewportHeight.load()),
-            rootWidth,
-            rootHeight,
-            rootLeft - viewportOrigin.x,
-            rootTop - viewportOrigin.y,
-            point->Position,
-            m_surfaceImage.Get(), false);
-        const int rootX = static_cast<SHORT>(rootPosition & 0xffff);
-        const int rootY = static_cast<SHORT>((rootPosition >> 16) & 0xffff);
+        const int rootX = PointerOffset(messagePosition.x, rootLeft);
+        const int rootY = PointerOffset(messagePosition.y, rootTop);
         if (HandleGuestMenuPointer(root, rootX, rootY, menuMessage))
         {
+            UpdateTrackedPointer(nullptr, GuestAbi::HtNowhere, 0, messagePosition, {});
             return;
         }
         target = HitTestGuestWindow(root, rootX, rootY);
@@ -18668,6 +19290,7 @@ void GuestWindowManager::HandlePointer(PointerEventArgs^ args, UINT requestedMes
 
     if (!target || !IsGuestWindowVisibleInternal(target) || !IsGuestWindowEnabledInternal(target))
     {
+        UpdateTrackedPointer(nullptr, GuestAbi::HtNowhere, 0, messagePosition, {});
         return;
     }
 
@@ -18691,38 +19314,8 @@ void GuestWindowManager::HandlePointer(PointerEventArgs^ args, UINT requestedMes
         }
     }
 
-    HWND root = nullptr;
-    int rootWidth = 0;
-    int rootHeight = 0;
-    int targetWidth = 0;
-    int targetHeight = 0;
-    int targetLeft = 0;
-    int targetTop = 0;
-    if (!GetGuestSurfaceGeometry(
-        target,
-        &root,
-        &rootWidth,
-        &rootHeight,
-        &targetWidth,
-        &targetHeight,
-        &targetLeft,
-        &targetTop))
-    {
-        return;
-    }
-    const LPARAM position = MousePosition(
-        (std::max)(1, m_viewportWidth.load()),
-        (std::max)(1, m_viewportHeight.load()),
-        targetWidth,
-        targetHeight,
-        targetLeft - viewportOrigin.x,
-        targetTop - viewportOrigin.y,
-        point->Position,
-        m_surfaceImage.Get(), false);
-    const int localX = static_cast<int>(static_cast<short>(position & 0xffff));
-    const int localY = static_cast<int>(static_cast<short>((position >> 16) & 0xffff));
-    const int screenX = SaturatingAdd(targetLeft, localX);
-    const int screenY = SaturatingAdd(targetTop, localY);
+    const LONG screenX = messagePosition.x;
+    const LONG screenY = messagePosition.y;
     const LPARAM screenPosition = GuestAbi::MakeMouseLParam(
         SignedCoordinateWord(screenX), SignedCoordinateWord(screenY));
     const DWORD hookThread = GetGuestWindowThreadId(target, nullptr);
@@ -18739,6 +19332,17 @@ void GuestWindowManager::HandlePointer(PointerEventArgs^ args, UINT requestedMes
         return;
     const LRESULT hit = SendGuestMessage(target, GuestAbi::WmNcHitTest, 0,
         screenPosition, nullptr);
+    POINT clientOrigin{};
+    if (!GetGuestClientOrigin(target, &clientOrigin, nullptr))
+    {
+        UpdateTrackedPointer(nullptr, GuestAbi::HtNowhere, 0, messagePosition, {});
+        return;
+    }
+    const POINT clientPoint{ PointerOffset(screenX, clientOrigin.x), PointerOffset(screenY, clientOrigin.y) };
+    const bool overWindow = hit != GuestAbi::HtNowhere && hit != GuestAbi::HtTransparent &&
+        hit != GuestAbi::HtError;
+    UpdateTrackedPointer(overWindow ? target : nullptr, hit, MouseKeyState(properties),
+        messagePosition, clientPoint);
     if (hit != GuestAbi::HtClient && hit != GuestAbi::HtNowhere &&
         hit != GuestAbi::HtTransparent && hit != GuestAbi::HtError)
     {
@@ -18752,6 +19356,8 @@ void GuestWindowManager::HandlePointer(PointerEventArgs^ args, UINT requestedMes
         case GuestAbi::WmRButtonUp: nonClientMessage = GuestAbi::WmNcRButtonUp; break;
         case GuestAbi::WmMButtonDown: nonClientMessage = GuestAbi::WmNcMButtonDown; break;
         case GuestAbi::WmMButtonUp: nonClientMessage = GuestAbi::WmNcMButtonUp; break;
+        case GuestAbi::WmXButtonDown: nonClientMessage = GuestAbi::WmNcXButtonDown; break;
+        case GuestAbi::WmXButtonUp: nonClientMessage = GuestAbi::WmNcXButtonUp; break;
         default: break;
         }
         if (nonClientMessage)
@@ -18766,9 +19372,14 @@ void GuestWindowManager::HandlePointer(PointerEventArgs^ args, UINT requestedMes
                 return;
             if (message == GuestAbi::WmLButtonDown)
                 SetGuestForegroundWindow(target, true, nullptr);
+            WPARAM nonClientParameters = static_cast<WPARAM>(hit);
+            if (message == GuestAbi::WmXButtonDown || message == GuestAbi::WmXButtonUp)
+                nonClientParameters = MAKEWPARAM(static_cast<WORD>(hit),
+                    properties ? XButtonFromUpdate(properties->PointerUpdateKind) : GuestAbi::XButton1);
             PostGuestMessage(target, nonClientMessage,
-                static_cast<WPARAM>(hit), screenPosition, nullptr,
-                nonClientMessage == GuestAbi::WmNcMouseMove ? QS_MOUSEMOVE : QS_MOUSEBUTTON);
+                nonClientParameters, screenPosition, nullptr,
+                nonClientMessage == GuestAbi::WmNcMouseMove ? QS_MOUSEMOVE : QS_MOUSEBUTTON,
+                &messagePosition);
             return;
         }
     }
@@ -18790,13 +19401,10 @@ void GuestWindowManager::HandlePointer(PointerEventArgs^ args, UINT requestedMes
             : GuestAbi::XButton1;
         state |= static_cast<WPARAM>(xButton) << 16;
     }
-    POINT clientOrigin{};
-    const LPARAM clientPosition = GetGuestClientOrigin(target, &clientOrigin, nullptr)
-        ? GuestAbi::MakeMouseLParam(SignedCoordinateWord(screenX - clientOrigin.x),
-            SignedCoordinateWord(screenY - clientOrigin.y))
-        : position;
+    const LPARAM clientPosition = GuestAbi::MakeMouseLParam(
+        SignedCoordinateWord(clientPoint.x), SignedCoordinateWord(clientPoint.y));
     PostGuestMessage(target, message, state, clientPosition, nullptr,
-        message == GuestAbi::WmMouseMove ? QS_MOUSEMOVE : QS_MOUSEBUTTON);
+        message == GuestAbi::WmMouseMove ? QS_MOUSEMOVE : QS_MOUSEBUTTON, &messagePosition);
     }
     catch (Exception^ error)
     {
@@ -18819,7 +19427,7 @@ void GuestWindowManager::HandleWheel(PointerEventArgs^ args)
     }
 
     const auto point = args->CurrentPoint;
-    const POINT viewportOrigin = ViewportOrigin();
+    const POINT messagePosition = UpdateGuestPointerPosition(point->Position);
     HWND target = reinterpret_cast<HWND>(m_captureWindow.load());
     if (target && (!IsGuestWindowVisibleInternal(target) || !IsGuestWindowEnabledInternal(target)))
     {
@@ -18850,17 +19458,8 @@ void GuestWindowManager::HandleWheel(PointerEventArgs^ args)
             return;
         }
 
-        const LPARAM rootPosition = MousePosition(
-            (std::max)(1, m_viewportWidth.load()),
-            (std::max)(1, m_viewportHeight.load()),
-            rootWidth,
-            rootHeight,
-            rootLeft - viewportOrigin.x,
-            rootTop - viewportOrigin.y,
-            point->Position,
-            m_surfaceImage.Get(), false);
-        const int rootX = static_cast<SHORT>(rootPosition & 0xffff);
-        const int rootY = static_cast<SHORT>((rootPosition >> 16) & 0xffff);
+        const int rootX = PointerOffset(messagePosition.x, rootLeft);
+        const int rootY = PointerOffset(messagePosition.y, rootTop);
         target = HitTestGuestWindow(root, rootX, rootY);
     }
 
@@ -18868,38 +19467,8 @@ void GuestWindowManager::HandleWheel(PointerEventArgs^ args)
     {
         return;
     }
-    HWND root = nullptr;
-    int rootWidth = 0;
-    int rootHeight = 0;
-    int targetWidth = 0;
-    int targetHeight = 0;
-    int targetLeft = 0;
-    int targetTop = 0;
-    if (!GetGuestSurfaceGeometry(
-        target,
-        &root,
-        &rootWidth,
-        &rootHeight,
-        &targetWidth,
-        &targetHeight,
-        &targetLeft,
-        &targetTop))
-    {
-        return;
-    }
-    const LPARAM position = MousePosition(
-        (std::max)(1, m_viewportWidth.load()),
-        (std::max)(1, m_viewportHeight.load()),
-        targetWidth,
-        targetHeight,
-        targetLeft - viewportOrigin.x,
-        targetTop - viewportOrigin.y,
-        point->Position,
-        m_surfaceImage.Get());
-    const int localX = static_cast<int>(static_cast<short>(position & 0xffff));
-    const int localY = static_cast<int>(static_cast<short>((position >> 16) & 0xffff));
-    const int screenX = SaturatingAdd(targetLeft, localX);
-    const int screenY = SaturatingAdd(targetTop, localY);
+    const LONG screenX = messagePosition.x;
+    const LONG screenY = messagePosition.y;
     const LPARAM screenPosition = GuestAbi::MakeMouseLParam(
         SignedCoordinateWord(screenX), SignedCoordinateWord(screenY));
     const DWORD hookThread = GetGuestWindowThreadId(target, nullptr);
@@ -18931,7 +19500,8 @@ void GuestWindowManager::HandleWheel(PointerEventArgs^ args)
         static_cast<WPARAM>(wheelData);
     // WM_MOUSEWHEEL is one of the mouse messages whose lParam is expressed in
     // screen coordinates, including when the target is a child window.
-    PostGuestMessage(target, GuestAbi::WmMouseWheel, wParam, screenPosition, nullptr, QS_MOUSEBUTTON);
+    PostGuestMessage(target, GuestAbi::WmMouseWheel, wParam, screenPosition, nullptr,
+        QS_MOUSEBUTTON, &messagePosition);
     }
     catch (Exception^ error)
     {
@@ -18952,6 +19522,9 @@ void GuestWindowManager::HandleKey(KeyEventArgs^ args, UINT message)
     }
     const WPARAM key = static_cast<WPARAM>(args->VirtualKey);
     const auto keyStatus = args->KeyStatus;
+    const UINT scan = HotKeyScan(keyStatus);
+    if (message == GuestAbi::WmKeyDown || m_suppressedHotKeyScan.load() == scan)
+        m_suppressedHotKeyScan.store(NoHotKeyScan);
     const UINT repeatCount = (std::max)(1u,
         (std::min)(static_cast<UINT>(keyStatus.RepeatCount), 0xffffu));
     ULONG_PTR keyData = repeatCount |
@@ -18984,6 +19557,12 @@ void GuestWindowManager::HandleKey(KeyEventArgs^ args, UINT message)
         return;
     if (message == GuestAbi::WmKeyDown)
     {
+        if (PostMatchingHotKey(static_cast<UINT>(key), keyStatus.WasKeyDown, keyStatus.IsMenuKeyDown))
+        {
+            m_suppressedHotKeyScan.store(scan);
+            args->Handled = true;
+            return;
+        }
         PopupMenuSession popup;
         {
             std::lock_guard<std::mutex> guard(m_popupMenuLock);
@@ -19288,6 +19867,12 @@ void GuestWindowManager::HandleCharacter(CharacterReceivedEventArgs^ args)
     if (!m_active.load() || !m_inputEnabled.load() || !args)
         return;
 
+    if (m_suppressedHotKeyScan.load() == HotKeyScan(args->KeyStatus))
+    {
+        args->Handled = true;
+        return;
+    }
+
     {
         std::lock_guard<std::mutex> guard(m_popupMenuLock);
         if (m_popupMenu.open) return;
@@ -19478,6 +20063,7 @@ void GuestWindowManager::DetachHostEvents()
         const auto pointerPressed = m_pointerPressedToken;
         const auto pointerReleased = m_pointerReleasedToken;
         const auto pointerWheel = m_pointerWheelToken;
+        const auto pointerExited = m_pointerExitedToken;
         const auto keyDown = m_keyDownToken;
         const auto keyUp = m_keyUpToken;
         const auto characterReceived = m_characterReceivedToken;
@@ -19491,6 +20077,7 @@ void GuestWindowManager::DetachHostEvents()
             coreWindow->PointerPressed -= pointerPressed;
             coreWindow->PointerReleased -= pointerReleased;
             coreWindow->PointerWheelChanged -= pointerWheel;
+            coreWindow->PointerExited -= pointerExited;
             coreWindow->KeyDown -= keyDown;
             coreWindow->KeyUp -= keyUp;
             coreWindow->CharacterReceived -= characterReceived;
@@ -19511,6 +20098,7 @@ void GuestWindowManager::DetachHostEvents()
                     pointerPressed,
                     pointerReleased,
                     pointerWheel,
+                    pointerExited,
                     keyDown,
                     keyUp,
                     characterReceived,
@@ -19528,6 +20116,7 @@ void GuestWindowManager::DetachHostEvents()
                     target->PointerPressed -= pointerPressed;
                     target->PointerReleased -= pointerReleased;
                     target->PointerWheelChanged -= pointerWheel;
+                    target->PointerExited -= pointerExited;
                     target->KeyDown -= keyDown;
                     target->KeyUp -= keyUp;
                     target->CharacterReceived -= characterReceived;

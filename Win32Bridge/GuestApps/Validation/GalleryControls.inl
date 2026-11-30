@@ -10,7 +10,7 @@
     {
         Label(window, L"Text fields, selection, buttons and scroll messages", 12, 12, 525);
         Add(window, L"BUTTON", L"Text and selection", BS_GROUPBOX, 12, 41, 260, 273);
-        Add(window, L"EDIT", L"Editable text\r\nSecond line", WS_BORDER | WS_TABSTOP | WS_VSCROLL |
+        Add(window, L"EDIT", L"Portugu\u00eas and \u65e5\u672c\u8a9e\r\nSecond line", WS_BORDER | WS_TABSTOP | WS_VSCROLL |
             ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN, 25, 65, 232, 73, 260);
         Add(window, L"EDIT", L"password", WS_BORDER | WS_TABSTOP | ES_PASSWORD | ES_AUTOHSCROLL, 25, 149, 232, 26, 261);
         HWND list = Add(window, L"LISTBOX", L"", WS_BORDER | WS_VSCROLL | WS_TABSTOP |
@@ -34,7 +34,8 @@
         SCROLLINFO info{sizeof(info), SIF_RANGE | SIF_PAGE | SIF_POS, 0, 100, 10, 25, 0};
         SetScrollInfo(scrollbar, SB_CTL, &info, TRUE);
         Add(window, L"STATIC", L"Scroll position: 25", SS_SUNKEN, 295, 229, 223, 27, Preview);
-        Label(window, L"Shift/Ctrl select list rows. Tab moves focus.", 24, 323, 400);
+        Add(window, L"EDIT", L"", WS_BORDER | WS_TABSTOP, 295, 267, 223, 27, 277);
+        Label(window, L"Copy text from the first field and paste in the empty field.", 24, 323, 515);
     }
 
     void PopulateRanges(HWND window)

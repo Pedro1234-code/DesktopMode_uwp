@@ -946,6 +946,7 @@ LONG WINAPI GuestNtOpenFile(HANDLE* output,DWORD access,const GuestObjectAttribu
 
 constexpr ULONG GuestFileCompletionInformation = 30;
 constexpr ULONG GuestFileIoCompletionNotificationInformation = 41;
+constexpr ULONG GuestFileBasicInformation = 4;
 constexpr ULONG GuestFileStandardInformation = 5;
 constexpr ULONG GuestFileRenameInformation = 10;
 constexpr ULONG GuestFileDispositionInformation = 13;
@@ -1141,6 +1142,7 @@ LONG WINAPI GuestNtQueryInformationFile(HANDLE handle, GuestIoStatus* io, void* 
     size_t required = 0;
     switch (kind)
     {
+    case GuestFileBasicInformation: required = sizeof(FILE_BASIC_INFO); break;
     case GuestFileStandardInformation: required = sizeof(FILE_STANDARD_INFO); break;
     case GuestFilePositionInformation: required = sizeof(LARGE_INTEGER); break;
     case GuestFileIoCompletionNotificationInformation: required = sizeof(ULONG); break;
@@ -1151,7 +1153,12 @@ LONG WINAPI GuestNtQueryInformationFile(HANDLE handle, GuestIoStatus* io, void* 
     const auto storage = CurrentGuestStorageContext();
     if (!storage || !storage->OwnsFile(handle)) return NtInvalidHandle;
     DWORD error = ERROR_SUCCESS;
-    if (kind == GuestFileStandardInformation)
+    if (kind == GuestFileBasicInformation)
+    {
+        if (!BridgeGetFileInformationByHandleEx(handle, FileBasicInfo, information,
+            static_cast<DWORD>(required))) return NativeStatus(BridgeGetLastError());
+    }
+    else if (kind == GuestFileStandardInformation)
     {
         FILE_STANDARD_INFO standard{};
         if (!storage->GetFileStandardInfo(handle, &standard, &error)) return NativeStatus(error);
@@ -1295,6 +1302,8 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
     }
     if(_wcsicmp(symbol.library.c_str(),L"ntdll.dll"))return result;
 #define NATIVE_EXPORT(exportName,function) if(symbol.name==L##exportName)result.targetAddress=reinterpret_cast<ULONGLONG>(&function);else
+    NATIVE_EXPORT("RtlDetermineDosPathNameType_U",GuestRtlDetermineDosPathNameTypeU)
+    NATIVE_EXPORT("RtlGetFullPathName_U",GuestRtlGetFullPathNameU)
     NATIVE_EXPORT("NtClose",GuestNtClose)
     NATIVE_EXPORT("ZwClose",GuestNtClose)
     NATIVE_EXPORT("NtWaitForSingleObject",GuestNtWaitForSingleObject)

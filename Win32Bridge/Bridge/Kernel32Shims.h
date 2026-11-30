@@ -3,6 +3,7 @@
 #include "Bridge\\CompatibilityCatalog.h"
 
 #include <windows.h>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -308,6 +309,8 @@ namespace Bridge
     DWORD WINAPI BridgeWaitForSingleObjectEx(HANDLE object, DWORD milliseconds, BOOL alertable);
     DWORD WINAPI BridgeWaitForMultipleObjectsEx(DWORD count, const HANDLE* handles, BOOL waitAll, DWORD milliseconds, BOOL alertable);
     bool CaptureGuestWaitHandles(DWORD count, const HANDLE* handles, HANDLE* copy);
+    DWORD WaitForGuestObjectsWithInput(DWORD count, const HANDLE* handles, bool waitAll,
+        DWORD milliseconds, bool alertable, const std::function<bool()>& inputReady);
     DWORD WINAPI BridgeSleepEx(DWORD milliseconds, BOOL alertable);
     void WINAPI BridgeSleep(DWORD milliseconds);
 

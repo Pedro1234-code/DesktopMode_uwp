@@ -25,6 +25,8 @@ namespace
 
     const RECT PaintArea{ 6, 8, 26, 30 };
     unsigned paints = 0, erases = 0;
+    unsigned paintCallbacks = 0;
+    bool invalidateDuringPaint = false;
     bool measuringPaint = false;
     HRGN appRegion = nullptr, copiedRegion = nullptr;
 
@@ -37,6 +39,7 @@ namespace
         }
         if (message == WM_PAINT)
         {
+            ++paintCallbacks;
             PAINTSTRUCT paint{};
             const HDC dc = BeginPaint(window, &paint);
             if (dc && measuringPaint)
@@ -51,6 +54,11 @@ namespace
                 CHECK(GetClipBox(dc, &bounds) == SIMPLEREGION && EqualRect(&bounds, &PaintArea));
             }
             if (dc) EndPaint(window, &paint);
+            if (invalidateDuringPaint)
+            {
+                invalidateDuringPaint = false;
+                InvalidateRect(window, &PaintArea, FALSE);
+            }
             return 0;
         }
         return DefWindowProcW(window, message, wParam, lParam);
@@ -98,6 +106,39 @@ namespace
         CHECK(RedrawWindow(window, &PaintArea, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW));
         CHECK(erases == 2 && paints == 2 && !GetUpdateRect(window, nullptr, FALSE));
         measuringPaint = false;
+
+        MSG message{};
+        const unsigned initialCallbacks = paintCallbacks;
+        CHECK(InvalidateRect(window, &PaintArea, FALSE));
+        CHECK(PeekMessageW(&message, window, WM_PAINT, WM_PAINT, PM_REMOVE));
+        CHECK(PeekMessageW(&message, window, WM_PAINT, WM_PAINT, PM_REMOVE));
+        CHECK(ValidateRect(window, nullptr));
+        MSG unused{};
+        CHECK(!PeekMessageW(&unused, window, WM_PAINT, WM_PAINT, PM_REMOVE));
+        DispatchMessageW(&message);
+        CHECK(paintCallbacks == initialCallbacks + 1);
+
+        CHECK(RedrawWindow(window, nullptr, nullptr, RDW_INTERNALPAINT));
+        CHECK(PeekMessageW(&message, window, WM_PAINT, WM_PAINT, PM_NOREMOVE));
+        CHECK(!PeekMessageW(&unused, window, WM_PAINT, WM_PAINT, PM_NOREMOVE));
+        DispatchMessageW(&message);
+        CHECK(paintCallbacks == initialCallbacks + 2);
+
+        CHECK(PostMessageW(window, WM_PAINT, 0, 0));
+        CHECK(PeekMessageW(&message, window, WM_PAINT, WM_PAINT, PM_REMOVE));
+        CHECK(!PeekMessageW(&unused, window, WM_PAINT, WM_PAINT, PM_REMOVE));
+        DispatchMessageW(&message);
+        CHECK(paintCallbacks == initialCallbacks + 3);
+
+        invalidateDuringPaint = true;
+        CHECK(InvalidateRect(window, &PaintArea, FALSE));
+        CHECK(UpdateWindow(window));
+        CHECK(GetUpdateRect(window, nullptr, FALSE));
+        CHECK(PeekMessageW(&message, window, WM_PAINT, WM_PAINT, PM_REMOVE));
+        DispatchMessageW(&message);
+        CHECK(paintCallbacks == initialCallbacks + 5 && !GetUpdateRect(window, nullptr, FALSE));
+        invalidateDuringPaint = false;
+
         DestroyWindow(window);
         if (appRegion) DeleteObject(appRegion);
         if (copiedRegion) DeleteObject(copiedRegion);

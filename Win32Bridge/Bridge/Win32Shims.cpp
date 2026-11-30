@@ -3,6 +3,7 @@
 #include "Bridge/RuntimeDiagnostics.h"
 #include "Bridge/ApiSet.h"
 #include "Bridge/GuestResources.h"
+#include "Bridge/GuestWindow.h"
 #include "Bridge\\Win32Shims.h"
 #include "Bridge\\GDI\\Gdi32Shims.h"
 #include "Bridge/Advapi32Shims.h"
@@ -84,15 +85,23 @@ int WINAPI BridgeMessageBoxW(HWND owner, LPCWSTR text, LPCWSTR caption, UINT typ
 
 BOOL WINAPI BridgeGetCursorPos(LPPOINT point)
 {
-    if (!point || !MouseInput().IsMouseDetected())
+    const auto manager = CurrentGuestWindowManager();
+    if (!manager)
     {
+        BridgeSetLastError(ERROR_INVALID_HANDLE);
         return FALSE;
     }
 
-    const auto snapshot = MouseInput().Snapshot();
-    point->x = static_cast<LONG>(snapshot.x);
-    point->y = static_cast<LONG>(snapshot.y);
-    return TRUE;
+    __try
+    {
+        *point = manager->GuestPointerPosition();
+        return TRUE;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        BridgeSetLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
 }
 
 SHORT WINAPI BridgeGetAsyncKeyState(int virtualKey)

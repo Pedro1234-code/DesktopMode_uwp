@@ -18,8 +18,6 @@ extern "C" __declspec(dllexport) int WINAPI BridgeLoaderContractExport()
 
 #ifdef BRIDGE_VALIDATION_SUITE
 #include "../Validation/Log.h"
-#include "../Validation/Scratch.h"
-#define GetTempFileNameW Validation::CreateScratchFile
 #endif
 
 namespace {
@@ -1514,6 +1512,58 @@ int CheckByteRangeLocks(const wchar_t* temporaryPath)
     return 0;
 }
 
+struct CopyProgressState
+{
+    bool started = false;
+    LONGLONG transferred = 0;
+    DWORD action = PROGRESS_CONTINUE;
+};
+
+DWORD CALLBACK ReportCopyProgress(LARGE_INTEGER, LARGE_INTEGER transferred,
+    LARGE_INTEGER, LARGE_INTEGER, DWORD, DWORD reason, HANDLE, HANDLE, LPVOID context)
+{
+    auto& state = *static_cast<CopyProgressState*>(context);
+    if (reason == CALLBACK_STREAM_SWITCH) state.started = true;
+    state.transferred = transferred.QuadPart;
+    return state.action == PROGRESS_STOP && reason == CALLBACK_STREAM_SWITCH
+        ? PROGRESS_CONTINUE : state.action;
+}
+
+int CheckAnsiFileCopy(const wchar_t* temporaryPath)
+{
+    TemporaryFile source, destination;
+    REQUIRE(GetTempFileNameW(temporaryPath, L"cps", 0, source.path));
+    REQUIRE(GetTempFileNameW(temporaryPath, L"cpd", 0, destination.path));
+    {
+        Handle file;
+        file.Reset(CreateFileW(source.path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr));
+        REQUIRE(file.value != INVALID_HANDLE_VALUE);
+        const char contents[] = "copy progress";
+        DWORD written = 0;
+        REQUIRE(WriteFile(file.value, contents, sizeof(contents), &written, nullptr) && written == sizeof(contents));
+    }
+    char from[MAX_PATH]{}, to[MAX_PATH]{};
+    REQUIRE(WideCharToMultiByte(CP_ACP, 0, source.path, -1, from, ARRAYSIZE(from), nullptr, nullptr));
+    REQUIRE(WideCharToMultiByte(CP_ACP, 0, destination.path, -1, to, ARRAYSIZE(to), nullptr, nullptr));
+
+    CopyProgressState state{};
+    REQUIRE(CopyFileExA(from, to, ReportCopyProgress, &state, nullptr, 0) && state.started && state.transferred > 0);
+    state = {false, 0, PROGRESS_CANCEL};
+    REQUIRE(!CopyFileExA(from, to, ReportCopyProgress, &state, nullptr, 0) &&
+        GetLastError() == ERROR_REQUEST_ABORTED && state.started);
+    REQUIRE(GetFileAttributesA(to) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND);
+
+    state = {false, 0, PROGRESS_STOP};
+    REQUIRE(!CopyFileExA(from, to, ReportCopyProgress, &state, nullptr, 0) &&
+        GetLastError() == ERROR_REQUEST_ABORTED && state.transferred > 0);
+    REQUIRE(GetFileAttributesA(to) != INVALID_FILE_ATTRIBUTES);
+    BOOL cancel = TRUE;
+    REQUIRE(!CopyFileExA(from, to, nullptr, nullptr, &cancel, 0) &&
+        GetLastError() == ERROR_REQUEST_ABORTED && cancel);
+    REQUIRE(GetFileAttributesA(to) == INVALID_FILE_ATTRIBUTES);
+    return 0;
+}
+
 int CheckRenameOpenFile(const wchar_t* temporaryPath)
 {
     constexpr DWORD ShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -1617,12 +1667,12 @@ int CheckFileMappings(const wchar_t* temporaryPath)
     REQUIRE(SetFilePointerEx(file.value, {}, nullptr, FILE_BEGIN));
     REQUIRE(ReadFile(file.value, contents, 3, &bytes, nullptr) && bytes == 3 && memcmp(contents, "new", 3) == 0);
 
-    wchar_t sectionName[64]{};
-    swprintf_s(sectionName, L"Win32BridgeFileHandleContracts-%lu", GetCurrentProcessId());
-    section.value = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4096, sectionName);
+    char sectionName[64]{};
+    sprintf_s(sectionName, "Win32BridgeFileHandleContracts-%lu", GetCurrentProcessId());
+    section.value = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4096, sectionName);
     REQUIRE(section.value && GetLastError() != ERROR_ALREADY_EXISTS);
     Handle readOnly, duplicate;
-    readOnly.value = OpenFileMappingW(FILE_MAP_READ, FALSE, sectionName);
+    readOnly.value = OpenFileMappingA(FILE_MAP_READ, FALSE, sectionName);
     REQUIRE(readOnly.value != nullptr);
     REQUIRE(!MapViewOfFile(readOnly.value, FILE_MAP_WRITE, 0, 0, 0) && GetLastError() == ERROR_ACCESS_DENIED);
     REQUIRE(DuplicateHandle(GetCurrentProcess(), readOnly.value, GetCurrentProcess(), &duplicate.value,
@@ -1705,6 +1755,46 @@ int CheckReplaceFile(const wchar_t* temporaryPath)
     return 0;
 }
 
+int CheckFileTimestamps(const wchar_t* temporaryPath)
+{
+    constexpr WORD Date = ((2004 - 1980) << 9) | (2 << 5) | 29;
+    constexpr WORD Time = (13 << 11) | (37 << 5) | 8;
+    FILETIME stamp{};
+    REQUIRE(DosDateTimeToFileTime(Date, Time, &stamp));
+    WORD date = 0, time = 0;
+    REQUIRE(FileTimeToDosDateTime(&stamp, &date, &time) && date == Date && time == Time);
+    FILETIME invalid{};
+    REQUIRE(!FileTimeToDosDateTime(&invalid, &date, &time));
+    REQUIRE(!DosDateTimeToFileTime(0, Time, &invalid));
+
+    TemporaryFile source;
+    REQUIRE(GetTempFileNameW(temporaryPath, L"fts", 0, source.path));
+    constexpr DWORD ShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    Handle file;
+    file.value = CreateFileW(source.path, GENERIC_READ, ShareAll, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(file.value != INVALID_HANDLE_VALUE);
+    REQUIRE(!SetFileTime(file.value, nullptr, nullptr, &stamp) && GetLastError() == ERROR_ACCESS_DENIED);
+    file.Reset(CreateFileW(source.path, FILE_WRITE_ATTRIBUTES, ShareAll, nullptr, OPEN_EXISTING, 0, nullptr));
+    REQUIRE(file.value != INVALID_HANDLE_VALUE);
+    REQUIRE(SetFileTime(file.value, nullptr, nullptr, &stamp));
+    file.Reset();
+
+    file.value = CreateFileW(source.path, GENERIC_READ, ShareAll, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(file.value != INVALID_HANDLE_VALUE);
+    FILETIME write{};
+    REQUIRE(GetFileTime(file.value, nullptr, nullptr, &write) && CompareFileTime(&write, &stamp) == 0);
+    using NativeInformation = LONG (NTAPI*)(HANDLE, NativeDiskStatus*, void*, ULONG, ULONG);
+    const auto queryNative = reinterpret_cast<NativeInformation>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile"));
+    NativeDiskStatus status{};
+    FILE_BASIC_INFO result{};
+    REQUIRE(queryNative && queryNative(file.value, &status, &result, sizeof(result), 4) == 0 &&
+        status.information == sizeof(result) &&
+        result.LastWriteTime.LowPart == stamp.dwLowDateTime &&
+        static_cast<DWORD>(result.LastWriteTime.HighPart) == stamp.dwHighDateTime);
+    return 0;
+}
+
 int CheckFileInformationUpdates(const wchar_t* temporaryPath)
 {
     using NativeInformation = LONG (NTAPI*)(HANDLE, NativeDiskStatus*, void*, ULONG, ULONG);
@@ -1723,6 +1813,13 @@ int CheckFileInformationUpdates(const wchar_t* temporaryPath)
     file.value = CreateFileW(source.path, GENERIC_READ | GENERIC_WRITE | DELETE,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     REQUIRE(file.value != INVALID_HANDLE_VALUE);
+    FILETIME creation{}, modified{};
+    BY_HANDLE_FILE_INFORMATION metadata{};
+    REQUIRE(GetFileTime(file.value, &creation, nullptr, &modified));
+    REQUIRE(GetFileInformationByHandle(file.value, &metadata));
+    REQUIRE((creation.dwLowDateTime || creation.dwHighDateTime) &&
+        CompareFileTime(&creation, &metadata.ftCreationTime) == 0 &&
+        CompareFileTime(&modified, &metadata.ftLastWriteTime) == 0);
     DWORD written = 0;
     REQUIRE(WriteFile(file.value, "abcdef", 6, &written, nullptr) && written == 6);
     FILE_END_OF_FILE_INFO eof{};
@@ -2328,6 +2425,8 @@ static int RunFileContracts(PWSTR command)
     if (replaceFile) return replaceFile;
     const int fileInformation = CheckFileInformationUpdates(directory);
     if (fileInformation) return fileInformation;
+    const int fileTimestamps = CheckFileTimestamps(directory);
+    if (fileTimestamps) return fileTimestamps;
     const int nativeLoader = CheckNativeLoader(directory);
     if (nativeLoader) return nativeLoader;
     const int executableSearch = CheckExecutableSearch(directory);
@@ -2394,12 +2493,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
         const Validation::Button choices[] = {
             {L"Full suite incl. child process", [](HWND) { return RunFileContracts(nullptr); }},
             {L"File metadata / EOF / disposition", FileCase<CheckFileInformationUpdates>},
+            {L"File timestamps and DOS dates", FileCase<CheckFileTimestamps>},
             {L"Overlapped file I/O", FileCase<CheckOverlappedDiskIo>},
             {L"I/O completion ports", FileCase<CheckIoCompletionPorts>},
             {L"Native I/O completion", FileCase<CheckNativeIoCompletion>},
             {L"Native read / write / cancel", FileCase<CheckNativeDiskIo>},
             {L"Byte-range locks", FileCase<CheckByteRangeLocks>},
             {L"Live rename", FileCase<CheckRenameOpenFile>},
+            {L"ANSI copy progress and cancel", FileCase<CheckAnsiFileCopy>},
             {L"File mappings and COW", FileCase<CheckFileMappings>},
             {L"ReplaceFile and backups", FileCase<CheckReplaceFile>},
             {L"Native loader and DLL search", FileCase<CheckNativeLoader>},

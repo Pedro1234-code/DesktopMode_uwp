@@ -52,6 +52,8 @@ namespace GuestMetrics
     constexpr int CaptionHeight = 23;
     constexpr int IconExtent = 32;
     constexpr int DoubleClickExtent = 4;
+    constexpr int MouseHoverExtent = 4;
+    constexpr DWORD MouseHoverTime = 400;
 
     constexpr int TextHeight = MiniGdi::DefaultTextGlyphHeight;
     constexpr int TextWidth = MiniGdi::DefaultTextGlyphWidth;
