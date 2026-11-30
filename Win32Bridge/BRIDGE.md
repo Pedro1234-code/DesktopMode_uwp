@@ -29,6 +29,20 @@ Import resolution can select a bridge implementation, a supported host API, or a
 
 Loose executables opened from Files appear to the guest under `C:\PortableApps\<folder>\<executable>`. The selected folder supplies app-local DLLs and other files as a read-only layer under that path. Writes through that path go to the guest's local `drive_c` overlay. The removable-media folder authorized in Files is also accessible separately at `C:\Users\Default\Documents\external`.
 
+### Optional API stubs
+
+The [optional stub catalog](Bridge/OptionalApiStubs.inl) supplies callable entry points for selected NT 6.1 exports. The resolver prefers concrete bindings, including working aliases and guest DLL exports. A catalogued stub can satisfy the import when the DLL or export is absent. Each stub returns the result appropriate for an unavailable optional feature, so the application's own fallback determines whether it can continue.
+
+The import report shows the stub binding. The first invocation per guest process and API is logged in `Win32Bridge-runtime.log` as `STUB CALL: pid=<id> <dll>!<export> ordinal=<id>` when the NT 6.1 ordinal is known. Use those events to prioritize implementing the functions apps actually call.
+
+Run `python Win32Bridge/Tools/Generate-ApiStubs.py` from the repository root to regenerate the stub catalogs and [per-library report](GENERATED-STUBS.md). The generator reads the NT 6.1 export JSON and local ReactOS specifications. Use `--check` to verify the checked-in output and `--reference` or `--reactos` to supply another source directory. Update the existing export map with `python Win32Bridge/Tools/Generate-ExportMap.py`.
+
+Generated typed stubs use reviewed signatures and failure contracts. Add new contracts to the generator. It omits entries when the source audit finds an existing binding or an alias to one.
+
+The generator follows reference forwarders through named exports, ordinals, and API-set targets. A known concrete binding can serve as a fallback after guest DLL lookup. A forwarder with a confirmed callable destination can receive a diagnostic stub when the destination has no binding. Broken chains, cycles, and unclassified destinations stay in the per-library report.
+
+Release x64 includes diagnostic stubs by default, including when Visual Studio builds the shell for Xbox deployment. Once actual resolution fails, the loader can satisfy a static import of a function classified by the ReactOS spec. Calling that stub emits the same log message and raises noncontinuable `STATUS_NOT_IMPLEMENTED` through guest exception handling. Dynamic `GetProcAddress` lookups retain their existing behavior. Use `/p:Win32BridgeDiagnosticStubs=false` to disable this in Release x64 or `/p:Win32BridgeDiagnosticStubs=true` to enable it in another x64 configuration.
+
 ### App-local DLL overrides
 
 To select an app-supplied library, place the x64 DLL and a text file named after the full executable name plus `.dll-overrides` beside the executable. For example, `game.exe.dll-overrides` can contain:

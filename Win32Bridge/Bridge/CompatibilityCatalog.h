@@ -18,6 +18,7 @@ namespace Bridge
         ImportDisposition disposition;
         std::wstring note;
         ULONGLONG targetAddress = 0;
+        bool preferGuestExport = false;
     };
 
     // Central inventory for every PE guest. The future loader will use the same

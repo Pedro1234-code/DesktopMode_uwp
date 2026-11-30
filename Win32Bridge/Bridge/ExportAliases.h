@@ -25,19 +25,36 @@ public:
         {
             *target = source; target->name.erase(0, 3); return true;
         }
-        struct Entry
-        {
-            const wchar_t* library;
-            const wchar_t* name;
-            WORD ordinal;
-            const wchar_t* targetLibrary;
-            const wchar_t* targetName;
-            WORD targetOrdinal;
-        };
         static const Entry entries[] = {
 #include "Bridge/GeneratedExportAliases.inl"
         };
-        const auto end = entries + sizeof(entries) / sizeof(entries[0]);
+        return RedirectFrom(entries, entries + sizeof(entries) / sizeof(entries[0]), source, target);
+    }
+
+    static bool RedirectReference(const ImportedSymbol& source, ImportedSymbol* target)
+    {
+        static const Entry entries[] = {
+#include "Bridge/GeneratedReferenceForwarders.inl"
+            {nullptr, nullptr, 0, nullptr, nullptr, 0}
+        };
+        return target && RedirectFrom(entries, entries + sizeof(entries) / sizeof(entries[0]) - 1,
+            source, target);
+    }
+
+private:
+    struct Entry
+    {
+        const wchar_t* library;
+        const wchar_t* name;
+        WORD ordinal;
+        const wchar_t* targetLibrary;
+        const wchar_t* targetName;
+        WORD targetOrdinal;
+    };
+
+    static bool RedirectFrom(const Entry* entries, const Entry* end,
+        const ImportedSymbol& source, ImportedSymbol* target)
+    {
         const auto first = std::lower_bound(entries, end, source.library.c_str(),
             [](const Entry& entry, const wchar_t* library)
             { return _wcsicmp(entry.library, library) < 0; });

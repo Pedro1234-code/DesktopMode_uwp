@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <chrono>
+#include <cwchar>
 #include <unordered_map>
 #include <mutex>
 #include <string>
@@ -62,6 +63,25 @@ namespace Bridge
                 state.lastValues[key] = line;
             }
             Record(line);
+        }
+
+        static void RecordStubCall(DWORD processId, const wchar_t* library, const wchar_t* name,
+            WORD ordinal = 0) noexcept
+        {
+            try
+            {
+                if (!Enabled()) return;
+                if (!ordinal) ordinal = FindStubOrdinal(library, name);
+                const std::wstring key = L"pid=" + std::to_wstring(processId) +
+                    L" " + library + L"!" + name;
+                const auto line = L"STUB CALL: " + key +
+                    (ordinal ? L" ordinal=" + std::to_wstring(ordinal) : std::wstring());
+                RecordChanged(L"stub " + key, line);
+            }
+            catch (...)
+            {
+                // Diagnostics must not change the guest API result.
+            }
         }
 
         static void Record(const std::wstring& line)
@@ -129,6 +149,24 @@ namespace Bridge
         }
 
     private:
+        static WORD FindStubOrdinal(const wchar_t* library, const wchar_t* name) noexcept
+        {
+            struct Entry
+            {
+                const wchar_t* library;
+                const wchar_t* name;
+                WORD ordinal;
+            };
+            static constexpr Entry entries[] = {
+#include "Bridge/GeneratedLegacyStubOrdinals.inl"
+                {L"", L"", 0}
+            };
+            for (const auto& entry : entries)
+                if (std::wcscmp(library, entry.library) == 0 && std::wcscmp(name, entry.name) == 0)
+                    return entry.ordinal;
+            return 0;
+        }
+
         struct Entry final
         {
             std::wstring text;

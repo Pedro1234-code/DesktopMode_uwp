@@ -93,9 +93,13 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64' And '$(Win32BridgeDiagnosticStubs)'==''">
+    <Win32BridgeDiagnosticStubs>true</Win32BridgeDiagnosticStubs>
+  </PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
       <LanguageStandard>stdcpp17</LanguageStandard>
+      <PreprocessorDefinitions Condition="'$(Win32BridgeDiagnosticStubs)'=='true'">WIN32BRIDGE_DIAGNOSTIC_STUBS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
       <ModuleDefinitionFile>Win32Bridge.def</ModuleDefinitionFile>
@@ -222,6 +226,11 @@
     <ClInclude Include="Bridge\NativeGuestShims.inl" />
     <ClInclude Include="Bridge\ExtendedKernelShims.inl" />
     <ClInclude Include="Bridge\OptionalContracts.inl" />
+    <ClInclude Include="Bridge\OptionalApiStubs.inl" />
+    <ClInclude Include="Bridge\GeneratedTypedApiStubs.inl" />
+    <ClInclude Include="Bridge\GeneratedDiagnosticApiStubs.inl" />
+    <ClInclude Include="Bridge\GeneratedReferenceForwarders.inl" />
+    <ClInclude Include="Bridge\GeneratedLegacyStubOrdinals.inl" />
     <ClInclude Include="Bridge\CRT\CrtConsoleProcess.inl" />
     <ClInclude Include="Bridge\CRT\CrtSpawnShims.inl" />
 

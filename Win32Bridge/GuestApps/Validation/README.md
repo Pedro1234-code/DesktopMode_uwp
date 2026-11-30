@@ -49,3 +49,7 @@ Windows, the executables use `%TEMP%` for logs when the guest path is absent.
 
 `Build-And-Stage.ps1` rebuilds the six Release x64 executables with Visual Studio
 2022 and copies them to `GuestApps\Staged\TestApps` for the next shell package.
+
+### Diagnostic stub validation
+
+Build `Validation.vcxproj` with `/p:ValidationApp=DiagnosticStubValidation /p:Configuration=Release /p:Platform=x64` and open the resulting executable in Files on an Xbox running the Bridge Release x64. The main window confirms that a PE can bind a diagnostic import without calling it. **Call static import in child** runs a second instance that invokes the import before creating its own window. In the Bridge, the child should exit with `STATUS_NOT_IMPLEMENTED` while the main window remains responsive. The Runtime log should show `STUB CALL: pid=<id> kernel32.dll!GetActiveProcessorGroupCount ordinal=369`. Native Windows takes the real API path and exits successfully.

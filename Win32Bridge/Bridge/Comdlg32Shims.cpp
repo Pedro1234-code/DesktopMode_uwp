@@ -204,8 +204,19 @@ BOOL WINAPI BridgeChooseColorW(PVOID value)
 // Printing is intentionally unavailable in the sandbox.  Report the same
 // observable result as a user-cancelled common dialog, rather than inventing a
 // printer or allowing the guest to reach the host print subsystem.
-BOOL WINAPI BridgePrintDlgW(PVOID) { SetCommonDialogError(0); return FALSE; }
-HRESULT WINAPI BridgePrintDlgExW(PVOID) { SetCommonDialogError(0); return E_NOTIMPL; }
+BOOL WINAPI BridgePrintDlgW(PVOID)
+{
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"comdlg32.dll", L"PrintDlgW");
+    SetCommonDialogError(0);
+    return FALSE;
+}
+
+HRESULT WINAPI BridgePrintDlgExW(PVOID)
+{
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"comdlg32.dll", L"PrintDlgExW");
+    SetCommonDialogError(0);
+    return E_NOTIMPL;
+}
 short WINAPI BridgeGetFileTitleW(LPCWSTR path, LPWSTR title, WORD capacity)
 {
     if (!path || !title || capacity == 0) return -1;

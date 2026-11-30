@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Bridge/CryptoShims.h"
 #include "Bridge/Kernel32Shims.h"
+#include "Bridge/RuntimeDiagnostics.h"
 
 #include <bcrypt.h>
 #include <wincrypt.h>
@@ -164,10 +165,47 @@ namespace
     }
     BOOL WINAPI BridgeImmReleaseContext(HWND, HANDLE context)
     { std::lock_guard<std::mutex> guard(g_immLock); return g_immContexts.erase(reinterpret_cast<ULONG_PTR>(context)) != 0; }
-    LONG WINAPI BridgeImmGetCompositionStringW(HANDLE, DWORD, LPVOID, DWORD) { return 0; }
-    BOOL WINAPI BridgeImmBooleanStub(HANDLE, DWORD, DWORD, DWORD) { return TRUE; }
-    BOOL WINAPI BridgeImmPointerStub(HANDLE, const void*) { return TRUE; }
-    LRESULT WINAPI BridgeImmEscapeW(HKL, HANDLE, UINT, LPVOID) { return 0; }
+    LONG WINAPI BridgeImmGetCompositionStringWStub(HANDLE, DWORD, LPVOID, DWORD)
+    {
+        RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"imm32.dll", L"ImmGetCompositionStringW");
+        return 0;
+    }
+
+    BOOL WINAPI BridgeImmNotifyIMEStub(HANDLE, DWORD, DWORD, DWORD)
+    {
+        RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"imm32.dll", L"ImmNotifyIME");
+        return TRUE;
+    }
+
+    BOOL WINAPI BridgeImmSetCandidateWindowStub(HANDLE, LPVOID)
+    {
+        RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"imm32.dll", L"ImmSetCandidateWindow");
+        return TRUE;
+    }
+
+    BOOL WINAPI BridgeImmSetCompositionStringWStub(HANDLE, DWORD, LPCVOID, DWORD, LPCVOID, DWORD)
+    {
+        RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"imm32.dll", L"ImmSetCompositionStringW");
+        return TRUE;
+    }
+
+    LRESULT WINAPI BridgeImmEscapeWStub(HKL, HANDLE, UINT, LPVOID)
+    {
+        RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"imm32.dll", L"ImmEscapeW");
+        return 0;
+    }
+
+    BOOL WINAPI BridgeImmSetCompositionWindowStub(HANDLE, LPVOID)
+    {
+        RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"imm32.dll", L"ImmSetCompositionWindow");
+        return TRUE;
+    }
+
+    BOOL WINAPI BridgeImmSetCompositionFontWStub(HANDLE, LOGFONTW*)
+    {
+        RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"imm32.dll", L"ImmSetCompositionFontW");
+        return TRUE;
+    }
 
     struct EmptyCertificateStore {};
     HANDLE WINAPI BridgeCertOpenStore(LPCSTR, DWORD, ULONG_PTR, DWORD, const void*)
@@ -175,7 +213,26 @@ namespace
     BOOL WINAPI BridgeCertCloseStore(HANDLE store, DWORD) { delete static_cast<EmptyCertificateStore*>(store); return TRUE; }
     const void* WINAPI BridgeCertFindCertificateInStore(HANDLE, DWORD, DWORD, DWORD, const void*, const void*)
         { BridgeSetLastError(static_cast<DWORD>(CRYPT_E_NOT_FOUND)); return nullptr; }
-    BOOL WINAPI BridgeCryptFalseStub() { BridgeSetLastError(static_cast<DWORD>(CRYPT_E_NO_MATCH)); return FALSE; }
+    BOOL WINAPI BridgeCertGetCertificateContextPropertyStub(const void*, DWORD, void*, DWORD*)
+    {
+        RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"crypt32.dll", L"CertGetCertificateContextProperty");
+        BridgeSetLastError(static_cast<DWORD>(CRYPT_E_NO_MATCH));
+        return FALSE;
+    }
+
+    BOOL WINAPI BridgeCryptMsgGetParamStub(HANDLE, DWORD, DWORD, void*, DWORD*)
+    {
+        RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"crypt32.dll", L"CryptMsgGetParam");
+        BridgeSetLastError(static_cast<DWORD>(CRYPT_E_NO_MATCH));
+        return FALSE;
+    }
+
+    BOOL WINAPI BridgeCryptQueryObjectStub(DWORD, const void*, DWORD, DWORD, DWORD, DWORD*, DWORD*, DWORD*, HANDLE*, HANDLE*, const void**)
+    {
+        RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"crypt32.dll", L"CryptQueryObject");
+        BridgeSetLastError(static_cast<DWORD>(CRYPT_E_NO_MATCH));
+        return FALSE;
+    }
     BOOL WINAPI BridgeCryptMsgClose(HANDLE message) { return message != nullptr; }
     DWORD WINAPI BridgeCertGetNameStringW(const void*, DWORD, DWORD, void*, LPWSTR output, DWORD count)
         { if (output && count) output[0] = L'\0'; return count ? 1 : 1; }
@@ -212,13 +269,13 @@ ImportResolution Win32Bridge::Bridge::ResolveCryptoImport(const ImportedSymbol& 
     {
         if (_wcsicmp(symbol.name.c_str(), L"immgetcontext") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmGetContext);
         else if (_wcsicmp(symbol.name.c_str(), L"immreleasecontext") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmReleaseContext);
-        else if (_wcsicmp(symbol.name.c_str(), L"immgetcompositionstringw") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmGetCompositionStringW);
-        else if (_wcsicmp(symbol.name.c_str(), L"immnotifyime") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmBooleanStub);
-        else if (_wcsicmp(symbol.name.c_str(), L"immsetcandidatewindow") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmPointerStub);
-        else if (_wcsicmp(symbol.name.c_str(), L"immsetcompositionstringw") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmBooleanStub);
-        else if (_wcsicmp(symbol.name.c_str(), L"immescapew") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmEscapeW);
-        else if (_wcsicmp(symbol.name.c_str(), L"immsetcompositionwindow") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmPointerStub);
-        else if (_wcsicmp(symbol.name.c_str(), L"immsetcompositionfontw") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmPointerStub);
+        else if (_wcsicmp(symbol.name.c_str(), L"immgetcompositionstringw") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmGetCompositionStringWStub);
+        else if (_wcsicmp(symbol.name.c_str(), L"immnotifyime") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmNotifyIMEStub);
+        else if (_wcsicmp(symbol.name.c_str(), L"immsetcandidatewindow") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmSetCandidateWindowStub);
+        else if (_wcsicmp(symbol.name.c_str(), L"immsetcompositionstringw") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmSetCompositionStringWStub);
+        else if (_wcsicmp(symbol.name.c_str(), L"immescapew") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmEscapeWStub);
+        else if (_wcsicmp(symbol.name.c_str(), L"immsetcompositionwindow") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmSetCompositionWindowStub);
+        else if (_wcsicmp(symbol.name.c_str(), L"immsetcompositionfontw") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImmSetCompositionFontWStub);
     }
     else if (_wcsicmp(symbol.library.c_str(), L"crypt32.dll") == 0)
     {
@@ -228,9 +285,9 @@ ImportResolution Win32Bridge::Bridge::ResolveCryptoImport(const ImportedSymbol& 
         else if (_wcsicmp(symbol.name.c_str(), L"cryptmsgclose") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCryptMsgClose);
         else if (_wcsicmp(symbol.name.c_str(), L"certgetnamestringw") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCertGetNameStringW);
         else if (_wcsicmp(symbol.name.c_str(), L"certnametostrw") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCertNameToStrW);
-        else if (_wcsicmp(symbol.name.c_str(), L"certgetcertificatecontextproperty") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCryptFalseStub);
-        else if (_wcsicmp(symbol.name.c_str(), L"cryptmsggetparam") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCryptFalseStub);
-        else if (_wcsicmp(symbol.name.c_str(), L"cryptqueryobject") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCryptFalseStub);
+        else if (_wcsicmp(symbol.name.c_str(), L"certgetcertificatecontextproperty") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCertGetCertificateContextPropertyStub);
+        else if (_wcsicmp(symbol.name.c_str(), L"cryptmsggetparam") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCryptMsgGetParamStub);
+        else if (_wcsicmp(symbol.name.c_str(), L"cryptqueryobject") == 0) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCryptQueryObjectStub);
     }
     if (result.targetAddress) { result.disposition = ImportDisposition::NeedsBridge; result.note = L"Isolated guest crypto/certificate/IME adapter."; }
     return result;

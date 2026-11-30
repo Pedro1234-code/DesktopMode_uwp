@@ -32,12 +32,31 @@ BOOL WINAPI GuestLookupAccountSidW(LPCWSTR system,PSID sid,LPWSTR name,LPDWORD n
     if(!name||!domain||*nameLength<requiredName||*domainLength<requiredDomain){*nameLength=requiredName;*domainLength=requiredDomain;BridgeSetLastError(ERROR_INSUFFICIENT_BUFFER);return FALSE;}
     memcpy(name,user.c_str(),requiredName*sizeof(wchar_t));memcpy(domain,group.c_str(),requiredDomain*sizeof(wchar_t));*nameLength=requiredName-1;*domainLength=requiredDomain-1;if(use)*use=kind;BridgeSetLastError(0);return TRUE;
 }
-DWORD WINAPI GuestWNetCancelConnection2W(LPCWSTR,DWORD,BOOL){return ERROR_NOT_CONNECTED;}
-DWORD WINAPI GuestWNetGetConnectionW(LPCWSTR,LPWSTR,LPDWORD length){return length?ERROR_NOT_CONNECTED:ERROR_INVALID_PARAMETER;}
-BOOL WINAPI GuestMessageBeep(UINT){BridgeSetLastError(ERROR_NOT_SUPPORTED);return FALSE;}
-DWORD WINAPI GuestGetVDMCurrentDirectories(DWORD,LPSTR){BridgeSetLastError(ERROR_NOT_SUPPORTED);return 0;}
+DWORD WINAPI GuestWNetCancelConnection2W(LPCWSTR, DWORD, BOOL)
+{
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"cmdext.dll", L"WNetCancelConnection2WStub");
+    return ERROR_NOT_CONNECTED;
+}
+DWORD WINAPI GuestWNetGetConnectionW(LPCWSTR, LPWSTR, LPDWORD length)
+{
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"cmdext.dll", L"WNetGetConnectionWStub");
+    return length ? ERROR_NOT_CONNECTED : ERROR_INVALID_PARAMETER;
+}
+BOOL WINAPI GuestMessageBeep(UINT)
+{
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"cmdext.dll", L"MessageBeepStub");
+    BridgeSetLastError(ERROR_NOT_SUPPORTED);
+    return FALSE;
+}
+DWORD WINAPI GuestGetVDMCurrentDirectories(DWORD, LPSTR)
+{
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"cmdext.dll", L"GetVDMCurrentDirectoriesStub");
+    BridgeSetLastError(ERROR_NOT_SUPPORTED);
+    return 0;
+}
 void WINAPI GuestCmdBatNotification(DWORD state){RuntimeDiagnostics::Record(L"CONSOLE BATCH: state="+std::to_wstring(state));}
 DWORD WINAPI GuestSaferWorker(const void*,HANDLE* level,HANDLE* token,LPCWSTR,BOOL* blocked){
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"cmdext.dll", L"SaferWorker");
     if(level)*level=nullptr;if(token)*token=nullptr;if(blocked)*blocked=FALSE;
     BridgeSetLastError(ERROR_NOT_SUPPORTED);return 1; // Failure, never a simulated policy approval.
 }
@@ -51,8 +70,20 @@ BOOL WINAPI GuestShellExecuteWorker(DWORD flags,LPCWSTR file,LPCWSTR arguments,L
     else if(error){const auto value=reinterpret_cast<ULONG_PTR>(info.instance);*error=!value?8:value==32?2:static_cast<DWORD>(value);}
     return ok;
 }
-HRESULT WINAPI GuestWldpCanExecuteFile(const GUID*,ULONG,HANDLE,LPCWSTR,ULONG* policy){if(!policy)return E_POINTER;*policy=0;return E_NOTIMPL;}
-HRESULT WINAPI GuestWldpGetApplicationSettingBoolean(LPCWSTR,LPCWSTR,BOOL* result){if(!result)return E_POINTER;*result=FALSE;return E_NOTIMPL;}
+HRESULT WINAPI GuestWldpCanExecuteFile(const GUID*, ULONG, HANDLE, LPCWSTR, ULONG* policy)
+{
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"wldp.dll", L"WldpCanExecuteFile");
+    if (!policy) return E_POINTER;
+    *policy = 0;
+    return E_NOTIMPL;
+}
+HRESULT WINAPI GuestWldpGetApplicationSettingBoolean(LPCWSTR, LPCWSTR, BOOL* result)
+{
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"wldp.dll", L"WldpGetApplicationSettingBoolean");
+    if (!result) return E_POINTER;
+    *result = FALSE;
+    return E_NOTIMPL;
+}
 ImportResolution ResolveOptionalContractImport(const ImportedSymbol& symbol){
     ImportResolution result{ImportDisposition::Unsupported,L"No optional contract implementation.",0};
     auto assign=[&](ULONGLONG address){result.targetAddress=address;result.disposition=ImportDisposition::NeedsBridge;result.note=L"Guest optional-contract adapter; unavailable services return explicit failure.";};

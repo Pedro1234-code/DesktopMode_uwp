@@ -9,6 +9,7 @@
 #include "Bridge/GuestResources.h"
 #include "Bridge/GuestRuntime.h"
 #include "Bridge/RuntimeDiagnostics.h"
+#include "Bridge/Win32Shims.h"
 
 #include <algorithm>
 #include <locale.h>
@@ -890,7 +891,7 @@ bool GuestModuleLoader::LoadLibrary(
     const ImportResolver dependencyResolver = [this, candidate, searchFlags, searchPath, dependencyRoot](const ImportedSymbol& symbol)
     {
         return ResolveModuleImport(symbol, candidate, searchFlags, nullptr, searchPath,
-            dependencyRoot.empty() ? nullptr : dependencyRoot.c_str());
+            dependencyRoot.empty() ? nullptr : dependencyRoot.c_str(), true);
     };
 
     if (!ImportBinder::Bind(
@@ -1025,9 +1026,15 @@ ImportResolution GuestModuleLoader::ResolveImport(
     return ResolveModuleImport(symbol, nullptr, searchFlags, win32Error);
 }
 
+ImportResolution GuestModuleLoader::ResolveStaticImport(const ImportedSymbol& symbol)
+{
+    return ResolveModuleImport(symbol, nullptr, 0, nullptr, nullptr, nullptr, true);
+}
+
 ImportResolution GuestModuleLoader::ResolveModuleImport(
     const ImportedSymbol& symbol, const std::shared_ptr<Module>& importer,
-    DWORD searchFlags, DWORD* win32Error, LPCWSTR searchPath, LPCWSTR dependencyDirectory)
+    DWORD searchFlags, DWORD* win32Error, LPCWSTR searchPath, LPCWSTR dependencyDirectory,
+    bool staticImport)
 {
     std::lock_guard<std::recursive_mutex> loaderGuard(m_loaderLock);
     if (!searchFlags && !searchPath) searchFlags = m_defaultDllDirectoryFlags;
@@ -1042,7 +1049,7 @@ ImportResolution GuestModuleLoader::ResolveModuleImport(
     // the application supplies it. A partial virtual STL can only be a fallback.
     const bool preferGuestMsvcp = _wcsicmp(canonical.library.c_str(), L"msvcp140.dll") == 0 ||
         _wcsicmp(canonical.library.c_str(), L"msvcp140_app.dll") == 0;
-    if (resolution.targetAddress != 0 && !preferGuestMsvcp)
+    if (resolution.targetAddress != 0 && !preferGuestMsvcp && !resolution.preferGuestExport)
     {
         SetWin32Error(win32Error, ERROR_SUCCESS);
         return resolution;
@@ -1050,8 +1057,17 @@ ImportResolution GuestModuleLoader::ResolveModuleImport(
 
     const std::wstring importName = canonical.importedByOrdinal
         ? L"#" + std::to_wstring(canonical.ordinal) : canonical.name;
-    const auto fail = [&](DWORD error, const wchar_t* reason)
+    const auto fail = [&](DWORD error, const wchar_t* reason, bool allowDiagnosticStub = false)
     {
+        if (allowDiagnosticStub && staticImport && !useOverride)
+        {
+            const auto stub = ResolveDiagnosticApiStub(canonical);
+            if (stub.targetAddress)
+            {
+                SetWin32Error(win32Error, ERROR_SUCCESS);
+                return stub;
+            }
+        }
         SetWin32Error(win32Error, error);
         resolution.targetAddress = 0;
         resolution.disposition = ImportDisposition::Unsupported;
@@ -1114,13 +1130,13 @@ ImportResolution GuestModuleLoader::ResolveModuleImport(
         LoadLibrary(canonical.library.c_str(), &dependency, &error, searchFlags, 0, searchPath, dependencyDirectory);
         if (!dependency)
         {
-            if (preferGuestMsvcp && resolution.targetAddress && error == ERROR_MOD_NOT_FOUND)
+            if ((preferGuestMsvcp || resolution.preferGuestExport) && resolution.targetAddress && error == ERROR_MOD_NOT_FOUND)
             {
                 SetWin32Error(win32Error, ERROR_SUCCESS);
                 return resolution;
             }
             return fail(error, useOverride ? L"Configured app-local DLL override could not be loaded."
-                : L"Guest dependency could not be loaded.");
+                : L"Guest dependency could not be loaded.", error == ERROR_MOD_NOT_FOUND);
         }
         // DllMain may have re-entered resolution and populated the cache.
         // Transfer our load reference if that entry was only a cycle edge;
@@ -1166,9 +1182,15 @@ ImportResolution GuestModuleLoader::ResolveModuleImport(
 
     const FARPROC procedure = ResolveProcedure(dependency, requested, &error,
         searchFlags, searchPath, dependencyDirectory);
+    if (!procedure && resolution.preferGuestExport && error == ERROR_PROC_NOT_FOUND)
+    {
+        SetWin32Error(win32Error, ERROR_SUCCESS);
+        return resolution;
+    }
     if (!procedure) return fail(error, useOverride ? L"Configured app-local DLL override lacks this export."
-        : L"Guest dependency does not provide the requested export.");
+        : L"Guest dependency does not provide the requested export.", error == ERROR_PROC_NOT_FOUND);
     resolution.targetAddress = reinterpret_cast<ULONGLONG>(procedure);
+    resolution.preferGuestExport = false;
     resolution.disposition = ImportDisposition::NeedsBridge;
     resolution.note = useOverride ? L"Resolved from app-local DLL override " + overridePath + L"."
         : L"Resolved from guest dependency " + canonical.library + L".";

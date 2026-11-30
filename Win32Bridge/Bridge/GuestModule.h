@@ -79,6 +79,7 @@ namespace Bridge
             LPCWSTR dependencyDirectory = nullptr);
         ImportResolution ResolveImport(const ImportedSymbol& symbol, DWORD searchFlags = 0,
             DWORD* win32Error = nullptr);
+        ImportResolution ResolveStaticImport(const ImportedSymbol& symbol);
         bool HasApplicationDllOverride(LPCWSTR requestedName) const;
         bool GetModuleHandle(LPCWSTR requestedName, HMODULE* module, DWORD* win32Error,
             bool addReference = false, bool pin = false) const;
@@ -124,7 +125,8 @@ namespace Bridge
         std::wstring ApplicationDllOverridePath(LPCWSTR requestedName) const;
         ImportResolution ResolveModuleImport(const ImportedSymbol& symbol,
             const std::shared_ptr<Module>& importer, DWORD searchFlags, DWORD* win32Error,
-            LPCWSTR searchPath = nullptr, LPCWSTR dependencyDirectory = nullptr);
+            LPCWSTR searchPath = nullptr, LPCWSTR dependencyDirectory = nullptr,
+            bool staticImport = false);
         FARPROC ResolveProcedure(HMODULE module, LPCSTR nameOrOrdinal, DWORD* win32Error,
             DWORD searchFlags, LPCWSTR searchPath, LPCWSTR dependencyDirectory);
 

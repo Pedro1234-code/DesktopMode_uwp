@@ -857,7 +857,7 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
 
         const ImportResolver fullResolver = [this](const ImportedSymbol& symbol)
         {
-            return m_modules->ResolveImport(symbol);
+            return m_modules->ResolveStaticImport(symbol);
         };
         BindingReport finalBindings;
         std::wstring bindingError;

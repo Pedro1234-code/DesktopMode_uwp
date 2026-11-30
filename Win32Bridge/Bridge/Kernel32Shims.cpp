@@ -771,6 +771,10 @@ namespace
         { L"d3d12.dll", BridgeSystemModuleBaseToken + 32 },
         { L"d3dcompiler_47.dll", BridgeSystemModuleBaseToken + 33 },
         { L"psapi.dll", BridgeSystemModuleBaseToken + 34 },
+        { L"dwmapi.dll", BridgeSystemModuleBaseToken + 35, true },
+        { L"uxtheme.dll", BridgeSystemModuleBaseToken + 36, true },
+        { L"wer.dll", BridgeSystemModuleBaseToken + 37, true },
+        { L"powrprof.dll", BridgeSystemModuleBaseToken + 38, true },
     };
 
     HMODULE GuestMainModule()

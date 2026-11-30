@@ -112,6 +112,7 @@ ULONGLONG MessageBoxWAdapterAddress()
 
 BOOL WINAPI BridgeOpenPrinterW(LPWSTR, PHANDLE printer, LPVOID)
 {
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"winspool.drv", L"OpenPrinterW");
     if (printer) *printer = nullptr;
     BridgeSetLastError(1801u); // ERROR_INVALID_PRINTER_NAME
     return FALSE;
@@ -119,12 +120,17 @@ BOOL WINAPI BridgeOpenPrinterW(LPWSTR, PHANDLE printer, LPVOID)
 
 BOOL WINAPI BridgeGetPrinterDriverW(HANDLE, LPWSTR, DWORD, LPBYTE, DWORD, LPDWORD required)
 {
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"winspool.drv", L"GetPrinterDriverW");
     if (required) *required = 0;
     BridgeSetLastError(1797u); // ERROR_UNKNOWN_PRINTER_DRIVER
     return FALSE;
 }
 
-BOOL WINAPI BridgeClosePrinter(HANDLE) { return TRUE; }
+BOOL WINAPI BridgeClosePrinter(HANDLE)
+{
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"winspool.drv", L"ClosePrinter");
+    return TRUE;
+}
 
 BOOL WINAPI BridgePathIsFileSpecW(LPCWSTR path)
 {
@@ -488,6 +494,7 @@ PIMAGE_NT_HEADERS WINAPI BridgeImageNtHeader(PVOID base)
 
 LONG WINAPI BridgeWinVerifyTrust(HWND, GUID*, PVOID)
 {
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), L"wintrust.dll", L"WinVerifyTrust");
     // Trust must never be fabricated.  The guest currently has no certificate
     // chain engine, so unsigned/unverifiable is the only safe answer.
     return static_cast<LONG>(0x800B0100u); // TRUST_E_NOSIGNATURE
@@ -625,6 +632,50 @@ ImportResolution ResolveAuxiliaryImport(const ImportedSymbol& symbol)
 }
 
 #include "Bridge/OptionalContracts.inl"
+#include "Bridge/OptionalApiStubs.inl"
+
+ImportResolution ResolveDiagnosticApiStub(const ImportedSymbol& symbol)
+{
+#if defined(WIN32BRIDGE_DIAGNOSTIC_STUBS) && defined(_M_X64)
+    struct Entry
+    {
+        const wchar_t* library;
+        const wchar_t* name;
+        WORD ordinal;
+        void (WINAPI* invoke)();
+    };
+    static const Entry entries[] = {
+#define X(index, library, label, name, ordinal) \
+        {library, name, ordinal, +[]() \
+        { \
+            RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), library, label, ordinal); \
+            ::RaiseException(0xc0000002u, EXCEPTION_NONCONTINUABLE, 0, nullptr); /* STATUS_NOT_IMPLEMENTED */ \
+        }},
+#include "Bridge/GeneratedDiagnosticApiStubs.inl"
+#undef X
+        {nullptr, nullptr, 0, nullptr}
+    };
+    const auto end = entries + (sizeof(entries) / sizeof(entries[0])) - 1;
+    const auto start = std::lower_bound(entries, end, symbol.library.c_str(),
+        [](const Entry& entry, const wchar_t* library)
+        {
+            return _wcsicmp(entry.library, library) < 0;
+        });
+    for (auto entry = start; entry != end && _wcsicmp(entry->library, symbol.library.c_str()) == 0; ++entry)
+    {
+        if (symbol.importedByOrdinal
+            ? !entry->name[0] && entry->ordinal == symbol.ordinal
+            : symbol.name == entry->name)
+        {
+            return {ImportDisposition::NeedsBridge, L"Diagnostic stub; invocation raises STATUS_NOT_IMPLEMENTED.",
+                reinterpret_cast<ULONGLONG>(entry->invoke), true};
+        }
+    }
+#else
+    (void)symbol;
+#endif
+    return {};
+}
 
 static ImportResolution ResolveRuntimeImportDirect(const ImportedSymbol& symbol)
 {
@@ -737,8 +788,27 @@ ImportResolution ResolveRuntimeImport(const ImportedSymbol& symbol)
             return resolved;
         }
     }
-    // Preserve guest-DLL fallback and the original missing-import diagnosis
-    // when metadata describes an export that has no runtime implementation.
+    ImportedSymbol reference = symbol;
+    reference.library = ApiSetHostLibrary(reference.library);
+    if (ExportAliases::RedirectReference(reference, &redirected))
+    {
+        auto resolved = ResolveRuntimeImportDirect(redirected);
+        if (resolved.targetAddress)
+        {
+            resolved.note = L"NT 6.1 reference forwarder -> " + redirected.library + L"!" +
+                (redirected.importedByOrdinal ? L"#" + std::to_wstring(redirected.ordinal) : redirected.name) + L".";
+            resolved.preferGuestExport = true;
+            return resolved;
+        }
+    }
+    // Try the explicit stub catalog after concrete bindings, including aliases.
+    for (const auto& candidate : visited)
+    {
+        auto stub = ResolveOptionalApiStub(candidate);
+        if (stub.targetAddress) return stub;
+    }
+    auto stub = ResolveOptionalApiStub(current);
+    if (stub.targetAddress) return stub;
     return resolution;
 }
 }

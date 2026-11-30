@@ -9,8 +9,11 @@ import re
 
 
 ROOT = Path(__file__).resolve().parents[1]
-STATES = {"direct": "#329d79", "alias": "#4b80c9", "limited": "#c98a37", "unknown": "#273548"}
-LABELS = {"direct": "Direct binding", "alias": "Alias to binding", "limited": "Known stub / conditional", "unknown": "No binding identified"}
+STATES = {"direct": "#329d79", "alias": "#4b80c9", "typed": "#dda244",
+          "limited": "#a66b37", "diagnostic": "#9a6acd", "unknown": "#273548"}
+LABELS = {"direct": "Direct binding", "alias": "Alias / forwarder to binding",
+          "typed": "Generated typed stub", "limited": "Existing stub / conditional",
+          "diagnostic": "Release x64 diagnostic stub", "unknown": "No binding identified"}
 
 # These resolver branches and tables are scoped to their guest DLL families.
 SINGLE = {
@@ -35,7 +38,7 @@ def resolver(file, name):
     return source(file).split(f"{name}(const ImportedSymbol& symbol)", 1)[1]
 
 
-def extract_bindings():
+def extract_bindings(include_generated=True):
     bindings = defaultdict(dict)
 
     def add(libraries, name, state="direct", insensitive=False):
@@ -113,39 +116,68 @@ def extract_bindings():
     for ordinal in (17, 345, 380, 381, 410, 411, 412, 413):
         add("comctl32.dll", f"#{ordinal}")
     add("shell32.dll", "#165")
+    for library, name in re.findall(r'^\s*X\(L"([^"]+)",\s*\w+,\s*(\w+),',
+                                    source("OptionalApiStubs.inl"), re.M):
+        add(library, name, "limited")
+    if include_generated:
+        for library, name in re.findall(r'^\s*X\(L"([^"]+)",\s*\w+,\s*(\w+),',
+                                        source("GeneratedTypedApiStubs.inl"), re.M):
+            add(library, name, "typed")
     return bindings
 
 
-def read_aliases():
+def read_aliases(filename="GeneratedExportAliases.inl"):
     aliases = {}
     pattern = r'\{\s*L"([^"]+)",\s*L"([^"]*)",\s*(\d+),\s*L"([^"]+)",\s*L"([^"]*)",\s*(\d+)\s*\}'
-    for dll, name, ordinal, host, target, target_ordinal in re.findall(pattern, source("GeneratedExportAliases.inl")):
+    for dll, name, ordinal, host, target, target_ordinal in re.findall(pattern, source(filename)):
         key = (dll.lower(), f"#{ordinal}" if int(ordinal) else name)
         aliases.setdefault(key, (host.lower(), f"#{target_ordinal}" if int(target_ordinal) else target))
     return aliases
 
 
+def classify_export(library, name, bindings, aliases):
+    visited = set()
+    while (library, name) not in visited and len(visited) <= 32:
+        entries = bindings.get(library, {})
+        state = entries.get((False, name)) or entries.get((True, name.lower()))
+        if state:
+            return "alias" if visited and state == "direct" else state
+        key = (library, name)
+        if key not in aliases:
+            break
+        visited.add(key)
+        library, name = aliases[key]
+    return "unknown"
+
+
 def count_exports(reference, bindings, aliases):
-    def classify(library, name):
-        visited = set()
-        while (library, name) not in visited and len(visited) <= 32:
-            entries = bindings.get(library, {})
-            state = entries.get((False, name)) or entries.get((True, name.lower()))
-            if state:
-                return "alias" if visited and state == "direct" else state
-            key = (library, name)
-            if key not in aliases:
-                break
-            visited.add(key)
-            library, name = aliases[key]
-        return "unknown"
+    forwarders = read_aliases("GeneratedReferenceForwarders.inl")
+    literal = r'L("(?:\\.|[^"\\])*")'
+    diagnostic = {
+        (json.loads(library), json.loads(name), int(ordinal))
+        for library, name, ordinal in re.findall(
+            rf'^X\(\d+, {literal}, {literal}, (\d+)\)$',
+            source("GeneratedDiagnosticApiStubs.inl"), re.M)
+    }
+
+    def classify(library, name, ordinal):
+        key = (library, name or f"#{ordinal}")
+        state = classify_export(*key, bindings, aliases)
+        if state == "unknown" and key in forwarders:
+            target = forwarders[key]
+            if classify_export(*target, bindings, aliases) == "direct":
+                return "alias"
+        if state == "unknown" and (library, name or "", ordinal) in diagnostic:
+            return "diagnostic"
+        return state
 
     rows = {}
     for path in sorted(reference.glob("*.json")):
         data = json.loads(path.read_text(encoding="utf-8-sig"))
         library = path.stem.lower()
         entries = {(entry["ordinal"], entry["name"]) for entry in data["exports"]}
-        rows[library] = Counter(classify(library, name or f"#{ordinal}") for ordinal, name in entries)
+        rows[library] = Counter(classify(library, name, ordinal)
+                                for ordinal, name in entries)
     if not rows:
         raise ValueError(f"No export reference JSON found in {reference}")
     return rows
@@ -155,15 +187,17 @@ def report(rows, total):
     def row(name, counts):
         size = counts.total()
         percent = f'{100 * (counts["direct"] + counts["alias"]) / size:.1f}%' if size else '—'
-        return "| " + " | ".join([name, *(str(counts[state]) for state in STATES), str(size), percent]) + " |"
+        resolution = f'{100 * (size - counts["unknown"]) / size:.1f}%' if size else '—'
+        return "| " + " | ".join([name, *(str(counts[state]) for state in STATES), str(size), percent, resolution]) + " |"
 
     return "\n".join([
         "# Win32Bridge export map", "", "![Export map by library](export-map.svg)", "",
         "The baseline is the Windows 7 x64 export index at `exports_ref/exports/nt61_x64`. Each unique name and ordinal pair counts once. Named exports are checked by name and entries without a name are checked by ordinal. DLLs and other PE libraries in the index are included.", "",
-        "The generator scans explicit resolver branches and tables in source. Direct bindings include bridge adapters and explicit host bindings. Aliases count when the bridge's generated redirection table leads to an identified binding. Known stubs and host-conditional cases tracked by the scanner are listed separately. Other partial shims can appear as bindings. Entries without a static match may still resolve through unmodeled code, host APIs or guest DLLs. The percentage measures identified direct and alias bindings. Xbox behavior requires runtime validation.", "",
+        "The generator scans explicit resolver branches and tables in source. Direct bindings include bridge adapters and explicit host bindings. Aliases include ReactOS redirects and NT 6.1 forwarders to identified bindings. Binding % counts only these two categories. Release x64 resolution % also includes generated typed stubs, existing stubs or conditional entries, and diagnostic stubs. These estimates describe import binding coverage. Diagnostic stubs apply to static imports and log the call before raising `STATUS_NOT_IMPLEMENTED`. Runtime resolution can differ, and entries without a static match may resolve through guest DLLs. See the [generated stub inventory](GENERATED-STUBS.md) for pending forwarders, data exports, and unclassified entries.", "",
+        "After regenerating stubs and reference forwarders with `python Win32Bridge/Tools/Generate-ApiStubs.py`, regenerate this map with the command below.", "",
         "Regenerate with Python 3.10 or later from the repository root. `python Win32Bridge/Tools/Generate-ExportMap.py`", "",
-        "| Library | Direct | Alias | Known stub / conditional | No binding identified | Total | Binding % |",
-        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Library | Direct | Alias / forwarder | Generated typed stub | Existing stub / conditional | Diagnostic stub | No binding identified | Total | Binding % | Release x64 resolution % |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         row("**Total**", total), *(row(f"`{name}`", counts) for name, counts in rows.items()), "",
     ])
 
@@ -192,8 +226,8 @@ def tiles(items, x, y, width, height):
 def svg(rows, total):
     ranked = sorted(((name, counts) for name, counts in rows.items() if counts.total()),
                     key=lambda item: (-item[1].total(), item[0]))
-    active = [(name, counts) for name, counts in ranked if counts["unknown"] != counts.total()]
-    remaining = [(name, counts) for name, counts in ranked if counts["unknown"] == counts.total()]
+    active = [(name, counts) for name, counts in ranked if counts.total() > counts["unknown"] + counts["diagnostic"]]
+    remaining = [(name, counts) for name, counts in ranked if counts.total() == counts["unknown"] + counts["diagnostic"]]
     slots = max(0, 44 - len(active))
     main = active + remaining[:slots]
     if remaining[slots:]:
@@ -208,13 +242,14 @@ def svg(rows, total):
         '<rect width="1100" height="655" rx="12" fill="#111a25"/>',
         '<g font-family="Segoe UI, system-ui, sans-serif" fill="#f1f5f9">',
         '<text x="22" y="37" font-size="25" font-weight="700">Win32Bridge export map</text>',
-        f'<text x="22" y="62" font-size="15" fill="#c0ccda">Windows 7 x64 · {matched:,} / {total.total():,} bindings identified · {len(rows)} libraries</text>',
+        f'<text x="22" y="62" font-size="15" fill="#c0ccda">Windows 7 x64 · {matched:,} bindings · {total["diagnostic"]:,} diagnostic stubs · {total.total():,} exports across {len(rows)} libraries</text>',
     ]
     for index, (state, color) in enumerate(STATES.items()):
-        x = 22 + index * 247
-        output.append(f'<rect x="{x}" y="77" width="12" height="12" rx="2" fill="{color}"/>')
-        output.append(f'<text x="{x + 18}" y="88" font-size="13">{LABELS[state]}</text>')
-    for (name, counts), (x, y, width, height) in tiles(main, 18, 106, 1064, 530):
+        x = 22 + index % 3 * 350
+        y = 77 + index // 3 * 20
+        output.append(f'<rect x="{x}" y="{y}" width="12" height="12" rx="2" fill="{color}"/>')
+        output.append(f'<text x="{x + 18}" y="{y + 11}" font-size="13">{LABELS[state]}</text>')
+    for (name, counts), (x, y, width, height) in tiles(main, 18, 124, 1064, 512):
         width, height = width * 0.98, height * 0.98
         size = counts.total()
         summary = ', '.join(f'{LABELS[state]} {counts[state]}' for state in STATES)
@@ -228,7 +263,7 @@ def svg(rows, total):
         if width >= len(name) * 6.6 + 12 and height >= 25:
             output.append(f'<text x="{x + 6:.2f}" y="{y + 17:.2f}" font-size="12" font-weight="650" paint-order="stroke" stroke="#111a25" stroke-width="2.5">{escape(name)}</text>')
             if height >= 42:
-                identified = counts['direct'] + counts['alias']
+                identified = size - counts["unknown"]
                 output.append(f'<text x="{x + 6:.2f}" y="{y + 34:.2f}" font-size="11" paint-order="stroke" stroke="#111a25" stroke-width="2.5">{identified:,} / {size:,}</text>')
         output.append('</g>')
     return "\n".join([*output, '</g></svg>', ''])

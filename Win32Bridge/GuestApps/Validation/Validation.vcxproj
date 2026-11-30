@@ -46,6 +46,9 @@
   <ItemGroup Condition="'$(ValidationApp)'=='CrtValidation' Or '$(ValidationApp)'=='SystemValidation' Or '$(ValidationApp)'=='Win32Gallery' Or '$(ValidationApp)'=='ConsoleValidation'">
     <ClCompile Include="$(ValidationApp).cpp" />
   </ItemGroup>
+  <ItemGroup Condition="'$(ValidationApp)'=='DiagnosticStubValidation'">
+    <ClCompile Include="DiagnosticStubValidation.cpp" />
+  </ItemGroup>
   <ItemGroup Condition="'$(ValidationApp)'=='Win32Gallery'">
     <ResourceCompile Include="Gallery.rc" />
     <ClCompile Include="..\DialogContracts\DialogContracts.cpp" />

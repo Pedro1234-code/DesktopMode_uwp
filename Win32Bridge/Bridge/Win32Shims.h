@@ -17,5 +17,6 @@ namespace Bridge
     SHORT WINAPI BridgeGetKeyState(int virtualKey);
     ULONGLONG MessageBoxWAdapterAddress();
     ImportResolution ResolveRuntimeImport(const ImportedSymbol& symbol);
+    ImportResolution ResolveDiagnosticApiStub(const ImportedSymbol& symbol);
 }
 }
