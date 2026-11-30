@@ -3277,12 +3277,10 @@ namespace
 void WINAPI Win32Bridge::Bridge::BridgeGetStartupInfoA(LPSTARTUPINFOA startupInfo)
 {
     if (!startupInfo) { SetGuestLastError(ERROR_INVALID_PARAMETER); return; }
-    ZeroMemory(startupInfo, sizeof(*startupInfo)); startupInfo->cb = sizeof(*startupInfo);
-    STARTUPINFOW wide{};
-    BridgeGetStartupInfoW(&wide);
-    startupInfo->wShowWindow = wide.wShowWindow;
-    startupInfo->cbReserved2 = wide.cbReserved2;
-    startupInfo->lpReserved2 = wide.lpReserved2;
+    STARTUPINFOA info{};
+    info.cb = sizeof(info);
+    if (auto runtime = CurrentGuestRuntime()) runtime->GetStartupInfo(info);
+    if (!CopyConsoleBytes(startupInfo, &info, sizeof(info))) SetGuestLastError(ERROR_NOACCESS);
 }
 
 HANDLE WINAPI Win32Bridge::Bridge::BridgeGetStdHandle(DWORD id)
@@ -5337,10 +5335,8 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCreateProcessW(
         }
         catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
     }
-    constexpr DWORD StartfUseStdHandles = 0x00000100;
-    const bool explicitStandard = (startupInfo->dwFlags & StartfUseStdHandles) != 0;
-    const HANDLE standardHandles[] = { startupInfo->hStdInput, startupInfo->hStdOutput, startupInfo->hStdError };
-    if (explicitStandard && !inheritHandles && (standardHandles[0] || standardHandles[1] || standardHandles[2]))
+    const bool explicitStandard = (startupInfo->dwFlags & GuestStartupUsesStandardHandles) != 0;
+    if (explicitStandard && !inheritHandles && (startupInfo->hStdInput || startupInfo->hStdOutput || startupInfo->hStdError))
     { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
 
     if ((creationFlags & 0x00000018u) == 0x00000018u) // DETACHED_PROCESS and CREATE_NEW_CONSOLE
@@ -5366,29 +5362,28 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCreateProcessW(
     }
 
     const std::wstring fullCommandLine = commandLine ? commandLine : L"";
+    const auto lookup = applicationName ? ExecutableLookup::ExactPath : ExecutableLookup::CommandLine;
     std::vector<std::wstring> executableCandidates;
-    if (applicationName && *applicationName)
+    if (applicationName)
     {
         executableCandidates.emplace_back(applicationName);
     }
     else
     {
-        size_t cursor = fullCommandLine.find_first_not_of(L" \t");
-        if (cursor == std::wstring::npos)
+        if (fullCommandLine.empty() || fullCommandLine.front() == L' ' || fullCommandLine.front() == L'\t')
         {
             SetGuestLastError(ERROR_INVALID_PARAMETER);
             return FALSE;
         }
-        if (fullCommandLine[cursor] == L'\"')
+        if (fullCommandLine.front() == L'\"')
         {
-            const size_t end = fullCommandLine.find(L'\"', cursor + 1);
+            const size_t end = fullCommandLine.find(L'\"', 1);
             if (end == std::wstring::npos)
             {
                 SetGuestLastError(ERROR_INVALID_PARAMETER);
                 return FALSE;
             }
-            executableCandidates.emplace_back(
-                fullCommandLine.substr(cursor + 1, end - cursor - 1));
+            executableCandidates.emplace_back(fullCommandLine.substr(1, end - 1));
         }
         else
         {
@@ -5396,45 +5391,36 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCreateProcessW(
             // executable is not quoted.  This preserves the Win32 ambiguity
             // rules for paths such as "C:\\Program Files\\tool arg" rather
             // than assuming that the first token is always the image name.
-            size_t end = cursor;
+            size_t end = 0;
             while (end < fullCommandLine.size())
             {
                 end = fullCommandLine.find_first_of(L" \t", end);
                 const size_t candidateEnd = end == std::wstring::npos
                     ? fullCommandLine.size() : end;
-                if (candidateEnd > cursor)
-                    executableCandidates.emplace_back(
-                        fullCommandLine.substr(cursor, candidateEnd - cursor));
+                executableCandidates.emplace_back(fullCommandLine.substr(0, candidateEnd));
                 if (end == std::wstring::npos) break;
                 end = fullCommandLine.find_first_not_of(L" \t", end);
                 if (end == std::wstring::npos) break;
             }
         }
     }
-    for (std::wstring& candidate : executableCandidates)
-    {
-        const size_t separator = candidate.find_last_of(L"\\/");
-        const size_t dot = candidate.find_last_of(L'.');
-        if (dot == std::wstring::npos ||
-            (separator != std::wstring::npos && dot < separator))
-        {
-            candidate += L".exe";
-        }
-    }
-
     GuestRuntime* runtime = CurrentGuestRuntime();
     if (!runtime)
     {
         SetGuestLastError(ERROR_INVALID_FUNCTION);
         return FALSE;
     }
+    std::wstring childDirectory;
     if (currentDirectory)
     {
         GuestStorageContext* storage = CurrentGuestStorageContext();
-        DWORD directoryError = ERROR_SUCCESS;
-        const DWORD attributes = storage
-            ? storage->GetGuestFileAttributes(currentDirectory, &directoryError)
-            : INVALID_FILE_ATTRIBUTES;
+        DWORD directoryError = ERROR_INVALID_FUNCTION;
+        if (!storage || !storage->CanonicalPath(currentDirectory, &childDirectory, &directoryError))
+        {
+            SetGuestLastError(directoryError);
+            return FALSE;
+        }
+        const DWORD attributes = storage->GetGuestFileAttributes(childDirectory.c_str(), &directoryError);
         if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0)
         {
             SetGuestLastError(directoryError == ERROR_SUCCESS ? ERROR_DIRECTORY : directoryError);
@@ -5444,13 +5430,17 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCreateProcessW(
     DWORD error = ERROR_FILE_NOT_FOUND;
     for (const std::wstring& executable : executableCandidates)
     {
-        const std::wstring effectiveCommandLine = fullCommandLine.empty()
-            ? L"\"" + executable + L"\""
-            : fullCommandLine;
+        std::wstring effectiveCommandLine = fullCommandLine;
+        if (effectiveCommandLine.empty())
+            effectiveCommandLine = L"\"" + executable + L"\"";
+        else if (!applicationName && effectiveCommandLine.front() != L'\"' &&
+            executable.find_first_of(L" \t") != std::wstring::npos)
+            effectiveCommandLine = L"\"" + executable + L"\"" + fullCommandLine.substr(executable.size());
+
         if (runtime->LaunchChildProcess(
-            executable.c_str(), effectiveCommandLine.c_str(), currentDirectory,
+            executable.c_str(), lookup, effectiveCommandLine.c_str(), currentDirectory ? childDirectory.c_str() : nullptr,
             processInformation, &error, environment ? &explicitEnvironment : nullptr, creationFlags,
-            inheritHandles != FALSE, explicitStandard ? standardHandles : nullptr, startupCrtData,
+            inheritHandles != FALSE, startupInfo, startupCrtData,
             processHandleFlags != 0, threadHandleFlags != 0,
             inheritedHandles.empty() ? nullptr : &inheritedHandles))
         {
@@ -5458,7 +5448,7 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCreateProcessW(
             return TRUE;
         }
         if (applicationName || (error != ERROR_FILE_NOT_FOUND &&
-            error != ERROR_PATH_NOT_FOUND && error != ERROR_MOD_NOT_FOUND))
+            error != ERROR_PATH_NOT_FOUND && error != ERROR_DIRECTORY && error != ERROR_MOD_NOT_FOUND))
         {
             break;
         }
@@ -5493,9 +5483,10 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCreateProcessA(
         output->resize(static_cast<size_t>(required - 1));
         return true;
     };
-    std::wstring application, command, directory;
+    std::wstring application, command, directory, reserved, desktop, title;
     if (!widen(applicationName, &application) || !widen(commandLine, &command) ||
-        !widen(currentDirectory, &directory))
+        !widen(currentDirectory, &directory) || !widen(startupInfo->lpReserved, &reserved) ||
+        !widen(startupInfo->lpDesktop, &desktop) || !widen(startupInfo->lpTitle, &title))
     {
         SetGuestLastError(ERROR_NO_UNICODE_TRANSLATION);
         return FALSE;
@@ -5509,13 +5500,10 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCreateProcessA(
     }
     auto& wide = startup.startup;
     wide.cb = static_cast<DWORD>(extended ? sizeof(startup) : sizeof(wide));
-    wide.dwFlags = startupInfo->dwFlags;
-    wide.wShowWindow = startupInfo->wShowWindow;
-    wide.cbReserved2 = startupInfo->cbReserved2;
-    wide.lpReserved2 = startupInfo->lpReserved2;
-    wide.hStdInput = startupInfo->hStdInput;
-    wide.hStdOutput = startupInfo->hStdOutput;
-    wide.hStdError = startupInfo->hStdError;
+    CopyStartupInfoFields(wide, *startupInfo);
+    wide.lpReserved = startupInfo->lpReserved ? const_cast<LPWSTR>(reserved.c_str()) : nullptr;
+    wide.lpDesktop = startupInfo->lpDesktop ? const_cast<LPWSTR>(desktop.c_str()) : nullptr;
+    wide.lpTitle = startupInfo->lpTitle ? const_cast<LPWSTR>(title.c_str()) : nullptr;
     std::vector<wchar_t> mutableCommand(command.begin(), command.end());
     mutableCommand.push_back(L'\0');
     return BridgeCreateProcessW(

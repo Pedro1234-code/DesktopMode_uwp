@@ -1739,7 +1739,15 @@ HWND WINAPI BridgeGetForegroundWindow()
 }
 
 BOOL WINAPI BridgeMessageBeep(UINT) { return TRUE; }
-BOOL WINAPI BridgeIsIconic(HWND) { return FALSE; }
+BOOL WINAPI BridgeIsIconic(HWND window)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    const auto style = static_cast<DWORD>(manager->GetGuestWindowLongPtr(window, GuestAbi::GwlStyle, &error));
+    BridgeSetLastError(error);
+    return (style & GuestAbi::WindowStyleMinimized) != 0;
+}
 
 HWND WINAPI BridgeSetActiveWindow(HWND window)
 {

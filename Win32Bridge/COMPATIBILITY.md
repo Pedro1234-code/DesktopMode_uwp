@@ -10,10 +10,10 @@ The counts do not represent Windows export coverage or a test pass rate.
 
 | API or subsystem | Implemented | Partial | Planned | Total |
 | --- | ---: | ---: | ---: | ---: |
-| PE loader | 8 | 3 | 2 | 13 |
-| Kernel32 | 14 | 5 | 4 | 23 |
+| PE loader | 9 | 3 | 2 | 14 |
+| Kernel32 | 15 | 5 | 4 | 24 |
 | NTDLL | 6 | 5 | 1 | 12 |
-| USER32 | 5 | 6 | 2 | 13 |
+| USER32 | 5 | 7 | 2 | 14 |
 | GDI32 | 6 | 4 | 1 | 11 |
 | COMCTL32 | 4 | 6 | 1 | 11 |
 | COMDLG32 / Shell32 | 3 | 4 | 4 | 11 |
@@ -53,6 +53,7 @@ The counts do not represent Windows export coverage or a test pass rate.
 - **Implemented** · IAT, delay imports and forwarders
 - **Implemented** · TLS and DLL lifecycle
 - **Implemented** · x64 unwind registration
+- **Implemented** · In-memory loading from authorized folders and removable media
 - **Implemented** · Per-process DLL search flags and explicit search directories
 - **Partial** · DLL search parity
 - **Implemented** · Section protections
@@ -78,6 +79,7 @@ The counts do not represent Windows export coverage or a test pass rate.
 - **Implemented** · Process-local section handles, shared views and section handle inheritance
 - **Implemented** · Selective handle inheritance through STARTUPINFOEX
 - **Implemented** · Suspended process and thread creation with ResumeThread
+- **Implemented** · STARTUPINFO metadata, standard handles, initial geometry and show state
 - **Implemented** · Session-local process and thread lookup, Toolhelp snapshots and PSAPI module queries
 - **Partial** · Process termination and suspension after execution starts
 - **Partial** · Additional startup attributes and job objects
@@ -113,6 +115,7 @@ The counts do not represent Windows export coverage or a test pass rate.
 - **Partial** · Painting and resize fidelity
 - **Implemented** · Class atoms and extra bytes
 - **Implemented** · Update regions and paint lifecycle
+- **Partial** · Guest minimize, maximize, restore and WINDOWPLACEMENT
 - **Partial** · Capture, activation and Z-order
 - **Partial** · Keyboard layouts and dead keys
 - **Partial** · Clipboard interoperability

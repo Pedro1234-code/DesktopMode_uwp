@@ -559,8 +559,8 @@ GuestStorageContext::GuestStorageContext(StorageFolder^ localFolder, const std::
         if (lastSeparator != std::wstring::npos &&
             m_paths.Resolve(m_modulePath.substr(0, lastSeparator).c_str(), &current, &ignored))
         {
-            m_moduleDirectory = current.canonical;
-            m_moduleDirectoryComponentCount = current.components.size();
+            m_authorizedDirectory = current.canonical;
+            m_authorizedDirectoryComponentCount = current.components.size();
             m_paths.SetCurrentDirectoryPath(current, &ignored);
         }
     }
@@ -688,19 +688,18 @@ bool GuestStorageContext::GetAuthorizedFolder(const GuestPath& path, StorageFold
     *folder = nullptr;
     if (IsLowerLayerTombstoned(path.canonical)) return false;
     StorageFolder^ current = m_moduleSourceFolder.Get();
-    const bool sameDirectory = !m_moduleDirectory.empty() &&
-        _wcsicmp(path.canonical.c_str(), m_moduleDirectory.c_str()) == 0;
-    const bool childDirectory = !m_moduleDirectory.empty() &&
-        path.canonical.size() > m_moduleDirectory.size() &&
-        path.canonical[m_moduleDirectory.size()] == L'\\' &&
-        _wcsnicmp(path.canonical.c_str(), m_moduleDirectory.c_str(),
-            m_moduleDirectory.size()) == 0;
+    const bool sameDirectory = !m_authorizedDirectory.empty() &&
+        _wcsicmp(path.canonical.c_str(), m_authorizedDirectory.c_str()) == 0;
+    const bool childDirectory = !m_authorizedDirectory.empty() &&
+        path.canonical.size() > m_authorizedDirectory.size() &&
+        (m_authorizedDirectory.back() == L'\\' || path.canonical[m_authorizedDirectory.size()] == L'\\') &&
+        _wcsnicmp(path.canonical.c_str(), m_authorizedDirectory.c_str(), m_authorizedDirectory.size()) == 0;
     if (!current || (!sameDirectory && !childDirectory) ||
-        path.components.size() < m_moduleDirectoryComponentCount)
+        path.components.size() < m_authorizedDirectoryComponentCount)
         return false;
     try
     {
-        for (size_t index = m_moduleDirectoryComponentCount; index < path.components.size(); ++index)
+        for (size_t index = m_authorizedDirectoryComponentCount; index < path.components.size(); ++index)
             current = create_task(current->GetFolderAsync(
                 ref new String(path.components[index].c_str()))).get();
         *folder = current;
@@ -709,26 +708,31 @@ bool GuestStorageContext::GetAuthorizedFolder(const GuestPath& path, StorageFold
     catch (...) { return false; }
 }
 
-bool GuestStorageContext::OpenAuthorizedFile(const GuestPath& path, DWORD desiredAccess,
+std::shared_ptr<GuestStorageContext> GuestStorageContext::CreateChildContext(const std::wstring& modulePath) const
+{
+    auto child = std::make_shared<GuestStorageContext>(LocalFolder(), modulePath,
+        m_moduleSourceFolder.Get(), ExternalFolder());
+    // The child's image can be in a subdirectory of the same mount. Preserve
+    // its original logical root so inherited working directories still resolve.
+    child->m_authorizedDirectory = m_authorizedDirectory;
+    child->m_authorizedDirectoryComponentCount = m_authorizedDirectoryComponentCount;
+    return child;
+}
+
+bool GuestStorageContext::OpenAuthorizedFile(const GuestPath& path, StorageFile^ file, DWORD desiredAccess,
     DWORD shareMode, DWORD flags, HANDLE* guestHandle, DWORD* win32Error)
 {
-    if (IsLowerLayerTombstoned(path.canonical)) return false;
-    if (HasWriteAccess(desiredAccess) || path.components.size() <= m_moduleDirectoryComponentCount)
-        return false;
-    GuestPath parentPath = path;
-    const std::wstring leaf = parentPath.components.back();
-    parentPath.components.pop_back();
-    parentPath.canonical = parentPath.canonical.substr(0, parentPath.canonical.find_last_of(L'\\'));
-    StorageFolder^ parent = nullptr;
-    if (!GetAuthorizedFolder(parentPath, &parent)) return false;
     try
     {
-        StorageFile^ file = create_task(parent->GetFileAsync(ref new String(leaf.c_str()))).get();
         IRandomAccessStream^ stream = create_task(file->OpenAsync(FileAccessMode::Read)).get();
         return AddFile(stream, true, false, path.canonical, desiredAccess, shareMode,
             flags & ~FILE_FLAG_DELETE_ON_CLOSE, guestHandle, win32Error);
     }
-    catch (...) { return false; }
+    catch (Exception^ exception)
+    {
+        SetWin32Error(win32Error, ErrorFromException(exception));
+        return false;
+    }
 }
 
 bool GuestStorageContext::EnsureLayout(std::wstring* error)
@@ -1377,9 +1381,9 @@ bool GuestStorageContext::CreateFile(
 
     if (!haveLocalParent)
     {
-        if (creationDisposition == OPEN_EXISTING && !writable && authorizedFile &&
-            OpenAuthorizedFile(path, desiredAccess, shareMode, flagsAndAttributes, guestHandle, win32Error))
-            return true;
+        if (creationDisposition == OPEN_EXISTING && !writable && authorizedFile)
+            return OpenAuthorizedFile(path, authorizedFile, desiredAccess, shareMode, flagsAndAttributes,
+                guestHandle, win32Error);
         return false;
     }
 
@@ -1389,9 +1393,10 @@ bool GuestStorageContext::CreateFile(
         return false;
     }
 
-    if (authorizedFile && !writable && creationDisposition == OPEN_ALWAYS &&
-        OpenAuthorizedFile(path, desiredAccess, shareMode, flagsAndAttributes, guestHandle, win32Error))
+    if (authorizedFile && !writable && creationDisposition == OPEN_ALWAYS)
     {
+        if (!OpenAuthorizedFile(path, authorizedFile, desiredAccess, shareMode, flagsAndAttributes,
+            guestHandle, win32Error)) return false;
         SetWin32Error(win32Error, ERROR_ALREADY_EXISTS);
         return true;
     }
@@ -1440,9 +1445,9 @@ bool GuestStorageContext::CreateFile(
         }
     }
 
+    StorageFile^ file = nullptr;
     try
     {
-        StorageFile^ file = nullptr;
         const auto name = ref new String(leaf.c_str());
         switch (creationDisposition)
         {
@@ -1506,10 +1511,12 @@ bool GuestStorageContext::CreateFile(
     }
     catch (Exception^ exception)
     {
-        if (creationDisposition == OPEN_EXISTING &&
-            OpenAuthorizedFile(path, desiredAccess, shareMode, flagsAndAttributes, guestHandle, win32Error))
-            return true;
-        SetWin32Error(win32Error, ErrorFromException(exception));
+        const DWORD error = ErrorFromException(exception);
+        if (!file && authorizedFile && !writable && creationDisposition == OPEN_EXISTING &&
+            (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND))
+            return OpenAuthorizedFile(path, authorizedFile, desiredAccess, shareMode, flagsAndAttributes,
+                guestHandle, win32Error);
+        SetWin32Error(win32Error, error);
         return false;
     }
 }
@@ -3175,10 +3182,18 @@ DWORD GuestStorageContext::GetGuestFileAttributes(LPCWSTR path, DWORD* win32Erro
         return ApplyAttributeOverride(resolved.canonical, FILE_ATTRIBUTE_DIRECTORY);
     }
 
+    const bool authorizedRoot = m_moduleSourceFolder.Get() &&
+        _wcsicmp(resolved.canonical.c_str(), m_authorizedDirectory.c_str()) == 0;
+    const auto authorizedRootAttributes = [&]()
+    {
+        SetWin32Error(win32Error, ERROR_SUCCESS);
+        return ApplyAttributeOverride(resolved.canonical, FILE_ATTRIBUTE_DIRECTORY);
+    };
     StorageFolder^ parent = nullptr;
     std::wstring leaf;
     if (!GetParentFolder(resolved, &parent, &leaf, win32Error))
     {
+        if (authorizedRoot) return authorizedRootAttributes();
         StorageFolder^ authorizedParent = nullptr;
         GuestPath parentPath = resolved;
         parentPath.components.pop_back();
@@ -3199,6 +3214,9 @@ DWORD GuestStorageContext::GetGuestFileAttributes(LPCWSTR path, DWORD* win32Erro
     }
     catch (Exception^ exception)
     {
+        const DWORD error = ErrorFromException(exception);
+        if (authorizedRoot && (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND))
+            return authorizedRootAttributes();
         StorageFolder^ authorizedParent = nullptr;
         GuestPath parentPath = resolved;
         parentPath.components.pop_back();
@@ -3214,7 +3232,7 @@ DWORD GuestStorageContext::GetGuestFileAttributes(LPCWSTR path, DWORD* win32Erro
             }
             catch (...) { }
         }
-        SetWin32Error(win32Error, ErrorFromException(exception));
+        SetWin32Error(win32Error, error);
         return INVALID_FILE_ATTRIBUTES;
     }
 }
@@ -3427,9 +3445,11 @@ bool GuestStorageContext::SetCurrentDirectory(LPCWSTR path, DWORD* win32Error)
         return false;
     }
 
-    StorageFolder^ folder = nullptr;
-    if (!GetDirectoryFolder(resolved, &folder, win32Error))
+    const DWORD attributes = GetGuestFileAttributes(resolved.canonical.c_str(), win32Error);
+    if (attributes == INVALID_FILE_ATTRIBUTES) return false;
+    if (!(attributes & FILE_ATTRIBUTE_DIRECTORY))
     {
+        SetWin32Error(win32Error, ERROR_DIRECTORY);
         return false;
     }
 

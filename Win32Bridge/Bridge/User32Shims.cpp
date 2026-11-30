@@ -936,16 +936,6 @@ namespace
         return true;
     }
 
-    struct GuestWindowPlacement
-    {
-        UINT length;
-        UINT flags;
-        UINT showCmd;
-        POINT minPosition;
-        POINT maxPosition;
-        RECT normalPosition;
-    };
-
     struct VirtualMenuItem
     {
         UINT identifier = 0;
@@ -2653,15 +2643,12 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeIsWindowEnabled(HWND window)
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeIsZoomed(HWND window)
 {
-    if (!BridgeIsWindow(window))
-    {
-        BridgeSetLastError(ERROR_INVALID_WINDOW_HANDLE);
-        return FALSE;
-    }
-    // The bridge currently exposes one non-maximized guest presentation
-    // surface. Returning FALSE is the normal state, not an unsupported call.
-    BridgeSetLastError(ERROR_SUCCESS);
-    return FALSE;
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    const auto style = static_cast<DWORD>(manager->GetGuestWindowLongPtr(window, GuestAbi::GwlStyle, &error));
+    BridgeSetLastError(error);
+    return (style & GuestAbi::WindowStyleMaximized) != 0;
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeEnableWindow(HWND window, BOOL enable)
@@ -4451,38 +4438,34 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeClientToScreen(HWND window, LPPOINT point
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeGetWindowPlacement(HWND window, void* placement)
 {
-    auto* result = static_cast<GuestWindowPlacement*>(placement);
-    if (!result || result->length < sizeof(GuestWindowPlacement) || !BridgeGetWindowRect(window, &result->normalPosition)) return FALSE;
-    result->flags = 0;
-    // A number of conventional desktop applications use
-    // GetWindowPlacement/SetWindowPlacement instead of ShowWindow during
-    // their first startup. Preserve the current visibility so their later
-    // showCmd update can make a newly-created top-level guest visible.
-    result->showCmd = BridgeIsWindowVisible(window) ? 1u : 0u;
-    result->minPosition = { 0, 0 };
-    result->maxPosition = { 0, 0 };
-    return TRUE;
+    auto* result = static_cast<GuestAbi::WindowPlacement*>(placement);
+    if (!result || result->length != sizeof(*result))
+    {
+        BridgeSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    const BOOL copied = manager->GetGuestWindowPlacement(window, result, &error);
+    BridgeSetLastError(error);
+    return copied;
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeSetWindowPlacement(HWND window, const void* placement)
 {
-    const auto* source = static_cast<const GuestWindowPlacement*>(placement);
-    if (!source || source->length < sizeof(GuestWindowPlacement)) return FALSE;
-    const RECT& rect = source->normalPosition;
-    if (!BridgeSetWindowPos(window, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, 0))
+    const auto* source = static_cast<const GuestAbi::WindowPlacement*>(placement);
+    if (!source || source->length != sizeof(*source))
     {
+        BridgeSetLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-
-    // SW_HIDE is the only hiding command. Every other documented showCmd
-    // value (normal, minimized, maximized, restore, and default) is presented
-    // as an active guest surface in this initial client-only window model.
-    // Do not return ShowWindow's "previously visible" result: successful
-    // SetWindowPlacement reports TRUE even when it changed hidden -> shown.
-    BridgeShowWindow(window, source->showCmd == 0 ? 0 : 1);
-    RuntimeDiagnostics::Record(
-        L"WINDOW PLACEMENT: showCmd " + std::to_wstring(source->showCmd) + L" applied.");
-    return TRUE;
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    const BOOL applied = manager->SetGuestWindowPlacement(window, *source, &error);
+    BridgeSetLastError(error);
+    return applied;
 }
 
 HBITMAP WINAPI Win32Bridge::Bridge::BridgeLoadBitmapW(HINSTANCE instance, LPCWSTR resource)

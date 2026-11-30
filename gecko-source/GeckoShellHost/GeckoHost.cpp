@@ -306,7 +306,7 @@ namespace winrt::DesktopMode::Gecko::implementation
                 engineView_->Stop();
                 engineView_->SetInputEnabled(false);
                 g_runtimeStarted.store(false);
-                throw hresult_error(E_FAIL, L"The Gecko runtime could not be started.");
+                throw hresult_error(E_FAIL, L"The Strawfox runtime could not be started.");
             }
 
             active_ = true;
@@ -503,7 +503,7 @@ namespace winrt::DesktopMode::Gecko::implementation
     {
         if (!started_ || !engineView_)
         {
-            throw hresult_error(E_PENDING, L"Start the shared Gecko runtime before opening a window.");
+            throw hresult_error(E_PENDING, L"Start Strawfox before opening a window.");
         }
         Uri target(url);
         if (target.SchemeName() != L"https" && target.SchemeName() != L"http" &&

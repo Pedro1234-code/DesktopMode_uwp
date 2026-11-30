@@ -202,12 +202,11 @@ UINT WINAPI Win32Bridge::Bridge::BridgeGetACP() { return GuestAnsiCodePage; }
 void WINAPI Win32Bridge::Bridge::BridgeGetStartupInfoW(LPSTARTUPINFOW startupInfo)
 {
     if (!startupInfo) { SetGuestLastError(ERROR_INVALID_PARAMETER); return; }
-    ZeroMemory(startupInfo, sizeof(*startupInfo));
-    startupInfo->cb = sizeof(*startupInfo);
-    startupInfo->dwFlags = 0x00000001u; // STARTF_USESHOWWINDOW
-    startupInfo->wShowWindow = SW_SHOWNORMAL;
-    if (auto runtime = CurrentGuestRuntime()) runtime->FillStartupCrtData(*startupInfo);
-    SetGuestLastError(ERROR_SUCCESS);
+    STARTUPINFOW info{};
+    info.cb = sizeof(info);
+    if (auto runtime = CurrentGuestRuntime()) runtime->GetStartupInfo(info);
+    const bool copied = CopyConsoleBytes(startupInfo, &info, sizeof(info));
+    if (!copied) SetGuestLastError(ERROR_NOACCESS);
 }
 
 DWORD WINAPI Win32Bridge::Bridge::BridgeGetFullPathNameW(

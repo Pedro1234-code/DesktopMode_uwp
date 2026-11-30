@@ -52,6 +52,12 @@ Desktop Mode includes an highly experimental bridge for loading Win32 PEs in .ex
 
 [Win32Bridge Compatibility Map](Win32Bridge/BRIDGE.md#compatibility-map)
 
+### Win32 export map
+
+[![Win32Bridge export map against the Windows 7 x64 baseline](Win32Bridge/export-map.svg)](Win32Bridge/EXPORT-MAP.md)
+
+Tile area reflects the number of exports in each library. Colors show direct bindings, aliases, known stubs or conditional bindings, and exports with no binding identified in the source audit. [See the breakdown for every library and how the map is generated.](Win32Bridge/EXPORT-MAP.md)
+
 ## Enable Loopback
 In order to be able to use Xbox Device Portal directly from Strawfox, and use the (planned) Appx Installer feature, you must enable loopback every reboot. Here's how to do it:
 

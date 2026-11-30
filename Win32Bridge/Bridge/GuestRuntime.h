@@ -24,6 +24,28 @@ namespace Bridge
     class GuestWindowManager;
     class GuestModuleLoader;
     class GuestRegistryContext;
+    enum class ExecutableLookup { ExactPath, CommandLine };
+    constexpr DWORD GuestStartupUsesShowWindow = 0x00000001u;
+    constexpr DWORD GuestStartupUsesStandardHandles = 0x00000100u;
+
+    template<class Destination, class Source>
+    void CopyStartupInfoFields(Destination& target, const Source& source)
+    {
+        target.dwX = source.dwX;
+        target.dwY = source.dwY;
+        target.dwXSize = source.dwXSize;
+        target.dwYSize = source.dwYSize;
+        target.dwXCountChars = source.dwXCountChars;
+        target.dwYCountChars = source.dwYCountChars;
+        target.dwFillAttribute = source.dwFillAttribute;
+        target.dwFlags = source.dwFlags;
+        target.wShowWindow = source.wShowWindow;
+        target.cbReserved2 = source.cbReserved2;
+        target.lpReserved2 = source.lpReserved2;
+        target.hStdInput = source.hStdInput;
+        target.hStdOutput = source.hStdOutput;
+        target.hStdError = source.hStdError;
+    }
 
     // Owns one fully prepared guest image. A guest becomes runnable only after
     // every import has an adapter address and its pages are sealed W^X.
@@ -33,7 +55,6 @@ namespace Bridge
         void SetStorageContext(std::shared_ptr<GuestStorageContext> storage) { m_storage = std::move(storage); }
         void SetRegistryContext(std::shared_ptr<GuestRegistryContext> registry) { m_registry = std::move(registry); }
         void SetWindowManager(std::shared_ptr<GuestWindowManager> windows) { m_windows = std::move(windows); }
-        void SetModuleSourceFolder(Windows::Storage::StorageFolder^ folder) { m_moduleSourceFolder = folder; }
         void SetCommandLine(std::wstring commandLine) { m_commandLine = std::move(commandLine); }
         void SetInitialCurrentDirectory(std::wstring directory) { m_initialCurrentDirectory = std::move(directory); }
         void SetInitialEnvironment(std::vector<std::wstring> entries) { m_initialEnvironment = std::move(entries); m_hasInitialEnvironment = true; }
@@ -55,21 +76,22 @@ namespace Bridge
         bool Run(int* exitCode, std::wstring* error, const std::function<void()>& bindingObserver = {});
         bool LaunchChildProcess(
             LPCWSTR executableName,
+            ExecutableLookup lookup,
             LPCWSTR commandLine,
             LPCWSTR currentDirectory,
             LPPROCESS_INFORMATION processInformation,
             DWORD* win32Error,
             const std::vector<std::wstring>* environment = nullptr,
             DWORD creationFlags = 0, bool inheritHandles = false,
-            const HANDLE* standardHandles = nullptr,
+            const STARTUPINFOW* startupInfo = nullptr,
             const std::vector<BYTE>& startupCrtData = {},
             bool inheritProcessHandle = false, bool inheritThreadHandle = false,
             const std::unordered_set<ULONG_PTR>* inheritedHandleList = nullptr);
-        void FillStartupCrtData(STARTUPINFOW& startupInfo)
-        {
-            startupInfo.cbReserved2 = static_cast<WORD>(m_startupCrtData.size());
-            startupInfo.lpReserved2 = m_startupCrtData.empty() ? nullptr : m_startupCrtData.data();
-        }
+        void GetStartupInfo(STARTUPINFOW& startupInfo);
+        void GetStartupInfo(STARTUPINFOA& startupInfo);
+        void ApplyStartupWindowGeometry(bool defaultPosition, bool defaultSize,
+            int& x, int& y, int& width, int& height);
+        int StartupShowCommand(int command, bool firstMainWindowCandidate);
         HANDLE LaunchThread(
             SIZE_T stackSize,
             LPTHREAD_START_ROUTINE startAddress,
@@ -87,6 +109,7 @@ namespace Bridge
     private:
         struct WorkerLease;
         void WaitForWorkers();
+        void SetStartupInfo(const STARTUPINFOW* startupInfo);
 
         PeImageInfo m_metadata;
         MappedPeImage m_mapped;
@@ -101,7 +124,6 @@ namespace Bridge
         std::atomic<unsigned> m_consoleColumns{80}, m_consoleRows{25};
         std::shared_ptr<GuestModuleLoader> m_modules;
         std::shared_ptr<GuestRegistryContext> m_registry;
-        Platform::Agile<Windows::Storage::StorageFolder^> m_moduleSourceFolder;
         ImportResolver m_resolver;
         std::wstring m_commandLine;
         std::wstring m_initialCurrentDirectory;
@@ -113,6 +135,10 @@ namespace Bridge
         GuestKernelContext::Completion m_initialThread;
         std::shared_ptr<GuestKernelContext> m_initialKernel;
         std::array<HANDLE,3> m_initialStandardHandles{};
+        STARTUPINFOW m_startupInfo{};
+        std::array<std::wstring, 3> m_wideStartupText;
+        std::array<std::string, 3> m_ansiStartupText;
+        std::atomic<DWORD> m_pendingStartupWindowFlags{0};
         std::vector<BYTE> m_startupCrtData;
         bool m_hasInitialStandardHandles = false;
         bool m_detachedConsole = false, m_createConsole = false;

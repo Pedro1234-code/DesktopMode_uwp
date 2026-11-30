@@ -264,8 +264,8 @@ BOOL WINAPI BridgeGetVolumePathNameW(LPCWSTR path,LPWSTR output,DWORD length){
 }
 BOOL WINAPI BridgeNeedCurrentDirectoryForExePathW(LPCWSTR name){
     if(!name){SetGuestLastError(ERROR_INVALID_PARAMETER);return FALSE;}
-    if(wcschr(name,L'\\')||wcschr(name,L'/'))return TRUE;
-    auto loader=CurrentGuestModuleLoader();std::wstring value;return !(loader&&loader->Environment().Get(L"NoDefaultCurrentDirectoryInExePath",&value));
+    const auto loader = CurrentGuestModuleLoader();
+    return !loader || loader->NeedsCurrentDirectoryForExecutable(name);
 }
 BOOL WINAPI BridgeSetEnvironmentStringsW(LPWCH block){
     if(!block){SetGuestLastError(ERROR_INVALID_PARAMETER);return FALSE;}auto loader=CurrentGuestModuleLoader();if(!loader){SetGuestLastError(ERROR_INVALID_FUNCTION);return FALSE;}

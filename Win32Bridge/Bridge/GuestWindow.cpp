@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Bridge/CRT/CrtExceptions.h"
 #include "Bridge/GuestKernel.h"
+#include "Bridge/GuestRuntime.h"
 #include "Bridge\\CommonControlsShims.h"
 #include "Bridge\\ActivationContext.h"
 #include "Bridge\\DialogResources.h"
@@ -491,6 +492,24 @@ namespace
     int DefaultCoordinate(int value)
     {
         return value == GuestAbi::CwUseDefault ? 0 : value;
+    }
+
+    UINT WindowSizeState(DWORD style)
+    {
+        if (style & GuestAbi::WindowStyleMinimized) return GuestAbi::SizeMinimized;
+        if (style & GuestAbi::WindowStyleMaximized) return GuestAbi::SizeMaximized;
+        return GuestAbi::SizeRestored;
+    }
+
+    int SystemCommandShowMode(WPARAM command)
+    {
+        switch (command & GuestAbi::ScMask)
+        {
+        case GuestAbi::ScMinimize: return SW_MINIMIZE;
+        case GuestAbi::ScMaximize: return SW_SHOWMAXIMIZED;
+        case GuestAbi::ScRestore: return SW_RESTORE;
+        default: return -1;
+        }
     }
 
     struct EditVisualLine final
@@ -2582,7 +2601,7 @@ namespace
 
     void ClearPresentation(
         const std::shared_ptr<GuestPresentationState>& presentation,
-        std::uint64_t epoch)
+        std::uint64_t epoch, std::uint64_t serial = 0)
     {
         if (!presentation)
         {
@@ -2597,12 +2616,13 @@ namespace
                 return;
             }
             dispatcher->RunAsync(CoreDispatcherPriority::Normal,
-                ref new DispatchedHandler([presentation, epoch]()
+                ref new DispatchedHandler([presentation, epoch, serial]()
             {
                 try
                 {
                     std::lock_guard<std::mutex> guard(presentation->lock);
-                    if (presentation->epoch != epoch)
+                    if (presentation->epoch != epoch ||
+                        (serial && presentation->frameSerial != serial))
                     {
                         return;
                     }
@@ -2657,6 +2677,10 @@ struct GuestWindowManager::WindowRecord final
     GuestAbi::WndProc procedure = nullptr;
     std::wstring title;
     RECT bounds = {};
+    RECT normalBounds = {};
+    POINT minPosition{ -1, -1 };
+    POINT maxPosition{ -1, -1 };
+    bool restoreToMaximized = false;
     RECT clientArea = {};
     DWORD style = 0;
     DWORD extendedStyle = 0;
@@ -3575,6 +3599,12 @@ HWND GuestWindowManager::CreateGuestWindow(
         return nullptr;
     }
     const bool overlapped = !childWindow && (style & 0x80000000u) == 0; // WS_POPUP
+    if (overlapped)
+    {
+        if (auto runtime = CurrentGuestRuntime())
+            runtime->ApplyStartupWindowGeometry(x == GuestAbi::CwUseDefault, width == GuestAbi::CwUseDefault,
+                x, y, width, height);
+    }
     const bool defaultTopLevelX = overlapped && x == GuestAbi::CwUseDefault;
     const bool defaultTopLevelY = overlapped && y == GuestAbi::CwUseDefault;
     window->viewportWidthBound = overlapped && width == GuestAbi::CwUseDefault;
@@ -3591,8 +3621,9 @@ HWND GuestWindowManager::CreateGuestWindow(
     window->bounds.top = defaultTopLevelY && initialWindowHeight < m_viewportHeight.load()
         ? (m_viewportHeight.load() - initialWindowHeight) / 2
         : DefaultCoordinate(y);
-    window->bounds.right = window->bounds.left + initialWindowWidth;
-    window->bounds.bottom = window->bounds.top + initialWindowHeight;
+    window->bounds.right = SaturatingAdd(window->bounds.left, initialWindowWidth);
+    window->bounds.bottom = SaturatingAdd(window->bounds.top, initialWindowHeight);
+    window->normalBounds = window->bounds;
     if (!window->surface.Resize(window->bounds.right - window->bounds.left, window->bounds.bottom - window->bounds.top, MiniGdi::OpaqueWhite))
     {
         SetWin32Error(win32Error, ERROR_NOT_ENOUGH_MEMORY);
@@ -3797,7 +3828,10 @@ HWND GuestWindowManager::CreateGuestWindow(
     if (initiallyVisible)
     {
         DWORD ignored = ERROR_SUCCESS;
-        ShowGuestWindow(window->handle, GuestAbi::SwShow, &ignored);
+        const UINT state = WindowSizeState(style);
+        const int command = state == GuestAbi::SizeMaximized ? SW_SHOWMAXIMIZED :
+            (state == GuestAbi::SizeMinimized ? SW_SHOWMINIMIZED : GuestAbi::SwShow);
+        ShowGuestWindow(window->handle, command, &ignored);
     }
 
     SetWin32Error(win32Error, ERROR_SUCCESS);
@@ -3995,8 +4029,9 @@ void GuestWindowManager::LayoutGuestRebar(HWND rebar)
         std::to_wstring(availableHeight) + L".");
 }
 
-bool GuestWindowManager::IsGuestWindowVisibleInternal(HWND window) const
+bool GuestWindowManager::IsGuestWindowVisibleInternal(HWND window, bool includeMinimized) const
 {
+    if (!window) return false;
     std::unordered_set<ULONG_PTR> visited;
     HWND current = window;
     while (current)
@@ -4016,7 +4051,8 @@ bool GuestWindowManager::IsGuestWindowVisibleInternal(HWND window) const
         HWND parent = nullptr;
         {
             std::lock_guard<std::mutex> guard(record->lock);
-            if (record->destroyed || !record->visible)
+            if (record->destroyed || !record->visible ||
+                (!includeMinimized && (record->style & GuestAbi::WindowStyleMinimized)))
             {
                 return false;
             }
@@ -4554,20 +4590,72 @@ BOOL GuestWindowManager::ShowGuestWindow(HWND window, int command, DWORD* win32E
         return FALSE;
     }
 
-    const bool show = command != GuestAbi::SwHide;
+    bool show;
     bool wasVisible = false;
     bool enabled = false;
     HWND parent = nullptr;
     int width = 0;
     int height = 0;
     {
-        std::lock_guard<std::mutex> guard(record->lock);
+        std::unique_lock<std::mutex> guard(record->lock);
         if (record->destroyed)
         {
             SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
             return FALSE;
         }
+        if (auto runtime = CurrentGuestRuntime(); runtime && record->processId == BridgeGetCurrentProcessId())
+        {
+            const bool mainWindowCandidate = !record->parent && !record->owner &&
+                (record->style & GuestWsChild) == 0 &&
+                (record->style & GuestMetrics::WindowStyleCaption) == GuestMetrics::WindowStyleCaption;
+            command = runtime->StartupShowCommand(command, mainWindowCandidate);
+        }
+        show = command != GuestAbi::SwHide;
         wasVisible = record->visible;
+        const UINT previousState = WindowSizeState(record->style);
+        UINT state = previousState;
+        switch (command)
+        {
+        case SW_SHOWMINIMIZED:
+        case SW_MINIMIZE:
+        case SW_SHOWMINNOACTIVE:
+        case SW_FORCEMINIMIZE:
+            state = GuestAbi::SizeMinimized;
+            break;
+        case SW_SHOWMAXIMIZED:
+            state = GuestAbi::SizeMaximized;
+            break;
+        case SW_RESTORE:
+            state = previousState == GuestAbi::SizeMinimized && record->restoreToMaximized
+                ? GuestAbi::SizeMaximized : GuestAbi::SizeRestored;
+            break;
+        case SW_SHOWNORMAL:
+        case SW_SHOWNOACTIVATE:
+            state = GuestAbi::SizeRestored;
+            break;
+        }
+        if (show && (state != previousState ||
+            (!wasVisible && command == SW_SHOWMAXIMIZED)))
+        {
+            const RECT normal = record->normalBounds;
+            const HWND parentWindow = record->parent;
+            guard.unlock();
+
+            RECT target = normal;
+            if (state == GuestAbi::SizeMaximized)
+            {
+                target = GetGuestViewportRect();
+                if (parentWindow) GetGuestClientRect(parentWindow, &target, nullptr);
+            }
+            UINT flags = GuestSwpNoZOrder | GuestSwpShowWindow;
+            if (command == SW_SHOWNOACTIVATE) flags |= GuestSwpNoActivate;
+            if (state == GuestAbi::SizeMinimized)
+                flags |= GuestSwpNoMove | GuestSwpNoSize | GuestSwpNoActivate;
+            if (!SetGuestWindowPos(window, nullptr, target.left, target.top,
+                target.right - target.left, target.bottom - target.top, flags, win32Error, state))
+                return FALSE;
+            return wasVisible ? TRUE : FALSE;
+        }
         record->visible = show;
         if (show)
         {
@@ -4606,7 +4694,10 @@ BOOL GuestWindowManager::ShowGuestWindow(HWND window, int command, DWORD* win32E
             DWORD ignored = ERROR_SUCCESS;
             SetGuestForegroundWindow(window, false, &ignored);
         }
-        PostGuestMessage(window, GuestAbi::WmSize, GuestAbi::SizeRestored,
+        const UINT sizeState = WindowSizeState(static_cast<DWORD>(
+            GetGuestWindowLongPtr(window, GuestAbi::GwlStyle, nullptr)));
+        if (sizeState == GuestAbi::SizeMinimized) width = height = 0;
+        PostGuestMessage(window, GuestAbi::WmSize, sizeState,
             GuestAbi::MakeMouseLParam(static_cast<WORD>(width), static_cast<WORD>(height)), nullptr);
         InvalidateGuestRect(window, nullptr, TRUE, nullptr);
         // WS_VISIBLE on a child does not make it screen-visible while one of
@@ -4649,6 +4740,79 @@ BOOL GuestWindowManager::ShowGuestWindow(HWND window, int command, DWORD* win32E
     return wasVisible ? TRUE : FALSE;
 }
 
+BOOL GuestWindowManager::GetGuestWindowPlacement(HWND window, GuestAbi::WindowPlacement* placement,
+    DWORD* win32Error) const
+{
+    const auto record = FindWindow(window);
+    if (!record || !placement)
+    {
+        SetWin32Error(win32Error, placement ? ERROR_INVALID_WINDOW_HANDLE : ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    std::lock_guard<std::mutex> guard(record->lock);
+    if (record->destroyed)
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
+    }
+    const UINT state = WindowSizeState(record->style);
+    const UINT command = state == GuestAbi::SizeMinimized ? SW_SHOWMINIMIZED :
+        (state == GuestAbi::SizeMaximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
+    *placement = { sizeof(*placement), 0, command, record->minPosition, record->maxPosition,
+        state == GuestAbi::SizeRestored ? record->bounds : record->normalBounds };
+    SetWin32Error(win32Error, ERROR_SUCCESS);
+    return TRUE;
+}
+
+BOOL GuestWindowManager::SetGuestWindowPlacement(HWND window, const GuestAbi::WindowPlacement& placement,
+    DWORD* win32Error)
+{
+    const auto record = FindWindow(window);
+    if (!record)
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
+    }
+    const RECT& normal = placement.normalPosition;
+    const auto width = static_cast<long long>(normal.right) - normal.left;
+    const auto height = static_cast<long long>(normal.bottom) - normal.top;
+    if (placement.showCmd > SW_FORCEMINIMIZE || width < 0 || height < 0 ||
+        width > (std::numeric_limits<int>::max)() || height > (std::numeric_limits<int>::max)())
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    constexpr UINT SetMinPosition = 0x0001;
+    constexpr UINT RestoreToMaximized = 0x0002;
+    bool currentlyNormal;
+    {
+        std::lock_guard<std::mutex> guard(record->lock);
+        if (record->destroyed)
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+            return FALSE;
+        }
+        currentlyNormal = WindowSizeState(record->style) == GuestAbi::SizeRestored;
+        if (!currentlyNormal) record->normalBounds = normal;
+        if (placement.flags & SetMinPosition) record->minPosition = placement.minPosition;
+        record->maxPosition = placement.maxPosition;
+    }
+    if (currentlyNormal && !SetGuestWindowPos(window, nullptr, normal.left, normal.top,
+        static_cast<int>(width), static_cast<int>(height), GuestSwpNoZOrder | GuestSwpNoActivate,
+        win32Error))
+        return FALSE;
+
+    DWORD error = ERROR_SUCCESS;
+    ShowGuestWindow(window, static_cast<int>(placement.showCmd), &error);
+    if (!error && (placement.flags & RestoreToMaximized))
+    {
+        std::lock_guard<std::mutex> guard(record->lock);
+        if (WindowSizeState(record->style) == GuestAbi::SizeMinimized) record->restoreToMaximized = true;
+    }
+    SetWin32Error(win32Error, error);
+    return error == ERROR_SUCCESS;
+}
+
 BOOL GuestWindowManager::GetGuestClientRect(HWND window, LPRECT rect, DWORD* win32Error) const
 {
     const auto record = FindWindow(window);
@@ -4661,8 +4825,9 @@ BOOL GuestWindowManager::GetGuestClientRect(HWND window, LPRECT rect, DWORD* win
     std::lock_guard<std::mutex> guard(record->lock);
     rect->left = 0;
     rect->top = 0;
-    rect->right = (std::max)(0L, record->clientArea.right - record->clientArea.left);
-    rect->bottom = (std::max)(0L, record->clientArea.bottom - record->clientArea.top);
+    const bool minimized = (record->style & GuestAbi::WindowStyleMinimized) != 0;
+    rect->right = minimized ? 0 : (std::max)(0L, record->clientArea.right - record->clientArea.left);
+    rect->bottom = minimized ? 0 : (std::max)(0L, record->clientArea.bottom - record->clientArea.top);
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return TRUE;
 }
@@ -4962,7 +5127,8 @@ BOOL GuestWindowManager::SetGuestForegroundWindow(
         HWND parent = nullptr;
         {
             std::lock_guard<std::mutex> guard(current->lock);
-            if (current->destroyed || !current->visible || !current->enabled)
+            if (current->destroyed || !current->visible || !current->enabled ||
+                (current->style & GuestAbi::WindowStyleMinimized))
             {
                 SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
                 return FALSE;
@@ -5125,7 +5291,7 @@ void GuestWindowManager::DestroyGuestWindowsForProcess(
         }
     }
 
-    HWND foreground = IsGuestWindow(restoreForeground) ? restoreForeground : nullptr;
+    HWND foreground = IsGuestWindowVisibleInternal(restoreForeground) ? restoreForeground : nullptr;
     if (!foreground)
     {
         ULONG_PTR newest = 0;
@@ -5135,6 +5301,7 @@ void GuestWindowManager::DestroyGuestWindowsForProcess(
             const auto& candidate = item.second;
             std::lock_guard<std::mutex> windowGuard(candidate->lock);
             if (!candidate->destroyed && candidate->visible && !candidate->parent &&
+                !(candidate->style & GuestAbi::WindowStyleMinimized) &&
                 item.first > newest)
             {
                 newest = item.first;
@@ -5577,7 +5744,7 @@ BOOL GuestWindowManager::IsGuestWindowVisible(HWND window, DWORD* win32Error) co
     }
 
     SetWin32Error(win32Error, ERROR_SUCCESS);
-    return IsGuestWindowVisibleInternal(window) ? TRUE : FALSE;
+    return IsGuestWindowVisibleInternal(window, true) ? TRUE : FALSE;
 }
 
 BOOL GuestWindowManager::IsGuestWindowEnabled(HWND window, DWORD* win32Error) const
@@ -6117,7 +6284,7 @@ HWND GuestWindowManager::HitTestGuestWindow(HWND rootWindow, int rootX, int root
                     static_cast<LONG>(SaturatingAdd(snapshot.bounds.top,
                         GuestMetrics::ControlHeightForText(GuestMetrics::TextHeight))));
             }
-            snapshot.visible = record->visible;
+            snapshot.visible = record->visible && !(record->style & GuestAbi::WindowStyleMinimized);
             if (record->windowClass &&
                 record->windowClass->builtinKind == BuiltinControlKind::Button &&
                 (record->style & GuestAbi::BsTypeMask) == GroupBoxButtonStyle)
@@ -6785,7 +6952,8 @@ HWND GuestWindowManager::GuestWindowFromPoint(POINT point, DWORD* win32Error) co
             std::lock_guard<std::mutex> recordGuard(record->lock);
             if (record->destroyed || record->parent) continue;
             roots.push_back(RootCandidate{
-                record->handle, record->bounds, record->visible, record->enabled,
+                record->handle, record->bounds,
+                record->visible && !(record->style & GuestAbi::WindowStyleMinimized), record->enabled,
                 record->zOrder, record->zTopMost });
         }
     }
@@ -7330,7 +7498,8 @@ BOOL GuestWindowManager::SetGuestWindowPos(
     int width,
     int height,
     UINT flags,
-    DWORD* win32Error)
+    DWORD* win32Error,
+    UINT showState)
 {
     const auto record = FindWindow(window);
     if (!record)
@@ -7366,6 +7535,7 @@ BOOL GuestWindowManager::SetGuestWindowPos(
     const bool show = (flags & GuestSwpShowWindow) != 0;
     const bool hide = !show && (flags & GuestSwpHideWindow) != 0;
     bool changedSize = false;
+    bool stateChanged = false;
     bool becameVisible = false;
     bool becameHidden = false;
     bool enabled = false;
@@ -7414,7 +7584,7 @@ BOOL GuestWindowManager::SetGuestWindowPos(
         // An explicit SetWindowPos/MoveWindow detaches that dimension from the
         // host viewport. Only CW_USEDEFAULT-created roots continue following a
         // later host resize automatically.
-        if (hostedRoot && resize)
+        if (hostedRoot && resize && showState == GuestAbi::SizeUnchanged)
         {
             record->viewportWidthBound = false;
             record->viewportHeightBound = false;
@@ -7448,6 +7618,20 @@ BOOL GuestWindowManager::SetGuestWindowPos(
             changedSize = true;
         }
 
+        const UINT previousState = WindowSizeState(record->style);
+        if (showState != GuestAbi::SizeUnchanged && showState != previousState)
+        {
+            stateChanged = true;
+            if (previousState == GuestAbi::SizeRestored)
+                record->normalBounds = record->bounds;
+            if (showState == GuestAbi::SizeMinimized)
+                record->restoreToMaximized = previousState == GuestAbi::SizeMaximized;
+            else
+                record->restoreToMaximized = false;
+            record->style &= ~(GuestAbi::WindowStyleMinimized | GuestAbi::WindowStyleMaximized);
+            if (showState == GuestAbi::SizeMinimized) record->style |= GuestAbi::WindowStyleMinimized;
+            if (showState == GuestAbi::SizeMaximized) record->style |= GuestAbi::WindowStyleMaximized;
+        }
         if (move || changedSize)
         {
             record->bounds.left = newLeft;
@@ -7529,6 +7713,17 @@ BOOL GuestWindowManager::SetGuestWindowPos(
         ClearGuestFocusForSubtree(window);
         ClearGuestForegroundForSubtree(window);
     }
+    if (stateChanged && showState == GuestAbi::SizeMinimized)
+    {
+        ClearGuestCaptureForSubtree(window);
+        ClearGuestFocusForSubtree(window);
+        ClearGuestForegroundForSubtree(window);
+    }
+    else if (stateChanged && !becameVisible && !parent && enabled &&
+        (flags & GuestSwpNoActivate) == 0 && IsGuestWindowVisibleInternal(window))
+    {
+        SetGuestForegroundWindow(window, false, nullptr);
+    }
 
     if (move || changedSize)
     {
@@ -7575,7 +7770,7 @@ BOOL GuestWindowManager::SetGuestWindowPos(
         const auto ownerRecord = FindWindow(owner);
         if (ownerRecord) Present(ownerRecord);
     }
-    if (changedSize || changedPosition || becameVisible || becameHidden ||
+    if (changedSize || changedPosition || becameVisible || becameHidden || stateChanged ||
         (flags & GuestSwpFrameChanged) != 0)
     {
         if (changedSize || (flags & GuestSwpFrameChanged) != 0)
@@ -7629,7 +7824,7 @@ BOOL GuestWindowManager::SetGuestWindowPos(
             CallWindowProcedure(record, GuestAbi::WmNcPaint, 1, 0);
     }
 
-    if (becameVisible && !parent)
+    if ((becameVisible && !parent && showState == GuestAbi::SizeUnchanged) || (stateChanged && !resize))
     {
         // A top-level window can be shown through SetWindowPos or
         // SetWindowPlacement without passing through ShowWindow.  Do not
@@ -7641,20 +7836,61 @@ BOOL GuestWindowManager::SetGuestWindowPos(
         {
             const int clientWidth = (std::max)(0L, client.right - client.left);
             const int clientHeight = (std::max)(0L, client.bottom - client.top);
-            CallWindowProcedure(record, GuestAbi::WmSize, GuestAbi::SizeRestored,
+            const UINT state = WindowSizeState(static_cast<DWORD>(
+                GetGuestWindowLongPtr(window, GuestAbi::GwlStyle, nullptr)));
+            CallWindowProcedure(record, GuestAbi::WmSize, state,
                 GuestAbi::MakeMouseLParam(
                     static_cast<WORD>((std::min)(clientWidth, 0xffff)),
                     static_cast<WORD>((std::min)(clientHeight, 0xffff))));
         }
     }
 
-    if ((changedSize || becameVisible || (flags & GuestSwpFrameChanged) != 0) &&
+    if ((changedSize || becameVisible || stateChanged || (flags & GuestSwpFrameChanged) != 0) &&
         (flags & GuestSwpNoRedraw) == 0)
     {
         InvalidateGuestRect(window, nullptr, TRUE, nullptr);
         if (IsGuestWindowVisibleInternal(window))
         {
             Present(record);
+        }
+        else if (stateChanged && showState == GuestAbi::SizeMinimized &&
+            (GetGuestWindowLongPtr(window, GuestAbi::GwlStyle, nullptr) & GuestAbi::WindowStyleMinimized))
+        {
+            if (parent)
+            {
+                Present(FindWindow(parent));
+            }
+            else
+            {
+                HWND replacement = GetGuestForegroundWindow();
+                if (!IsGuestWindowVisibleInternal(replacement))
+                {
+                    for (const HWND candidate : SnapshotGuestWindows(nullptr, false))
+                    {
+                        if (IsGuestWindowVisibleInternal(candidate) && IsGuestWindowEnabledInternal(candidate))
+                        {
+                            replacement = candidate;
+                            SetGuestForegroundWindow(candidate, false, nullptr);
+                            break;
+                        }
+                    }
+                }
+                if (IsGuestWindowVisibleInternal(replacement))
+                {
+                    Present(FindWindow(replacement));
+                }
+                else if (const auto presentation = m_presentation)
+                {
+                    std::uint64_t epoch, serial;
+                    {
+                        std::lock_guard<std::mutex> guard(presentation->lock);
+                        presentation->pixels.reset();
+                        epoch = presentation->epoch;
+                        serial = ++presentation->frameSerial;
+                    }
+                    ClearPresentation(presentation, epoch, serial);
+                }
+            }
         }
     }
     else if (becameHidden && (flags & GuestSwpNoRedraw) == 0)
@@ -12090,7 +12326,9 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
         {
             RECT client{};
             if (!GetGuestClientRect(window->handle, &client, nullptr)) return 0;
-            CallWindowProcedure(window, GuestAbi::WmSize, GuestAbi::SizeRestored,
+            const UINT state = WindowSizeState(static_cast<DWORD>(
+                GetGuestWindowLongPtr(window->handle, GuestAbi::GwlStyle, nullptr)));
+            CallWindowProcedure(window, GuestAbi::WmSize, state,
                 GuestAbi::MakeMouseLParam(
                     static_cast<WORD>((std::min)(client.right, 0xffffL)),
                     static_cast<WORD>((std::min)(client.bottom, 0xffffL))));
@@ -12110,6 +12348,8 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
     case GuestAbi::WmSysCommand:
         if ((wParam & GuestAbi::ScMask) == GuestAbi::ScClose)
             return CallWindowProcedure(window, GuestAbi::WmClose, 0, 0);
+        if (const int command = SystemCommandShowMode(wParam); command >= 0)
+            ShowGuestWindow(window->handle, command, nullptr);
         return 0;
     case GuestAbi::WmClose:
     {
@@ -16145,7 +16385,9 @@ LRESULT GuestWindowManager::DefaultGuestWindowProcedure(HWND window, UINT messag
         {
             RECT client{};
             if (!GetGuestClientRect(window, &client, nullptr)) return 0;
-            CallWindowProcedure(record, GuestAbi::WmSize, GuestAbi::SizeRestored,
+            const UINT state = WindowSizeState(static_cast<DWORD>(
+                GetGuestWindowLongPtr(window, GuestAbi::GwlStyle, nullptr)));
+            CallWindowProcedure(record, GuestAbi::WmSize, state,
                 GuestAbi::MakeMouseLParam(
                     static_cast<WORD>((std::min)(client.right, 0xffffL)),
                     static_cast<WORD>((std::min)(client.bottom, 0xffffL))));
@@ -16176,6 +16418,8 @@ LRESULT GuestWindowManager::DefaultGuestWindowProcedure(HWND window, UINT messag
     case GuestAbi::WmSysCommand:
         if ((wParam & GuestAbi::ScMask) == GuestAbi::ScClose)
             return CallWindowProcedure(record, GuestAbi::WmClose, 0, 0);
+        if (const int command = SystemCommandShowMode(wParam); command >= 0)
+            ShowGuestWindow(window, command, nullptr);
         return 0;
     case GuestAbi::WmClose:
         DestroyGuestWindow(window, nullptr);
@@ -17534,7 +17778,7 @@ void GuestWindowManager::Present(const std::shared_ptr<WindowRecord>& window)
                 snapshot.parent = candidate->parent;
                 snapshot.owner = candidate->owner;
                 snapshot.bounds = candidate->bounds;
-                snapshot.visible = candidate->visible;
+                snapshot.visible = candidate->visible && !(candidate->style & GuestAbi::WindowStyleMinimized);
                 snapshot.compositionHeight = candidate->surface.Height();
                 snapshot.title = candidate->title;
                 if (candidate->windowClass) snapshot.className = candidate->windowClass->name;
@@ -17658,6 +17902,7 @@ void GuestWindowManager::Present(const std::shared_ptr<WindowRecord>& window)
             const auto rootRecord = snapshots[root].record;
             std::lock_guard<std::mutex> guard(rootRecord->lock);
             if (rootRecord->destroyed || !rootRecord->visible ||
+                (rootRecord->style & GuestAbi::WindowStyleMinimized) ||
                 !composite.Resize(rootRecord->surface.Width(), rootRecord->surface.Height(), MiniGdi::Transparent))
             {
                 return;
@@ -19116,6 +19361,7 @@ void GuestWindowManager::HandleHostSizeChanged(int width, int height)
         {
             std::lock_guard<std::mutex> guard(root->lock);
             if (root->destroyed || root->parent || !root->visible ||
+                (root->style & GuestAbi::WindowStyleMinimized) ||
                 root->owner || root->hostResizeQueued)
                 continue;
             handle = root->handle;
@@ -19145,7 +19391,8 @@ void GuestWindowManager::ResizeGuestWindowToViewport(HWND window)
     {
         std::lock_guard<std::mutex> guard(root->lock);
         root->hostResizeQueued = false;
-        if (root->destroyed || root->parent || root->owner || !root->visible)
+        if (root->destroyed || root->parent || root->owner || !root->visible ||
+            (root->style & GuestAbi::WindowStyleMinimized))
             return;
         width = m_viewportWidth.load();
         height = m_viewportHeight.load();
@@ -19153,8 +19400,9 @@ void GuestWindowManager::ResizeGuestWindowToViewport(HWND window)
         constexpr DWORD PopupWindow = 0x80000000u; // WS_POPUP
         const bool hostedApplication = (root->style & GuestMetrics::WindowStyleThickFrame) != 0 &&
             (root->style & PopupWindow) == 0;
-        bindWidth = root->viewportWidthBound || hostedApplication;
-        bindHeight = root->viewportHeightBound || hostedApplication;
+        const bool maximized = (root->style & GuestAbi::WindowStyleMaximized) != 0;
+        bindWidth = root->viewportWidthBound || hostedApplication || maximized;
+        bindHeight = root->viewportHeightBound || hostedApplication || maximized;
         if (!bindWidth) width = root->surface.Width();
         else width = static_cast<int>((std::max)(1LL, (std::min)(8192LL,
             static_cast<long long>(width) + origin.x - root->bounds.left)));
@@ -19180,8 +19428,11 @@ void GuestWindowManager::ResizeGuestWindowToViewport(HWND window)
         std::lock_guard<std::mutex> guard(root->lock);
         root->clientLayoutFromHost = false;
         if (!resized || root->destroyed) return;
-        root->viewportWidthBound = bindWidth;
-        root->viewportHeightBound = bindHeight;
+        if (!(root->style & GuestAbi::WindowStyleMaximized))
+        {
+            root->viewportWidthBound = bindWidth;
+            root->viewportHeightBound = bindHeight;
+        }
         sendClientSize = !root->clientSizeDispatched;
         width = root->surface.Width();
         height = root->surface.Height();
@@ -19190,7 +19441,9 @@ void GuestWindowManager::ResizeGuestWindowToViewport(HWND window)
     if (sendClientSize && GetGuestClientRect(window, &client, nullptr) &&
         (client.right != previousClient.right || client.bottom != previousClient.bottom))
     {
-        CallWindowProcedure(root, GuestAbi::WmSize, GuestAbi::SizeRestored,
+        const UINT state = WindowSizeState(static_cast<DWORD>(
+            GetGuestWindowLongPtr(window, GuestAbi::GwlStyle, nullptr)));
+        CallWindowProcedure(root, GuestAbi::WmSize, state,
             GuestAbi::MakeMouseLParam(static_cast<WORD>(client.right),
                 static_cast<WORD>(client.bottom)));
     }

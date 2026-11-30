@@ -85,6 +85,8 @@ namespace Bridge
             HWND restoreForeground,
             HWND restoreFocus);
         BOOL ShowGuestWindow(HWND window, int command, DWORD* win32Error);
+        BOOL GetGuestWindowPlacement(HWND window, GuestAbi::WindowPlacement* placement, DWORD* win32Error) const;
+        BOOL SetGuestWindowPlacement(HWND window, const GuestAbi::WindowPlacement& placement, DWORD* win32Error);
         BOOL SetGuestWindowMenuBar(HWND window, BOOL visible, DWORD* win32Error);
         UINT TrackGuestPopupMenu(HMENU menu, UINT flags, int x, int y, HWND owner,
             const RECT* excludeRect, DWORD* win32Error);
@@ -132,7 +134,8 @@ namespace Bridge
             int width,
             int height,
             UINT flags,
-            DWORD* win32Error);
+            DWORD* win32Error,
+            UINT showState = GuestAbi::SizeUnchanged);
 
         // TIMERPROC is accepted for normal SetTimer ABI compatibility but is
         // intentionally never invoked on a host callback thread. Expiry posts
@@ -228,7 +231,7 @@ namespace Bridge
         std::shared_ptr<WindowClass> FindClass(LPCWSTR className,
             HINSTANCE instance = nullptr) const;
         void LayoutGuestRebar(HWND rebar);
-        bool IsGuestWindowVisibleInternal(HWND window) const;
+        bool IsGuestWindowVisibleInternal(HWND window, bool includeMinimized = false) const;
         bool IsGuestWindowEnabledInternal(HWND window) const;
         bool IsGuestWindowDescendantOrSelf(HWND candidate, HWND ancestor) const;
         bool WouldCreateParentCycle(HWND window, HWND proposedParent) const;

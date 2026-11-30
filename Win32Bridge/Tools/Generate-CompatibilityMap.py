@@ -7,6 +7,7 @@ from pathlib import Path
 AREAS = [
     ("PE loader", ["+ PE32+ mapping and relocations", "+ IAT, delay imports and forwarders",
                    "+ TLS and DLL lifecycle", "+ x64 unwind registration",
+                   "+ In-memory loading from authorized folders and removable media",
                    "+ Per-process DLL search flags and explicit search directories", "~ DLL search parity"]),
     ("Kernel32", ["+ Guest process creation", "+ Handle duplication and inheritance",
                   "+ Events, mutexes and timers", "+ Named pipes",
@@ -51,6 +52,7 @@ EXTRA = {
                  "+ Process-local section handles, shared views and section handle inheritance",
                  "+ Selective handle inheritance through STARTUPINFOEX",
                  "+ Suspended process and thread creation with ResumeThread",
+                 "+ STARTUPINFO metadata, standard handles, initial geometry and show state",
                  "+ Session-local process and thread lookup, Toolhelp snapshots and PSAPI module queries",
                  "~ Process termination and suspension after execution starts",
                  "~ Additional startup attributes and job objects", "~ Named kernel-object namespaces and inheritance",
@@ -61,6 +63,7 @@ EXTRA = {
               "+ Native process and thread open by client ID and resume after suspended creation",
               "~ NT file information classes", "~ Native process and thread information classes", "- ALPC"],
     "USER32": ["+ Class atoms and extra bytes", "+ Update regions and paint lifecycle",
+               "~ Guest minimize, maximize, restore and WINDOWPLACEMENT",
                "~ Capture, activation and Z-order", "~ Keyboard layouts and dead keys",
                "~ Clipboard interoperability", "~ DPI and monitor behavior",
                "- Raw Input coverage", "- Full desktop/window-station semantics"],

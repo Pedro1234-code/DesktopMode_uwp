@@ -19,9 +19,6 @@
 #include <unordered_map>
 
 using namespace Win32Bridge::Bridge;
-using namespace Windows::Storage;
-using namespace Windows::Storage::Streams;
-using namespace concurrency;
 
 namespace
 {
@@ -48,6 +45,11 @@ namespace
         }
     }
 
+    bool IsMissingFile(DWORD error)
+    {
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND || error == ERROR_DIRECTORY;
+    }
+
     std::wstring Lowercase(std::wstring value)
     {
         for (auto& character : value)
@@ -66,7 +68,8 @@ namespace
     std::wstring DirectoryOf(const std::wstring& path)
     {
         const size_t separator = path.find_last_of(L'\\');
-        return separator == std::wstring::npos ? std::wstring() : path.substr(0, separator);
+        if (separator == std::wstring::npos) return {};
+        return path.substr(0, separator == 2 && path[1] == L':' ? separator + 1 : separator);
     }
 
     std::wstring JoinPath(const std::wstring& directory, const std::wstring& leaf)
@@ -137,21 +140,6 @@ namespace
         return names.empty() ? nullptr : &names.front();
     }
 
-    bool IsWithinDirectory(
-        const std::wstring& path,
-        const std::wstring& directory,
-        std::wstring* relative)
-    {
-        if (path.size() <= directory.size() ||
-            _wcsnicmp(path.c_str(), directory.c_str(), directory.size()) != 0 ||
-            path[directory.size()] != L'\\')
-        {
-            return false;
-        }
-        if (relative) *relative = path.substr(directory.size() + 1);
-        return true;
-    }
-
     bool NormalizeRequestedName(LPCWSTR requestedName, std::wstring* normalized)
     {
         if (!requestedName || !normalized) return false;
@@ -211,14 +199,6 @@ struct GuestModuleLoader::Module final
 
 struct GuestModuleLoader::ModuleCandidate final
 {
-    enum class Source
-    {
-        AuthorizedApplicationFolder,
-        VirtualDrive
-    };
-
-    Source source = Source::VirtualDrive;
-    std::wstring readPath;
     std::wstring identity;
     std::wstring displayName;
 };
@@ -226,13 +206,12 @@ struct GuestModuleLoader::ModuleCandidate final
 GuestModuleLoader::GuestModuleLoader(
     std::shared_ptr<GuestStorageContext> storage,
     ImportResolver resolver,
-    StorageFolder^ moduleSourceFolder, std::shared_ptr<GuestKernelContext> kernel,
+    std::shared_ptr<GuestKernelContext> kernel,
     const std::vector<CrtStartupFile>& inherited)
     : m_storage(std::move(storage)),
       m_crtFiles(CreateGuestCrtFileBackend(m_storage, std::move(kernel))),
       m_stdio(m_crtFiles),
-      m_resolver(std::move(resolver)),
-      m_moduleSourceFolder(moduleSourceFolder)
+      m_resolver(std::move(resolver))
 {
     if (!m_crtFiles.InitializeStandards(inherited)) throw std::bad_alloc();
     ReadApplicationDllOverrides();
@@ -250,8 +229,7 @@ void GuestModuleLoader::ReadApplicationDllOverrides()
     const std::wstring& executable = m_storage->ModulePath();
     const std::wstring sidecarName = FileNameOf(executable) + L".dll-overrides";
     std::vector<BYTE> bytes;
-    if (!ReadAuthorizedModuleBytes(sidecarName, &bytes) &&
-        !m_storage->ReadAllBytes(JoinPath(DirectoryOf(executable), sidecarName).c_str(), &bytes, nullptr))
+    if (!m_storage->ReadAllBytes(JoinPath(DirectoryOf(executable), sidecarName).c_str(), &bytes, nullptr))
         return;
 
     constexpr size_t maximumProfileSize = 4096;
@@ -331,9 +309,11 @@ bool GuestModuleLoader::BuildCandidates(
         SetWin32Error(win32Error, ERROR_MOD_NOT_FOUND);
         return false;
     }
-    const std::wstring apiSetHost = ApiSetHostLibrary(normalized);
-    if (IsApiSetLibrary(normalized))
+    const bool containsPath = normalized.find(L'\\') != std::wstring::npos ||
+        (normalized.size() >= 2 && normalized[1] == L':');
+    if (!containsPath && IsApiSetLibrary(normalized))
     {
+        const std::wstring apiSetHost = ApiSetHostLibrary(normalized);
         RuntimeDiagnostics::Record(
             L"APISET: " + normalized + L" -> " + apiSetHost + L".");
         normalized = apiSetHost;
@@ -359,53 +339,19 @@ bool GuestModuleLoader::BuildCandidates(
         const std::wstring identity = L"guest:" + Lowercase(canonical);
         for (const auto& existing : *candidates)
         {
-            if (existing.source == ModuleCandidate::Source::VirtualDrive &&
-                existing.identity == identity)
+            if (existing.identity == identity)
             {
                 return true;
             }
         }
-        ModuleCandidate candidate;
-        candidate.source = ModuleCandidate::Source::VirtualDrive;
-        candidate.readPath = canonical;
-        candidate.identity = identity;
-        candidate.displayName = canonical;
-        candidates->push_back(std::move(candidate));
+        candidates->push_back({ identity, std::move(canonical) });
         return true;
     };
 
-    auto addApplicationSource = [&](const std::wstring& relative, const std::wstring& logicalPath)
-    {
-        if (relative.empty()) return;
-        ModuleCandidate candidate;
-        candidate.source = ModuleCandidate::Source::AuthorizedApplicationFolder;
-        candidate.readPath = relative;
-        candidate.identity = L"guest:" + Lowercase(logicalPath);
-        candidate.displayName = logicalPath;
-        candidates->push_back(std::move(candidate));
-    };
-
-    const auto addCanonical = [&](const std::wstring& canonical)
-    {
-        std::wstring relative;
-        if (IsWithinDirectory(canonical, applicationDirectory, &relative))
-            addApplicationSource(relative, canonical);
-        return addVirtual(canonical);
-    };
-
-    const bool containsPath = normalized.find(L'\\') != std::wstring::npos ||
-        (normalized.size() >= 2 && normalized[1] == L':');
     *searchByBaseName = !containsPath;
-    if (containsPath)
+    if (IsAbsoluteGuestPath(normalized.c_str()) || (normalized.size() >= 2 && normalized[1] == L':'))
     {
-        std::wstring canonical;
-        DWORD error = ERROR_SUCCESS;
-        if (!m_storage->CanonicalPath(normalized.c_str(), &canonical, &error))
-        {
-            SetWin32Error(win32Error, error);
-            return false;
-        }
-        if (!addCanonical(canonical)) return false;
+        if (!addVirtual(normalized)) return false;
     }
     else
     {
@@ -424,7 +370,7 @@ bool GuestModuleLoader::BuildCandidates(
             return false;
         }
         std::wstring activationPath;
-        if (ResolveGuestActivationContextModule(normalized.c_str(), &activationPath) &&
+        if (!containsPath && ResolveGuestActivationContextModule(normalized.c_str(), &activationPath) &&
             !addVirtual(activationPath))
         {
             return false;
@@ -441,7 +387,7 @@ bool GuestModuleLoader::BuildCandidates(
                 if (!directory.empty() && m_storage->CanonicalPath(
                     JoinPath(directory, normalized).c_str(), &canonical, &ignored))
                 {
-                    if (!addCanonical(canonical)) return false;
+                    if (!addVirtual(canonical)) return false;
                 }
                 if (end == std::wstring::npos) break;
                 start = end + 1;
@@ -449,11 +395,10 @@ bool GuestModuleLoader::BuildCandidates(
             SetWin32Error(win32Error, ERROR_SUCCESS);
             return true;
         }
-        if (dependencyDirectory && !addCanonical(JoinPath(dependencyDirectory, normalized))) return false;
+        if (dependencyDirectory && !addVirtual(JoinPath(dependencyDirectory, normalized))) return false;
         if (searchApplication)
         {
             const std::wstring logicalPath = JoinPath(applicationDirectory, normalized);
-            addApplicationSource(normalized, logicalPath);
             if (!addVirtual(logicalPath)) return false;
         }
         const bool searchUserDirectories =
@@ -514,143 +459,106 @@ std::shared_ptr<GuestModuleLoader::Module> GuestModuleLoader::FindModuleLocked(H
     return nullptr;
 }
 
-bool GuestModuleLoader::ReadAuthorizedModuleBytes(
-    const std::wstring& relativeName,
-    std::vector<BYTE>* bytes,
-    StorageFolder^* sourceFolder) const
-{
-    StorageFolder^ current = m_moduleSourceFolder.Get();
-    if (!current || !bytes || relativeName.empty() ||
-        relativeName.front() == L'\\' || relativeName.find(L':') != std::wstring::npos)
-    {
-        return false;
-    }
-
-    std::vector<std::wstring> components;
-    size_t cursor = 0;
-    while (cursor <= relativeName.size())
-    {
-        const size_t separator = relativeName.find(L'\\', cursor);
-        const size_t end = separator == std::wstring::npos ? relativeName.size() : separator;
-        const std::wstring component = relativeName.substr(cursor, end - cursor);
-        if (component.empty() || component == L"." || component == L"..")
-        {
-            return false;
-        }
-        components.push_back(component);
-        if (separator == std::wstring::npos)
-        {
-            break;
-        }
-        cursor = separator + 1;
-    }
-    if (components.empty())
-    {
-        return false;
-    }
-
-    try
-    {
-        for (size_t index = 0; index + 1 < components.size(); ++index)
-        {
-            current = create_task(current->GetFolderAsync(
-                ref new Platform::String(components[index].c_str()))).get();
-        }
-
-        StorageFile^ file = create_task(current->GetFileAsync(
-            ref new Platform::String(components.back().c_str()))).get();
-        IBuffer^ buffer = create_task(FileIO::ReadBufferAsync(file)).get();
-        if (!buffer || buffer->Length > 128u * 1024u * 1024u)
-        {
-            return false;
-        }
-
-        auto managedBytes = ref new Platform::Array<unsigned char>(buffer->Length);
-        DataReader^ reader = DataReader::FromBuffer(buffer);
-        reader->ReadBytes(managedBytes);
-        bytes->assign(managedBytes->Data, managedBytes->Data + managedBytes->Length);
-        delete reader;
-        if (sourceFolder) *sourceFolder = current;
-        return true;
-    }
-    catch (Platform::Exception^)
-    {
-        bytes->clear();
-        return false;
-    }
-}
-
 bool GuestModuleLoader::ReadModuleBytes(
-    const ModuleCandidate& candidate,
-    std::vector<BYTE>* bytes,
-    StorageFolder^* sourceFolder) const
+    const ModuleCandidate& candidate, std::vector<BYTE>* bytes, DWORD* win32Error) const
 {
-    if (candidate.source == ModuleCandidate::Source::AuthorizedApplicationFolder)
-    {
-        if (ReadAuthorizedModuleBytes(candidate.readPath, bytes, sourceFolder))
-        {
-            RuntimeDiagnostics::Record(
-                L"DLL SOURCE: loaded " + candidate.displayName +
-                L" from the authorized application directory.");
-            return true;
-        }
+    if (!m_storage->ReadAllBytes(candidate.displayName.c_str(), bytes, win32Error))
         return false;
-    }
-
-    DWORD ignored = ERROR_SUCCESS;
-    if (m_storage && m_storage->ReadAllBytes(candidate.readPath.c_str(), bytes, &ignored))
-    {
-        RuntimeDiagnostics::Record(
-            L"DLL SOURCE: loaded " + candidate.displayName + L" from LocalStorage\\drive_c.");
-        return true;
-    }
-    return false;
+    RuntimeDiagnostics::Record(L"PE SOURCE: opened guest path " + candidate.displayName + L".");
+    return true;
 }
 
 bool GuestModuleLoader::ReadExecutableBytes(
     LPCWSTR requestedName,
+    ExecutableLookup lookup,
     std::vector<BYTE>* bytes,
     std::wstring* logicalPath,
-    DWORD* win32Error,
-    StorageFolder^* sourceFolder) const
+    DWORD* win32Error) const
 {
-    std::lock_guard<std::recursive_mutex> loaderGuard(m_loaderLock);
-    if (!bytes || !logicalPath)
+    if (!requestedName || !m_storage || !bytes || !logicalPath)
     {
         SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
         return false;
     }
     bytes->clear();
     logicalPath->clear();
-    if (sourceFolder) *sourceFolder = nullptr;
-
-    std::vector<ModuleCandidate> candidates;
-    std::wstring requestedBaseName;
-    bool searchByBaseName = false;
-    if (!BuildCandidates(
-        requestedName, 0, &candidates, &requestedBaseName,
-        &searchByBaseName, win32Error))
+    const size_t length = wcsnlen_s(requestedName, 32768);
+    if (!length || length >= 32768)
     {
+        SetWin32Error(win32Error, length ? ERROR_FILENAME_EXCED_RANGE : ERROR_PATH_NOT_FOUND);
         return false;
     }
-    for (const auto& candidate : candidates)
+    std::wstring name(requestedName, length);
+    std::replace(name.begin(), name.end(), L'/', L'\\');
+    const bool commandSearch = lookup == ExecutableLookup::CommandLine;
+    const size_t separator = name.find_last_of(L"\\:");
+    const size_t leaf = separator == std::wstring::npos ? 0 : separator + 1;
+    if (leaf >= name.size())
     {
-        if (ReadModuleBytes(candidate, bytes, sourceFolder))
+        SetWin32Error(win32Error, ERROR_FILE_NOT_FOUND);
+        return false;
+    }
+    if (commandSearch && name.find(L'.', leaf) == std::wstring::npos)
+        name += L".exe";
+    else if (name.compare(0, 4, L"\\\\?\\") != 0)
+    {
+        const size_t last = name.find_last_not_of(L". ");
+        if (last == std::wstring::npos || last < leaf)
         {
-            *logicalPath = candidate.displayName;
-            // A locally installed or modified EXE in the same directory still
-            // has access to the authorized lower layer of that directory.
-            if (sourceFolder && !*sourceFolder &&
-                _wcsicmp(DirectoryOf(*logicalPath).c_str(), DirectoryOf(m_storage->ModulePath()).c_str()) == 0)
-                *sourceFolder = m_moduleSourceFolder.Get();
+            SetWin32Error(win32Error, ERROR_FILE_NOT_FOUND);
+            return false;
+        }
+        name.resize(last + 1);
+    }
+
+    const bool searchDirectories = commandSearch && !IsAbsoluteGuestPath(name.c_str()) &&
+        !(name.size() >= 2 && name[1] == L':') &&
+        name.compare(0, 2, L".\\") != 0 && name.compare(0, 3, L"..\\") != 0;
+    std::vector<std::wstring> directories;
+    if (searchDirectories)
+    {
+        directories.push_back(DirectoryOf(m_storage->ModulePath()));
+        if (NeedsCurrentDirectoryForExecutable(name.c_str())) directories.push_back(m_storage->CurrentDirectory());
+        directories.insert(directories.end(), { L"C:\\Windows\\System32", L"C:\\Windows\\System", L"C:\\Windows" });
+        const auto path = m_environment.SearchDirectories();
+        directories.insert(directories.end(), path.begin(), path.end());
+    }
+    else
+        directories.emplace_back();
+
+    for (const auto& directory : directories)
+    {
+        const std::wstring candidate = JoinPath(directory, name);
+        std::wstring canonical;
+        DWORD error = ERROR_SUCCESS;
+        if (!m_storage->CanonicalPath(candidate.c_str(), &canonical, &error))
+        {
+            if (searchDirectories) continue;
+            SetWin32Error(win32Error, error);
+            return false;
+        }
+        if (m_storage->ReadAllBytes(canonical.c_str(), bytes, &error))
+        {
+            *logicalPath = std::move(canonical);
             SetWin32Error(win32Error, ERROR_SUCCESS);
-            RuntimeDiagnostics::Record(
-                L"PROCESS SOURCE: loaded " + candidate.displayName + L".");
+            RuntimeDiagnostics::Record(L"PROCESS SOURCE: loaded " + *logicalPath + L".");
             return true;
+        }
+        if (!searchDirectories || !IsMissingFile(error))
+        {
+            SetWin32Error(win32Error, error);
+            return false;
         }
     }
     SetWin32Error(win32Error, ERROR_FILE_NOT_FOUND);
     return false;
+}
+
+bool GuestModuleLoader::NeedsCurrentDirectoryForExecutable(LPCWSTR name) const
+{
+    std::wstring value;
+    return name && (std::wcspbrk(name, L"\\/") ||
+        !m_environment.Get(L"NoDefaultCurrentDirectoryInExePath", &value));
 }
 
 bool GuestModuleLoader::AddDllDirectory(
@@ -770,7 +678,12 @@ bool GuestModuleLoader::LoadLibrary(
     LPCWSTR dependencyDirectory)
 {
     std::lock_guard<std::recursive_mutex> loaderGuard(m_loaderLock);
-    if (!searchFlags && !searchPath) searchFlags = m_defaultDllDirectoryFlags;
+    if (!searchPath)
+    {
+        if (!searchFlags) searchFlags = m_defaultDllDirectoryFlags;
+        else if (searchFlags == LoadWithAlteredSearchPath && m_defaultDllDirectoryFlags)
+            searchFlags = m_defaultDllDirectoryFlags | LoadLibrarySearchDllLoadDir;
+    }
     constexpr DWORD DontResolveDllReferences = 0x00000001u;
     constexpr DWORD LoadAsDataFile = 0x00000002u;
     constexpr DWORD LoadAsImageResource = 0x00000020u;
@@ -784,8 +697,6 @@ bool GuestModuleLoader::LoadLibrary(
         return false;
     }
     const bool resourceOnly = (loadBehaviorFlags & ResourceOnlyFlags) != 0;
-    const bool skipInitialization = resourceOnly ||
-        (loadBehaviorFlags & DontResolveDllReferences) != 0;
     RuntimeDiagnostics::Record(L"DLL: LoadLibrary request for " + (requestedName ? std::wstring(requestedName) : L"<null>") + L".");
     if (!module || !m_resolver)
     {
@@ -847,10 +758,18 @@ bool GuestModuleLoader::LoadLibrary(
                 return true;
             }
         }
-        if (ReadModuleBytes(current, &fileBytes))
+        DWORD error = ERROR_SUCCESS;
+        if (ReadModuleBytes(current, &fileBytes, &error))
         {
             resolved = &current;
             break;
+        }
+        if (!IsMissingFile(error))
+        {
+            SetWin32Error(win32Error, error);
+            RuntimeDiagnostics::Record(L"DLL FAILED: could not read " + current.displayName +
+                L"; Win32 error " + std::to_wstring(error) + L".");
+            return false;
         }
     }
     if (!resolved)
@@ -861,9 +780,6 @@ bool GuestModuleLoader::LoadLibrary(
         {
             if (!searched.empty()) searched += L"; ";
             searched += current.displayName;
-            searched += current.source == ModuleCandidate::Source::AuthorizedApplicationFolder
-                ? L" [application source]"
-                : L" [virtual drive]";
         }
         RuntimeDiagnostics::Record(
             L"DLL FAILED: no candidate matched " +
@@ -935,6 +851,8 @@ bool GuestModuleLoader::LoadLibrary(
         m_modules.push_back(candidate);
     }
 
+    const bool skipInitialization = resourceOnly || (loadBehaviorFlags & DontResolveDllReferences) != 0 ||
+        (candidate->metadata.characteristics & IMAGE_FILE_DLL) == 0;
     if (skipInitialization)
     {
         const bool copied = candidate->runtime.CopyFrom(candidate->mapped, &preparationError);
@@ -1112,6 +1030,7 @@ ImportResolution GuestModuleLoader::ResolveModuleImport(
     DWORD searchFlags, DWORD* win32Error, LPCWSTR searchPath, LPCWSTR dependencyDirectory)
 {
     std::lock_guard<std::recursive_mutex> loaderGuard(m_loaderLock);
+    if (!searchFlags && !searchPath) searchFlags = m_defaultDllDirectoryFlags;
     ImportedSymbol canonical = symbol;
     canonical.library = ApiSetHostLibrary(symbol.library);
     const auto overridePath = ApplicationDllOverridePath(canonical.library.c_str());
@@ -1245,7 +1164,8 @@ ImportResolution GuestModuleLoader::ResolveModuleImport(
         ~ResolutionScope() { pending.pop_back(); }
     } scope{ m_resolvingImports };
 
-    const FARPROC procedure = GetProcAddress(dependency, requested, &error);
+    const FARPROC procedure = ResolveProcedure(dependency, requested, &error,
+        searchFlags, searchPath, dependencyDirectory);
     if (!procedure) return fail(error, useOverride ? L"Configured app-local DLL override lacks this export."
         : L"Guest dependency does not provide the requested export.");
     resolution.targetAddress = reinterpret_cast<ULONGLONG>(procedure);
@@ -1390,6 +1310,12 @@ bool GuestModuleLoader::GetModulePath(
 
 FARPROC GuestModuleLoader::GetProcAddress(HMODULE module, LPCSTR nameOrOrdinal, DWORD* win32Error)
 {
+    return ResolveProcedure(module, nameOrOrdinal, win32Error, 0, nullptr, nullptr);
+}
+
+FARPROC GuestModuleLoader::ResolveProcedure(HMODULE module, LPCSTR nameOrOrdinal, DWORD* win32Error,
+    DWORD searchFlags, LPCWSTR searchPath, LPCWSTR dependencyDirectory)
+{
     std::lock_guard<std::recursive_mutex> loaderGuard(m_loaderLock);
     if (!module || !nameOrOrdinal)
     {
@@ -1492,7 +1418,8 @@ FARPROC GuestModuleLoader::GetProcAddress(HMODULE module, LPCSTR nameOrOrdinal, 
                 ~ForwarderScope() { --g_forwarderDepth; }
             } scope;
             DWORD error = ERROR_SUCCESS;
-            const auto resolution = ResolveModuleImport(forwarded, candidate, 0, &error);
+            const auto resolution = ResolveModuleImport(forwarded, candidate, searchFlags, &error,
+                searchPath, dependencyDirectory);
             if (resolution.targetAddress != 0)
             {
                 SetWin32Error(win32Error, ERROR_SUCCESS);

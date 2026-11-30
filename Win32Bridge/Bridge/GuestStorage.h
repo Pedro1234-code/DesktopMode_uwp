@@ -132,6 +132,7 @@ namespace Bridge
         // CreateFile calls. It never exposes a host path to a PE.
         bool ReadAllBytes(LPCWSTR path, std::vector<BYTE>* bytes, DWORD* win32Error);
         bool CanonicalPath(LPCWSTR path, std::wstring* canonical, DWORD* win32Error) const;
+        std::shared_ptr<GuestStorageContext> CreateChildContext(const std::wstring& modulePath) const;
 
         bool CreateDirectory(LPCWSTR path, DWORD* win32Error);
         bool DeleteGuestFile(LPCWSTR path, DWORD* win32Error);
@@ -194,6 +195,7 @@ namespace Bridge
             Windows::Storage::StorageFolder^* folder) const;
         bool OpenAuthorizedFile(
             const GuestPath& path,
+            Windows::Storage::StorageFile^ file,
             DWORD desiredAccess,
             DWORD shareMode,
             DWORD flags,
@@ -247,8 +249,8 @@ namespace Bridge
         Platform::Agile<Windows::Storage::StorageFolder^> m_externalFolder;
         VirtualPathResolver m_paths;
         std::wstring m_modulePath;
-        std::wstring m_moduleDirectory;
-        size_t m_moduleDirectoryComponentCount = 0;
+        std::wstring m_authorizedDirectory;
+        size_t m_authorizedDirectoryComponentCount = 0;
         std::wstring m_initialCurrentDirectory;
         std::mutex& m_handlesLock;
         std::unordered_map<ULONG_PTR, std::shared_ptr<FileRecord>> m_files;

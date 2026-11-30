@@ -4,6 +4,12 @@
 
 Win32Bridge is an experimental compatibility layer for running native Windows x64 applications inside the Desktop Mode UWP shell. Its main targets are Windows UWP and Xbox Developer Mode. Guest machine code executes on the host CPU inside the runtime process. The bridge maps PE images, supplies guest-facing Win32 APIs, and presents application windows or console output through the shell.
 
+## Long-term compatibility target
+
+Win32Bridge targets broad application compatibility with Windows 7 x64 (NT 6.1). Use NT 6.1 application behavior as the reference for loader, API, and subsystem contracts. Windows UWP and Xbox Developer Mode are the host environments.
+
+Use the [Windows 7 x64 export map](EXPORT-MAP.md) to track API coverage. Prioritize imports and behavior shared by multiple applications, including those required by their dependencies. Validate representative application workflows on the host alongside export coverage.
+
 ## Compatibility map
 
 ![Win32Bridge progress by API family and subsystem. Green shows implemented milestones, amber shows partial milestones, and slate shows planned milestones.](compatibility-progress.svg)
@@ -15,11 +21,13 @@ To update the map and inventory, edit the [milestone list](Tools/Generate-Compat
 ## Execution model
 
 1. Desktop Mode launches a runtime session from Files, a guest Start Menu shortcut, or the Terminal entry.
-2. [PeImage, PeMapper, and RuntimeImage](Bridge/RuntimeImage.cpp) parse and map the PE32+ image, apply relocations and section protections, register x64 unwind metadata, and prepare thread-local storage.
+2. [RuntimeSession](RuntimeSession.cpp) reads the selected executable from its original storage location, including user-authorized removable media. [PeImage, PeMapper, and RuntimeImage](Bridge/RuntimeImage.cpp) map the PE32+ image in memory, apply relocations and section protections, register x64 unwind metadata, and prepare thread-local storage.
 3. [ImportBinder](Bridge/ImportBinder.cpp) and [GuestModule](Bridge/GuestModule.cpp) bind imports and resolve guest dependencies by module, name, or ordinal. Resolution includes delay imports, forwarded exports, API-set mapping, and activation-context redirects. DLL and TLS callbacks participate in process and thread initialization and teardown.
 4. [GuestRuntime](Bridge/GuestRuntime.cpp) sets up the guest environment and transfers execution to the entry point. GUI applications use virtual HWNDs in a shell-managed window. Console applications use the virtual console and the shell's Terminal frontend.
 
 Import resolution can select a bridge implementation, a supported host API, or an export from a mapped guest DLL. Generated export aliases and optional stubs help resolve some imports. A resolved symbol establishes that an entry point is available. Its behavior depends on the implementation behind it.
+
+Loose executables opened from Files appear to the guest under `C:\PortableApps\<folder>\<executable>`. The selected folder supplies app-local DLLs and other files as a read-only layer under that path. Writes through that path go to the guest's local `drive_c` overlay. The removable-media folder authorized in Files is also accessible separately at `C:\Users\Default\Documents\external`.
 
 ### App-local DLL overrides
 

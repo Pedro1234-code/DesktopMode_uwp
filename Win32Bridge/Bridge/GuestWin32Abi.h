@@ -179,6 +179,22 @@ namespace GuestAbi
     constexpr int SwHide = 0;
     constexpr int SwShow = 5;
     constexpr UINT SizeRestored = 0;
+    constexpr UINT SizeMinimized = 1;
+    constexpr UINT SizeMaximized = 2;
+    constexpr UINT SizeUnchanged = 0xffffffffu;
+    constexpr DWORD WindowStyleMinimized = 0x20000000u;
+    constexpr DWORD WindowStyleMaximized = 0x01000000u;
+
+    struct WindowPlacement
+    {
+        UINT length;
+        UINT flags;
+        UINT showCmd;
+        POINT minPosition;
+        POINT maxPosition;
+        RECT normalPosition;
+    };
+    static_assert(sizeof(WindowPlacement) == 44, "Guest WINDOWPLACEMENT ABI");
     constexpr LRESULT HtError = -2;
     constexpr LRESULT HtTransparent = -1;
     constexpr LRESULT HtNowhere = 0;
@@ -346,6 +362,9 @@ namespace GuestAbi
     constexpr WPARAM VkDelete = 0x2e;
 
     constexpr WPARAM ScClose = 0xf060;
+    constexpr WPARAM ScMinimize = 0xf020;
+    constexpr WPARAM ScMaximize = 0xf030;
+    constexpr WPARAM ScRestore = 0xf120;
     constexpr WPARAM ScMask = 0xfff0;
 
     constexpr UINT DrawTextCenter = 0x00000001;

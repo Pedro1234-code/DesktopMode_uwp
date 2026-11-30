@@ -19,6 +19,7 @@
 #include <csetjmp>
 #include <cwchar>
 #include <fileapifromapp.h>
+#include <limits>
 #include <roapi.h>
 #include <system_error>
 #include <thread>
@@ -27,6 +28,11 @@ using namespace Win32Bridge::Bridge;
 
 namespace
 {
+    constexpr DWORD GuestStartupUsesSize = 0x00000002u;
+    constexpr DWORD GuestStartupUsesPosition = 0x00000004u;
+    constexpr DWORD GuestStartupWindowFlags =
+        GuestStartupUsesShowWindow | GuestStartupUsesSize | GuestStartupUsesPosition;
+
     class GuestWinRtApartment final
     {
     public:
@@ -566,6 +572,7 @@ bool GuestRuntime::Prepare(const BYTE* fileBytes, size_t fileSize, const ImportR
     m_initialKernel.reset();
     m_initialThread = {};
     m_hasInitialStandardHandles = false;
+    SetStartupInfo(nullptr);
     m_startupCrtData.clear();
     m_detachedConsole = m_createConsole = false;
     m_modules.reset();
@@ -576,6 +583,12 @@ bool GuestRuntime::Prepare(const BYTE* fileBytes, size_t fileSize, const ImportR
     {
         SetError(error, m_metadata.error);
         RuntimeDiagnostics::Record(L"PREPARE FAILED: PE inspection: " + m_metadata.error);
+        return false;
+    }
+    if (m_metadata.characteristics & IMAGE_FILE_DLL)
+    {
+        SetError(error, L"A PE DLL cannot be started as an executable process.");
+        RuntimeDiagnostics::Record(L"PREPARE FAILED: the main PE image is a DLL.");
         return false;
     }
     if (!PeMapper::Materialize(fileBytes, fileSize, &m_mapped, error))
@@ -690,8 +703,7 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
                 CrtStartupFile::Append | CrtStartupFile::Eof)) | type);
         }
         m_startupCrtData = EncodeCrtStartupFiles(inherited);
-        m_modules = std::make_shared<GuestModuleLoader>(m_storage, m_resolver,
-            m_moduleSourceFolder.Get(), m_kernel, inherited);
+        m_modules = std::make_shared<GuestModuleLoader>(m_storage, m_resolver, m_kernel, inherited);
     }
     catch (const std::bad_alloc&)
     { SetError(error, L"Not enough memory for guest CRT startup files."); return false; }
@@ -973,14 +985,106 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
     }
 }
 
+void GuestRuntime::SetStartupInfo(const STARTUPINFOW* startupInfo)
+{
+    m_startupInfo = startupInfo ? *startupInfo : STARTUPINFOW{};
+    m_startupInfo.cb = sizeof(m_startupInfo);
+    if (!startupInfo) m_startupInfo.wShowWindow = SW_SHOWNORMAL;
+    m_pendingStartupWindowFlags.store(m_startupInfo.dwFlags & GuestStartupWindowFlags);
+
+    const std::array<LPWSTR*, 3> fields{ &m_startupInfo.lpReserved, &m_startupInfo.lpDesktop, &m_startupInfo.lpTitle };
+    for (size_t index = 0; index < fields.size(); ++index)
+    {
+        if (*fields[index])
+        {
+            m_wideStartupText[index] = *fields[index];
+            m_ansiStartupText[index] = CrtNarrowString(m_wideStartupText[index]);
+            *fields[index] = const_cast<LPWSTR>(m_wideStartupText[index].c_str());
+        }
+        else
+        {
+            m_wideStartupText[index].clear();
+            m_ansiStartupText[index].clear();
+        }
+    }
+    m_startupInfo.cbReserved2 = 0;
+    m_startupInfo.lpReserved2 = nullptr;
+    m_startupInfo.hStdInput = m_startupInfo.hStdOutput = m_startupInfo.hStdError = nullptr;
+}
+
+void GuestRuntime::GetStartupInfo(STARTUPINFOW& startupInfo)
+{
+    startupInfo = m_startupInfo;
+    startupInfo.cbReserved2 = static_cast<WORD>(m_startupCrtData.size());
+    startupInfo.lpReserved2 = m_startupCrtData.empty() ? nullptr : m_startupCrtData.data();
+    if (m_kernel && (startupInfo.dwFlags & GuestStartupUsesStandardHandles))
+    {
+        DWORD ignored = ERROR_SUCCESS;
+        startupInfo.hStdInput = m_kernel->Console().GetStandard(STD_INPUT_HANDLE, &ignored);
+        startupInfo.hStdOutput = m_kernel->Console().GetStandard(STD_OUTPUT_HANDLE, &ignored);
+        startupInfo.hStdError = m_kernel->Console().GetStandard(STD_ERROR_HANDLE, &ignored);
+    }
+}
+
+void GuestRuntime::GetStartupInfo(STARTUPINFOA& startupInfo)
+{
+    STARTUPINFOW wide{};
+    GetStartupInfo(wide);
+    startupInfo = {};
+    startupInfo.cb = sizeof(startupInfo);
+    CopyStartupInfoFields(startupInfo, wide);
+    startupInfo.lpReserved = wide.lpReserved ? const_cast<LPSTR>(m_ansiStartupText[0].c_str()) : nullptr;
+    startupInfo.lpDesktop = wide.lpDesktop ? const_cast<LPSTR>(m_ansiStartupText[1].c_str()) : nullptr;
+    startupInfo.lpTitle = wide.lpTitle ? const_cast<LPSTR>(m_ansiStartupText[2].c_str()) : nullptr;
+}
+
+void GuestRuntime::ApplyStartupWindowGeometry(bool defaultPosition, bool defaultSize,
+    int& x, int& y, int& width, int& height)
+{
+    const DWORD requested = (defaultPosition ? GuestStartupUsesPosition : 0) |
+        (defaultSize ? GuestStartupUsesSize : 0);
+    if (!requested) return;
+
+    const DWORD available = m_pendingStartupWindowFlags.fetch_and(~requested) & requested;
+    if (available & GuestStartupUsesPosition)
+    {
+        x = static_cast<LONG>(m_startupInfo.dwX);
+        y = static_cast<LONG>(m_startupInfo.dwY);
+    }
+    if (available & GuestStartupUsesSize)
+    {
+        constexpr DWORD MaxExtent = static_cast<DWORD>((std::numeric_limits<int>::max)());
+        width = static_cast<int>((std::min)(m_startupInfo.dwXSize, MaxExtent));
+        height = static_cast<int>((std::min)(m_startupInfo.dwYSize, MaxExtent));
+    }
+}
+
+int GuestRuntime::StartupShowCommand(int command, bool firstMainWindowCandidate)
+{
+    const bool useDefault = command == SW_SHOWDEFAULT;
+    if ((firstMainWindowCandidate || useDefault) &&
+        (m_pendingStartupWindowFlags.load() & GuestStartupUsesShowWindow))
+    {
+        const bool pendingShow = (m_pendingStartupWindowFlags.fetch_and(~GuestStartupWindowFlags) &
+            GuestStartupUsesShowWindow) != 0;
+        if (pendingShow && (useDefault || command == SW_SHOW || command == SW_SHOWNORMAL))
+        {
+            const int requested = m_startupInfo.wShowWindow;
+            return requested == SW_SHOWDEFAULT ? SW_SHOWNORMAL : requested;
+        }
+    }
+    return useDefault ? SW_SHOWNORMAL : command;
+}
+
 bool GuestRuntime::LaunchChildProcess(
     LPCWSTR executableName,
+    ExecutableLookup lookup,
     LPCWSTR commandLine,
     LPCWSTR currentDirectory,
     LPPROCESS_INFORMATION processInformation,
     DWORD* win32Error,
     const std::vector<std::wstring>* environment, DWORD creationFlags, bool inheritHandles,
-    const HANDLE* standardHandles, const std::vector<BYTE>& startupCrtData,
+    const STARTUPINFOW* startupInfo, const std::vector<BYTE>& startupCrtData,
     bool inheritProcessHandle, bool inheritThreadHandle, const std::unordered_set<ULONG_PTR>* inheritedHandleList)
 {
     if (!processInformation || !executableName || !*executableName ||
@@ -991,6 +1095,11 @@ bool GuestRuntime::LaunchChildProcess(
     }
     ZeroMemory(processInformation, sizeof(*processInformation));
     const bool shareConsole = !(creationFlags & (0x00000008u | 0x00000010u | 0x08000000u));
+    std::array<HANDLE, 3> configuredStandard{};
+    if (startupInfo)
+        configuredStandard = { startupInfo->hStdInput, startupInfo->hStdOutput, startupInfo->hStdError };
+    const HANDLE* standardHandles = startupInfo && (startupInfo->dwFlags & GuestStartupUsesStandardHandles)
+        ? configuredStandard.data() : nullptr;
     std::array<HANDLE,3> inheritedStandard{};
     bool useStandard = standardHandles != nullptr;
     for (size_t index = 0; index < inheritedStandard.size(); ++index)
@@ -1031,14 +1140,14 @@ bool GuestRuntime::LaunchChildProcess(
 
     std::vector<BYTE> bytes;
     std::wstring logicalPath;
-    Windows::Storage::StorageFolder^ childSourceFolder = nullptr;
     DWORD errorCode = ERROR_SUCCESS;
     if (!m_modules->ReadExecutableBytes(
-        executableName, &bytes, &logicalPath, &errorCode, &childSourceFolder))
+        executableName, lookup, &bytes, &logicalPath, &errorCode))
     {
         if (win32Error) *win32Error = errorCode;
         RuntimeDiagnostics::Record(
-            L"PROCESS FAILED: executable was not found: " + std::wstring(executableName) + L".");
+            L"PROCESS FAILED: unable to open executable " + std::wstring(executableName) +
+            L"; Win32 error " + std::to_wstring(errorCode) + L".");
         return false;
     }
 
@@ -1046,9 +1155,7 @@ bool GuestRuntime::LaunchChildProcess(
     std::shared_ptr<GuestRuntime> child;
     try
     {
-        childStorage = std::make_shared<GuestStorageContext>(
-            m_storage->LocalFolder(), logicalPath, childSourceFolder,
-            m_storage->ExternalFolder());
+        childStorage = m_storage->CreateChildContext(logicalPath);
         child = std::make_shared<GuestRuntime>();
     }
     catch (const std::bad_alloc&)
@@ -1063,7 +1170,6 @@ bool GuestRuntime::LaunchChildProcess(
     // one synchronized logical context also prevents two cooperative guests
     // from overwriting each other's persisted hive snapshots.
     child->SetWindowManager(m_windows);
-    child->SetModuleSourceFolder(childSourceFolder);
     child->SetCommandLine(commandLine ? commandLine : executableName);
     child->SetInitialCurrentDirectory(currentDirectory ? std::wstring(currentDirectory) : m_storage->CurrentDirectory());
     child->SetSharedWindowManager(true);
@@ -1079,6 +1185,7 @@ bool GuestRuntime::LaunchChildProcess(
     child->SetRegistryContext(m_registry);
     try
     {
+        child->SetStartupInfo(startupInfo);
         child->SetInitialEnvironment(environment ? *environment : m_modules->Environment().Snapshot());
         child->m_initialKernel = std::make_shared<GuestKernelContext>(m_kernel.get());
         if (inheritHandles)

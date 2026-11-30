@@ -1593,7 +1593,8 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeShellExecuteExW(PVOID executeInfo)
     startup.dwFlags = StartupUseShowWindow;
     startup.wShowWindow = static_cast<WORD>(request->showCommand);
     PROCESS_INFORMATION process{};
-    if (!BridgeCreateProcessW(executable.c_str(), mutableCommand.data(),
+    const bool searchExecutable = executable.find_first_of(L"\\/:") == std::wstring::npos;
+    if (!BridgeCreateProcessW(searchExecutable ? nullptr : executable.c_str(), mutableCommand.data(),
         nullptr, nullptr, FALSE, 0, nullptr, request->directory,
         &startup, &process))
     {

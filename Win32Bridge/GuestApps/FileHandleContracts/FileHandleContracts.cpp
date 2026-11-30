@@ -62,6 +62,78 @@ bool CheckChildExitCode(HANDLE handle, bool process, DWORD expected, const wchar
     return queried && observed == expected;
 }
 
+constexpr DWORD WriterStartupFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW |
+    STARTF_USEPOSITION | STARTF_USESIZE | STARTF_USECOUNTCHARS | STARTF_USEFILLATTRIBUTE;
+
+int CheckWriterStartupInfo(HANDLE output)
+{
+    STARTUPINFOW wide{};
+    STARTUPINFOA ansi{};
+    GetStartupInfoW(&wide);
+    GetStartupInfoA(&ansi);
+    REQUIRE(wide.cb == sizeof(wide) && ansi.cb == sizeof(ansi));
+    REQUIRE((wide.dwFlags & WriterStartupFlags) == WriterStartupFlags && ansi.dwFlags == wide.dwFlags);
+    REQUIRE(wide.lpTitle && std::wcscmp(wide.lpTitle, L"File handle contract") == 0);
+    REQUIRE(ansi.lpTitle && std::strcmp(ansi.lpTitle, "File handle contract") == 0);
+    REQUIRE(wide.dwX == 30 && wide.dwY == 40 && wide.dwXSize == 420 && wide.dwYSize == 270);
+    REQUIRE(ansi.dwX == wide.dwX && ansi.dwY == wide.dwY &&
+        ansi.dwXSize == wide.dwXSize && ansi.dwYSize == wide.dwYSize);
+    REQUIRE(wide.dwXCountChars == 91 && wide.dwYCountChars == 28 && wide.dwFillAttribute == 7);
+    REQUIRE(ansi.dwXCountChars == wide.dwXCountChars && ansi.dwYCountChars == wide.dwYCountChars &&
+        ansi.dwFillAttribute == wide.dwFillAttribute);
+    REQUIRE(wide.wShowWindow == SW_HIDE && ansi.wShowWindow == SW_HIDE);
+    REQUIRE(wide.hStdOutput == output && ansi.hStdOutput == output);
+    REQUIRE(SetStdHandle(STD_OUTPUT_HANDLE, nullptr));
+    GetStartupInfoW(&wide);
+    REQUIRE(SetStdHandle(STD_OUTPUT_HANDLE, output));
+    REQUIRE(wide.hStdOutput == nullptr);
+
+    const HWND window = CreateWindowExW(0, L"Static", L"Startup visibility", WS_OVERLAPPEDWINDOW,
+        CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+        nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    REQUIRE(window);
+    RECT bounds{};
+    const bool correctBounds = GetWindowRect(window, &bounds) && bounds.left == 30 && bounds.top == 40 &&
+        bounds.right - bounds.left == 420 && bounds.bottom - bounds.top == 270;
+    ShowWindow(window, SW_SHOW);
+    const bool initiallyHidden = !IsWindowVisible(window);
+    ShowWindow(window, SW_SHOW);
+    const bool visibleOnSecondShow = IsWindowVisible(window) != FALSE;
+    ShowWindow(window, SW_SHOWDEFAULT);
+    const bool remainsVisible = IsWindowVisible(window) != FALSE;
+
+    WINDOWPLACEMENT placement{};
+    placement.length = sizeof(placement);
+    SendMessageW(window, WM_SYSCOMMAND, SC_MAXIMIZE, 0);
+    const bool maximized = IsZoomed(window) && !IsIconic(window) &&
+        GetWindowPlacement(window, &placement) && placement.showCmd == SW_SHOWMAXIMIZED;
+    const RECT normalPosition = placement.rcNormalPosition;
+    ShowWindow(window, SW_MINIMIZE);
+    const bool minimized = IsIconic(window) && !IsZoomed(window) && IsWindowVisible(window) &&
+        GetWindowPlacement(window, &placement) && placement.showCmd == SW_SHOWMINIMIZED;
+    ShowWindow(window, SW_RESTORE);
+    const bool restoredToMaximized = IsZoomed(window) && !IsIconic(window);
+    ShowWindow(window, SW_SHOWNORMAL);
+    const bool restoredToNormal = !IsZoomed(window) && !IsIconic(window) &&
+        GetWindowPlacement(window, &placement) && placement.showCmd == SW_SHOWNORMAL &&
+        EqualRect(&normalPosition, &placement.rcNormalPosition);
+
+    ShowWindow(window, SW_SHOWMAXIMIZED);
+    const RECT changedPosition = { normalPosition.left + 12, normalPosition.top + 8,
+        normalPosition.right + 12, normalPosition.bottom + 8 };
+    placement.showCmd = SW_SHOWMAXIMIZED;
+    placement.rcNormalPosition = changedPosition;
+    const bool placementApplied = SetWindowPlacement(window, &placement) && IsZoomed(window);
+    SendMessageW(window, WM_SYSCOMMAND, SC_RESTORE, 0);
+    const bool restoredToChangedPosition = !IsZoomed(window) && GetWindowPlacement(window, &placement) &&
+        EqualRect(&changedPosition, &placement.rcNormalPosition);
+    DestroyWindow(window);
+    REQUIRE(correctBounds && initiallyHidden && visibleOnSecondShow && remainsVisible);
+    REQUIRE(maximized && minimized && restoredToMaximized && restoredToNormal);
+    REQUIRE(placementApplied && restoredToChangedPosition);
+    return 0;
+}
+
 int ChildWriter(HANDLE ready)
 {
     DWORD flags = 0;
@@ -70,6 +142,7 @@ int ChildWriter(HANDLE ready)
     const HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
     wchar_t path[MAX_PATH]{};
     REQUIRE(output && output != INVALID_HANDLE_VALUE);
+    if (const int startup = CheckWriterStartupInfo(output)) return startup;
     REQUIRE(GetFileType(output) == FILE_TYPE_DISK);
     REQUIRE(GetFinalPathNameByHandleW(output, path, MAX_PATH, 0) > 0);
     Handle peer;
@@ -325,6 +398,106 @@ int CheckSuspendedStartup(const wchar_t* executable)
     if (const int result = CheckSuspendedThread()) return result;
     if (const int result = CheckSuspendedProcess(executable, false)) return result;
     return CheckSuspendedProcess(executable, true);
+}
+
+constexpr wchar_t CheckChildDirectoryArgument[] = L"--check-child-directory ";
+
+int CheckChildDirectory(const wchar_t* expected)
+{
+    wchar_t directory[MAX_PATH]{};
+    REQUIRE(GetCommandLineW()[0] == L'\"');
+    REQUIRE(GetCurrentDirectoryW(ARRAYSIZE(directory), directory));
+    REQUIRE(_wcsicmp(directory, expected) == 0);
+    return 0;
+}
+
+int CheckExecutableSearch(const wchar_t* temporaryPath)
+{
+    wchar_t executable[MAX_PATH]{};
+    REQUIRE(GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable)));
+    TemporaryFile slot;
+    REQUIRE(GetTempFileNameW(temporaryPath, L"pcs", 0, slot.path) && DeleteFileW(slot.path));
+    struct Directory
+    {
+        std::wstring path;
+        ~Directory() { RemoveDirectoryW(path.c_str()); }
+    } root{slot.path}, pathEntries{root.path + L"\\path entries"};
+    REQUIRE(CreateDirectoryW(root.path.c_str(), nullptr) && CreateDirectoryW(pathEntries.path.c_str(), nullptr));
+    const auto leaf = std::wcsrchr(slot.path, L'\\');
+    const auto extension = leaf ? std::wcsrchr(leaf + 1, L'.') : nullptr;
+    REQUIRE(extension);
+    const std::wstring base(leaf + 1, static_cast<size_t>(extension - leaf - 1));
+    const std::wstring name = base + L".exe";
+    TemporaryFile currentImage, pathImage, extensionless;
+    REQUIRE(swprintf_s(currentImage.path, L"%ls\\%ls", root.path.c_str(), name.c_str()) > 0);
+    REQUIRE(swprintf_s(pathImage.path, L"%ls\\%ls", pathEntries.path.c_str(), name.c_str()) > 0);
+    REQUIRE(swprintf_s(extensionless.path, L"%ls\\%ls", root.path.c_str(), base.c_str()) > 0);
+    REQUIRE(CopyFileW(executable, pathImage.path, TRUE));
+
+    struct Variable
+    {
+        const wchar_t* name;
+        wchar_t value[32768]{};
+        bool present = false;
+        explicit Variable(const wchar_t* name) : name(name)
+        {
+            SetLastError(ERROR_SUCCESS);
+            present = GetEnvironmentVariableW(name, value, ARRAYSIZE(value)) != 0 || GetLastError() == ERROR_SUCCESS;
+        }
+        ~Variable() { SetEnvironmentVariableW(name, present ? value : nullptr); }
+    } path(L"PATH"), currentDirectoryOptOut(L"NoDefaultCurrentDirectoryInExePath");
+    struct CurrentDirectory
+    {
+        wchar_t path[MAX_PATH]{};
+        ~CurrentDirectory() { if (*path) SetCurrentDirectoryW(path); }
+    } previous;
+    REQUIRE(GetCurrentDirectoryW(ARRAYSIZE(previous.path), previous.path));
+    REQUIRE(SetCurrentDirectoryW(root.path.c_str()));
+    REQUIRE(SetEnvironmentVariableW(L"PATH", pathEntries.path.c_str()));
+    REQUIRE(!currentDirectoryOptOut.present || SetEnvironmentVariableW(currentDirectoryOptOut.name, nullptr));
+
+    const auto probe = [](LPCWSTR app, const std::wstring& command, LPCWSTR expected)
+    {
+        std::vector<wchar_t> mutableCommand(command.begin(), command.end());
+        mutableCommand.push_back(L'\0');
+        STARTUPINFOW startup{sizeof(STARTUPINFOW)};
+        PROCESS_INFORMATION process{};
+        if (!CreateProcessW(app, command.empty() ? nullptr : mutableCommand.data(), nullptr, nullptr,
+                FALSE, CREATE_SUSPENDED, nullptr, nullptr, &startup, &process))
+            return !expected && GetLastError() == ERROR_FILE_NOT_FOUND;
+        Handle child, thread;
+        child.value = process.hProcess;
+        thread.value = process.hThread;
+        wchar_t image[MAX_PATH]{};
+        DWORD size = ARRAYSIZE(image);
+        const bool matches = expected && QueryFullProcessImageNameW(child.value, 0, image, &size) &&
+            _wcsicmp(image, expected) == 0;
+        const bool ended = TerminateProcess(child.value, 0) && WaitForSingleObject(child.value, 15000) == WAIT_OBJECT_0;
+        return matches && ended;
+    };
+    REQUIRE(probe(name.c_str(), L"", nullptr));
+    REQUIRE(probe(nullptr, L".\\" + base, nullptr));
+    REQUIRE(probe(nullptr, base, pathImage.path));
+    REQUIRE(CopyFileW(executable, currentImage.path, TRUE) && CopyFileW(executable, extensionless.path, TRUE));
+    REQUIRE(probe(base.c_str(), L"", extensionless.path));
+    REQUIRE(probe(nullptr, base, currentImage.path));
+    REQUIRE(SetEnvironmentVariableW(currentDirectoryOptOut.name, L"1"));
+    REQUIRE(probe(nullptr, base, pathImage.path));
+    REQUIRE(probe(nullptr, L".\\" + base, currentImage.path));
+
+    // This command begins with an unquoted image path that contains a space.
+    // The child should receive a quoted argv[0] and a CWD relative to the parent.
+    std::wstring command = std::wstring(pathImage.path) + L" " + CheckChildDirectoryArgument + pathEntries.path;
+    STARTUPINFOW startup{sizeof(STARTUPINFOW)};
+    PROCESS_INFORMATION process{};
+    REQUIRE(CreateProcessW(nullptr, &command[0], nullptr, nullptr, FALSE, 0, nullptr,
+        L"path entries", &startup, &process));
+    Handle child, thread;
+    child.value = process.hProcess;
+    thread.value = process.hThread;
+    REQUIRE(WaitForSingleObject(child.value, 15000) == WAIT_OBJECT_0);
+    REQUIRE(CheckChildExitCode(child.value, true, 0, L"Executable path and child working directory"));
+    return 0;
 }
 
 DWORD WINAPI ExitFromWorker(void*)
@@ -1750,6 +1923,26 @@ int CheckNativeLoader(const wchar_t* temporaryPath)
     const DWORD resourcePathLength = modulePathW(self, module, queriedPath, ARRAYSIZE(queriedPath));
     REQUIRE(FreeLibrary(module));
     REQUIRE(resourcePathLength == 0);
+
+    struct PluginDirectory
+    {
+        std::wstring path;
+        ~PluginDirectory() { RemoveDirectoryW(path.c_str()); }
+    } plugins{ std::wstring(copy.path) + L".plugins" };
+    REQUIRE(CreateDirectoryW(plugins.path.c_str(), nullptr));
+    TemporaryFile plugin;
+    REQUIRE(swprintf_s(plugin.path, L"%ls\\loader-image.exe", plugins.path.c_str()) > 0);
+    REQUIRE(CopyFileW(executable, plugin.path, TRUE));
+    const std::wstring directory(copy.path, static_cast<size_t>(leaf - copy.path));
+    const DLL_DIRECTORY_COOKIE cookie = AddDllDirectory(directory.c_str());
+    REQUIRE(cookie);
+    const std::wstring relative = std::wstring(leaf + 1) + L".plugins\\loader-image.exe";
+    module = LoadLibraryExW(relative.c_str(), nullptr, LOAD_LIBRARY_SEARCH_USER_DIRS);
+    const BOOL removed = RemoveDllDirectory(cookie);
+    REQUIRE(module && removed);
+    const FARPROC pluginExport = GetProcAddress(module, "BridgeLoaderContractExport");
+    const bool valid = pluginExport && reinterpret_cast<Export>(pluginExport)() == 42;
+    REQUIRE(FreeLibrary(module) && valid);
     return 0;
 }
 
@@ -1990,6 +2183,8 @@ int CheckMultipleWaits()
 }
 static int RunFileContracts(PWSTR command)
 {
+    const wchar_t* directoryCheck = command ? std::wcsstr(command, CheckChildDirectoryArgument) : nullptr;
+    if (directoryCheck) return CheckChildDirectory(directoryCheck + ARRAYSIZE(CheckChildDirectoryArgument) - 1);
     const wchar_t* inheritance = command ? std::wcsstr(command, CheckInheritedHandlesArgument) : nullptr;
     if (inheritance) return CheckInheritedHandles(inheritance + ARRAYSIZE(CheckInheritedHandlesArgument) - 1);
     const wchar_t* inspection = command ? std::wcsstr(command, InspectProcessArgument) : nullptr;
@@ -2046,7 +2241,19 @@ static int RunFileContracts(PWSTR command)
     REQUIRE(GetHandleInformation(signal.value, &flags) && !(flags & HANDLE_FLAG_INHERIT));
     std::wstring childCommand = L"\"" + std::wstring(executable) + L"\" --writer " +
         std::to_wstring(reinterpret_cast<ULONG_PTR>(gate.value));
-    STARTUPINFOW startup{}; startup.cb = sizeof(startup); startup.dwFlags = STARTF_USESTDHANDLES;
+    wchar_t title[] = L"File handle contract";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = WriterStartupFlags;
+    startup.lpTitle = title;
+    startup.dwX = 30;
+    startup.dwY = 40;
+    startup.dwXSize = 420;
+    startup.dwYSize = 270;
+    startup.dwXCountChars = 91;
+    startup.dwYCountChars = 28;
+    startup.dwFillAttribute = 7;
+    startup.wShowWindow = SW_HIDE;
     startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     startup.hStdOutput = startup.hStdError = duplicate.value;
     PROCESS_INFORMATION process{};
@@ -2123,6 +2330,8 @@ static int RunFileContracts(PWSTR command)
     if (fileInformation) return fileInformation;
     const int nativeLoader = CheckNativeLoader(directory);
     if (nativeLoader) return nativeLoader;
+    const int executableSearch = CheckExecutableSearch(directory);
+    if (executableSearch) return executableSearch;
     const int signalAndWait = CheckSignalAndWait();
     if (signalAndWait) return signalAndWait;
     const int multipleWaits = CheckMultipleWaits();
@@ -2179,7 +2388,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
 #ifdef BRIDGE_VALIDATION_SUITE
     if (!command || (!std::wcsstr(command, L"--writer ") && !std::wcsstr(command, L"--exit-main-thread ") &&
         !std::wcsstr(command, L"--exit-worker") && !std::wcsstr(command, InspectProcessArgument) &&
-        !std::wcsstr(command, CheckInheritedHandlesArgument)))
+        !std::wcsstr(command, CheckInheritedHandlesArgument) && !std::wcsstr(command, CheckChildDirectoryArgument)))
     {
         Validation::Log log(L"FileHandleContracts");
         const Validation::Button choices[] = {
@@ -2194,6 +2403,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
             {L"File mappings and COW", FileCase<CheckFileMappings>},
             {L"ReplaceFile and backups", FileCase<CheckReplaceFile>},
             {L"Native loader and DLL search", FileCase<CheckNativeLoader>},
+            {L"CreateProcess executable search", FileCase<CheckExecutableSearch>},
             {L"Waitable timers", SyncCase<CheckWaitableTimers>},
             {L"Multi-object waits", SyncCase<CheckMultipleWaits>},
             {L"Thread synchronization", SyncCase<CheckThreadSynchronization>},

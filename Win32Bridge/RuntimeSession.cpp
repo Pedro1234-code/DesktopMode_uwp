@@ -501,7 +501,6 @@ IAsyncOperation<bool>^ Win32Bridge::RuntimeSession::PrepareShortcutAsync(
                     state->runtime = std::unique_ptr<GuestRuntime>(new GuestRuntime());
                     state->runtime->SetStorageContext(state->storage);
                     state->runtime->SetWindowManager(state->windows);
-                    state->runtime->SetModuleSourceFolder(moduleSourceFolder);
                     if (!shortcutArguments.empty())
                         state->runtime->SetCommandLine(L"\"" + virtualModulePath + L"\" " + shortcutArguments);
                     state->runtime->SetInitialCurrentDirectory(shortcutDirectory);

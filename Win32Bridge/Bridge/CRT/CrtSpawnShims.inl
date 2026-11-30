@@ -68,13 +68,13 @@ namespace
         if (hasExtension)
         {
             const auto executable = dot + 1 == path.size() ? path.substr(0, dot) : path;
-            return runtime.LaunchChildProcess(executable.c_str(), command.c_str(), nullptr,
+            return runtime.LaunchChildProcess(executable.c_str(), ExecutableLookup::ExactPath, command.c_str(), nullptr,
                 process, error, environment, flags, true, nullptr, descriptors);
         }
         for (const auto extension : { L".com", L".exe", L".bat", L".cmd" })
         {
             const auto executable = path + extension;
-            if (runtime.LaunchChildProcess(executable.c_str(), command.c_str(), nullptr,
+            if (runtime.LaunchChildProcess(executable.c_str(), ExecutableLookup::ExactPath, command.c_str(), nullptr,
                     process, error, environment, flags, true, nullptr, descriptors)) return true;
             if (!MissingCrtExecutable(*error)) break;
         }

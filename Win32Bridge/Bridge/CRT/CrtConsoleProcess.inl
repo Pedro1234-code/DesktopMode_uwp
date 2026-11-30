@@ -31,10 +31,13 @@ void* __cdecl CrtWPopen(const wchar_t* command,const wchar_t* mode) {
     std::wstring shell;
     if(!loader->Environment().Get(L"COMSPEC",&shell)||shell.empty())shell=L"C:\\Windows\\System32\\cmd.exe";
     std::wstring line=L"\""+shell+L"\" /d /s /c \""+command+L"\"";
-    HANDLE standards[3];for(unsigned i=0;i<3;++i)standards[i]=BridgeGetStdHandle(static_cast<DWORD>(-10-static_cast<int>(i)));
-    standards[reading?1:0]=child;
+    STARTUPINFOW startup{ sizeof(STARTUPINFOW) };
+    startup.dwFlags = GuestStartupUsesStandardHandles;
+    startup.hStdInput = reading ? BridgeGetStdHandle(STD_INPUT_HANDLE) : child;
+    startup.hStdOutput = reading ? child : BridgeGetStdHandle(STD_OUTPUT_HANDLE);
+    startup.hStdError = BridgeGetStdHandle(STD_ERROR_HANDLE);
     PROCESS_INFORMATION process{};DWORD error=0;
-    if(!runtime->LaunchChildProcess(shell.c_str(),line.c_str(),nullptr,&process,&error,nullptr,0,true,standards)){
+    if(!runtime->LaunchChildProcess(shell.c_str(),ExecutableLookup::CommandLine,line.c_str(),nullptr,&process,&error,nullptr,0,true,&startup)){
         BridgeCloseHandle(reader);BridgeCloseHandle(writer);CrtIoFailure(error);return nullptr;
     }
     BridgeCloseHandle(child);BridgeCloseHandle(process.hThread);
