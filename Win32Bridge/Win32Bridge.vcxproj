@@ -226,10 +226,10 @@
     <ClInclude Include="Bridge\ConsoleBuffer.h" />
     <ClInclude Include="Bridge\NativeGuestShims.inl" />
     <ClInclude Include="Bridge\ExtendedKernelShims.inl" />
+    <ClInclude Include="Bridge\Kernel32ProfileShims.inl" />
     <ClInclude Include="Bridge\OptionalContracts.inl" />
     <ClInclude Include="Bridge\OptionalApiStubs.inl" />
     <ClInclude Include="Bridge\GeneratedTypedApiStubs.inl" />
-    <ClInclude Include="Bridge\GeneratedDiagnosticApiStubs.inl" />
     <ClInclude Include="Bridge\GeneratedReferenceForwarders.inl" />
     <ClInclude Include="Bridge\GeneratedLegacyStubOrdinals.inl" />
     <ClInclude Include="Bridge\CRT\CrtConsoleProcess.inl" />
@@ -328,6 +328,13 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|ARM64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup Condition="'$(Platform)'=='x64' And '$(Win32BridgeDiagnosticStubs)'=='true'">
+    <ClCompile Include="Bridge\Generated\DiagnosticStubs\DiagnosticStubShard*.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <CompileAsWinRT>false</CompileAsWinRT>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
     </ClCompile>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

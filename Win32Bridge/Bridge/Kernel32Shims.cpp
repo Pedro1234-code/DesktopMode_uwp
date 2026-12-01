@@ -811,6 +811,7 @@ namespace
         { L"uxtheme.dll", BridgeSystemModuleBaseToken + 36, true },
         { L"wer.dll", BridgeSystemModuleBaseToken + 37, true },
         { L"powrprof.dll", BridgeSystemModuleBaseToken + 38, true },
+        { L"normaliz.dll", BridgeSystemModuleBaseToken + 39 },
     };
 
     HMODULE GuestMainModule()
@@ -1357,7 +1358,8 @@ namespace
     bool IsVirtualDriveRoot(LPCWSTR path)
     {
         return !path || !*path || _wcsicmp(path, L"C:") == 0 ||
-            _wcsicmp(path, L"C:\\") == 0;
+            _wcsicmp(path, L"C:\\") == 0 || _wcsicmp(path, L"\\\\?\\C:\\") == 0 ||
+            _wcsicmp(path, GuestVolumeGuidPath) == 0;
     }
 }
 
@@ -1874,7 +1876,7 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeDeleteFileW(LPCWSTR path)
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeMoveFileW(LPCWSTR existingFileName, LPCWSTR newFileName)
 {
-    return BridgeMoveFileExW(existingFileName, newFileName, 0);
+    return BridgeMoveFileExW(existingFileName, newFileName, MOVEFILE_COPY_ALLOWED);
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeMoveFileExW(
@@ -1882,20 +1884,7 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeMoveFileExW(
     LPCWSTR newFileName,
     DWORD flags)
 {
-    GuestStorageContext* storage = CurrentStorageOrFail();
-    if (!storage)
-    {
-        return FALSE;
-    }
-
-    DWORD error = ERROR_SUCCESS;
-    if (!storage->MoveGuestPath(existingFileName, newFileName, flags, &error))
-    {
-        SetGuestLastError(error);
-        return FALSE;
-    }
-    SetGuestLastError(ERROR_SUCCESS);
-    return TRUE;
+    return BridgeMoveFileWithProgressW(existingFileName, newFileName, nullptr, nullptr, flags);
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeRemoveDirectoryW(LPCWSTR path)
@@ -2080,7 +2069,7 @@ DWORD WINAPI Win32Bridge::Bridge::BridgeGetTempPath2W(DWORD bufferLength, LPWSTR
 
 DWORD WINAPI Win32Bridge::Bridge::BridgeGetLogicalDrives()
 {
-    // Bit zero denotes C:.  The bridge deliberately exposes only the one
+    // The bridge deliberately exposes only the one
     // LocalFolder-backed volume, rather than leaking host drives into a UWP
     // guest.  Some file managers obtain their root list through this compact
     // mask instead of GetLogicalDriveStringsW.
@@ -2123,17 +2112,26 @@ UINT WINAPI Win32Bridge::Bridge::BridgeGetDriveTypeW(LPCWSTR rootPath)
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeGetDiskFreeSpaceExW(LPCWSTR rootPath, PULARGE_INTEGER available, PULARGE_INTEGER total, PULARGE_INTEGER freeBytes)
 {
-    if (!IsVirtualDriveRoot(rootPath))
+    const auto storage = CurrentGuestStorageContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    ULARGE_INTEGER callerFree{}, capacity{}, diskFree{};
+    try
     {
-        SetGuestLastError(ERROR_PATH_NOT_FOUND);
-        return FALSE;
+        if (storage && storage->QueryDiskSpace(IsVirtualDriveRoot(rootPath) ? L"C:\\" : rootPath,
+            callerFree, capacity, diskFree, &error))
+        {
+            if ((!available || CopyConsoleBytes(available, &callerFree, sizeof(callerFree))) &&
+                (!total || CopyConsoleBytes(total, &capacity, sizeof(capacity))) &&
+                (!freeBytes || CopyConsoleBytes(freeBytes, &diskFree, sizeof(diskFree)))) return TRUE;
+            error = ERROR_NOACCESS;
+        }
     }
-    constexpr ULONGLONG capacity = 8ull * 1024ull * 1024ull * 1024ull;
-    if (available) available->QuadPart = capacity;
-    if (total) total->QuadPart = capacity;
-    if (freeBytes) freeBytes->QuadPart = capacity;
-    SetGuestLastError(ERROR_SUCCESS);
-    return TRUE;
+    catch (const std::bad_alloc&)
+    {
+        error = ERROR_NOT_ENOUGH_MEMORY;
+    }
+    SetGuestLastError(error);
+    return FALSE;
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeGetDiskFreeSpaceW(LPCWSTR rootPath, LPDWORD sectors, LPDWORD bytes, LPDWORD freeClusters, LPDWORD totalClusters)
@@ -2143,9 +2141,19 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeGetDiskFreeSpaceW(LPCWSTR rootPath, LPDWO
         SetGuestLastError(!IsVirtualDriveRoot(rootPath) ? ERROR_PATH_NOT_FOUND : ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    *sectors = 8; *bytes = 512; *totalClusters = 2 * 1024 * 1024; *freeClusters = *totalClusters;
-    SetGuestLastError(ERROR_SUCCESS);
-    return TRUE;
+    ULARGE_INTEGER available{}, total{};
+    if (!BridgeGetDiskFreeSpaceExW(rootPath, &available, &total, nullptr)) return FALSE;
+    constexpr DWORD sectorSize = 512;
+    constexpr DWORD sectorsPerCluster = 8;
+    constexpr DWORD clusterSize = sectorSize * sectorsPerCluster;
+    const auto free = static_cast<DWORD>((std::min)(available.QuadPart / clusterSize, static_cast<ULONGLONG>(MAXDWORD)));
+    const auto capacity = static_cast<DWORD>((std::min)(total.QuadPart / clusterSize, static_cast<ULONGLONG>(MAXDWORD)));
+    if (CopyConsoleBytes(sectors, &sectorsPerCluster, sizeof(sectorsPerCluster)) &&
+        CopyConsoleBytes(bytes, &sectorSize, sizeof(sectorSize)) &&
+        CopyConsoleBytes(freeClusters, &free, sizeof(free)) &&
+        CopyConsoleBytes(totalClusters, &capacity, sizeof(capacity))) return TRUE;
+    SetGuestLastError(ERROR_NOACCESS);
+    return FALSE;
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeGetVolumeInformationW(LPCWSTR rootPath, LPWSTR name, DWORD nameSize, LPDWORD serial, LPDWORD componentLength, LPDWORD flags, LPWSTR fsName, DWORD fsNameSize)
@@ -2155,7 +2163,7 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeGetVolumeInformationW(LPCWSTR rootPath, L
     if ((name && nameSize <= wcslen(volume)) || (fsName && fsNameSize <= wcslen(fileSystem))) { SetGuestLastError(ERROR_MORE_DATA); return FALSE; }
     if (name) wcscpy_s(name, nameSize, volume);
     if (fsName) wcscpy_s(fsName, fsNameSize, fileSystem);
-    if (serial) *serial = 0x57333242; if (componentLength) *componentLength = 255; if (flags) *flags = FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK;
+    if (serial) *serial = GuestStorageContext::VolumeSerialNumber(); if (componentLength) *componentLength = 255; if (flags) *flags = FILE_CASE_PRESERVED_NAMES | FILE_UNICODE_ON_DISK;
     SetGuestLastError(ERROR_SUCCESS); return TRUE;
 }
 
@@ -3543,187 +3551,7 @@ std::vector<std::wstring> Win32Bridge::Bridge::GetGuestInitialEnvironment()
     return result;
 }
 
-namespace
-{
-    bool ReadGuestProfile(LPCWSTR fileName, std::wstring& text)
-    {
-        auto* storage = CurrentGuestStorageContext();
-        if (!storage || (fileName && !*fileName))
-        {
-            SetGuestLastError(!storage ? ERROR_INVALID_HANDLE : ERROR_ACCESS_DENIED);
-            return false;
-        }
-
-        std::wstring path = fileName ? fileName : L"win.ini";
-        if (path.find_first_of(L"\\/:") == std::wstring::npos)
-        {
-            wchar_t windowsDirectory[MAX_PATH]{};
-            BridgeGetWindowsDirectoryW(windowsDirectory, _countof(windowsDirectory));
-            path = std::wstring(windowsDirectory) + L"\\" + path;
-        }
-
-        std::vector<BYTE> bytes;
-        DWORD error = ERROR_SUCCESS;
-        if (!storage->ReadAllBytes(path.c_str(), &bytes, &error))
-        {
-            SetGuestLastError(error);
-            return false;
-        }
-        if (bytes.empty()) return true;
-
-        const bool littleEndian = bytes.size() >= 2 && bytes[0] == 0xff && bytes[1] == 0xfe;
-        const bool bigEndian = bytes.size() >= 2 && bytes[0] == 0xfe && bytes[1] == 0xff;
-        if (littleEndian || bigEndian)
-        {
-            for (size_t i = 2; i + 1 < bytes.size(); i += 2)
-            {
-                const BYTE low = bytes[i + (bigEndian ? 1 : 0)];
-                const BYTE high = bytes[i + (bigEndian ? 0 : 1)];
-                text.push_back(static_cast<wchar_t>(low | (high << 8)));
-            }
-            return true;
-        }
-
-        const bool utf8 = bytes.size() >= 3 && bytes[0] == 0xef &&
-            bytes[1] == 0xbb && bytes[2] == 0xbf;
-        const size_t offset = utf8 ? 3 : 0;
-        const int byteCount = static_cast<int>(bytes.size() - offset);
-        if (!byteCount) return true;
-        const auto input = reinterpret_cast<LPCCH>(bytes.data() + offset);
-        const UINT codePage = utf8 ? CP_UTF8 : CP_ACP;
-        const int length = BridgeMultiByteToWideChar(codePage, 0, input, byteCount, nullptr, 0);
-        if (length <= 0) return false;
-        text.resize(length);
-        return BridgeMultiByteToWideChar(codePage, 0, input, byteCount, &text[0], length) == length;
-    }
-
-    std::wstring TrimProfileText(const std::wstring& text)
-    {
-        const wchar_t* whitespace = L" \t\r\n\v\f";
-        const size_t start = text.find_first_not_of(whitespace);
-        if (start == std::wstring::npos) return {};
-        return text.substr(start, text.find_last_not_of(whitespace) - start + 1);
-    }
-
-    template<typename Visitor>
-    void VisitGuestProfile(const std::wstring& text, Visitor visit)
-    {
-        std::wstring section;
-        for (size_t start = 0; start < text.size();)
-        {
-            const size_t end = text.find_first_of(L"\r\n", start);
-            const std::wstring line = TrimProfileText(text.substr(start,
-                end == std::wstring::npos ? end : end - start));
-            start = end == std::wstring::npos ? text.size() : end + 1;
-            if (line.empty() || line.front() == L';') continue;
-
-            if (line.front() == L'[')
-            {
-                const size_t close = line.find(L']', 1);
-                if (close == std::wstring::npos) continue;
-                section = TrimProfileText(line.substr(1, close - 1));
-                if (!visit(section, nullptr, nullptr)) return;
-                continue;
-            }
-            const size_t equals = line.find(L'=');
-            if (equals == std::wstring::npos) continue;
-            const auto key = TrimProfileText(line.substr(0, equals));
-            auto value = TrimProfileText(line.substr(equals + 1));
-            if (value.size() >= 2 && (value.front() == L'"' || value.front() == L'\'') &&
-                value.front() == value.back())
-                value = value.substr(1, value.size() - 2);
-            if (!visit(section, &key, &value)) return;
-        }
-    }
-
-    UINT ParseGuestProfileInteger(const std::wstring& value)
-    {
-        const wchar_t* cursor = value.c_str();
-        while (*cursor && *cursor <= L' ') ++cursor;
-        const bool negative = *cursor == L'-';
-        if (*cursor == L'+' || negative) ++cursor;
-        UINT base = 10;
-        if (*cursor == L'0')
-        {
-            switch (cursor[1])
-            {
-            case L'b': base = 2; break;
-            case L'o': base = 8; break;
-            case L'x': base = 16; break;
-            }
-            if (base != 10) cursor += 2;
-        }
-
-        UINT number = 0;
-        for (; *cursor; ++cursor)
-        {
-            const wchar_t ch = towlower(*cursor);
-            UINT digit = base;
-            if (ch >= L'0' && ch <= L'9') digit = ch - L'0';
-            else if (ch >= L'a' && ch <= L'f') digit = ch - L'a' + 10;
-            if (digit >= base) break;
-            number = number * base + digit;
-        }
-        return negative ? 0u - number : number;
-    }
-
-    UINT WINAPI BridgeGetPrivateProfileIntW(
-        LPCWSTR section, LPCWSTR key, INT defaultValue, LPCWSTR fileName)
-    {
-        UINT result = static_cast<UINT>(defaultValue);
-        std::wstring text;
-        if (!section || !key || !ReadGuestProfile(fileName, text)) return result;
-        VisitGuestProfile(text, [&](const std::wstring& candidate, const std::wstring* name,
-            const std::wstring* value)
-        {
-            if (!name || _wcsicmp(candidate.c_str(), section) || _wcsicmp(name->c_str(), key))
-                return true;
-            if (!value->empty()) result = ParseGuestProfileInteger(*value);
-            return false;
-        });
-        SetGuestLastError(ERROR_SUCCESS);
-        return result;
-    }
-
-    DWORD WINAPI BridgeGetPrivateProfileSectionNamesW(LPWSTR output, DWORD capacity, LPCWSTR fileName)
-    {
-        if (!output || !capacity)
-        {
-            SetGuestLastError(ERROR_INVALID_PARAMETER);
-            return 0;
-        }
-        output[0] = L'\0';
-        if (capacity == 1) return 0;
-        output[1] = L'\0';
-
-        std::wstring text;
-        if (!ReadGuestProfile(fileName, text)) return 0;
-        DWORD written = 0;
-        bool truncated = false;
-        VisitGuestProfile(text, [&](const std::wstring& section, const std::wstring* key,
-            const std::wstring*)
-        {
-            if (key || section.empty()) return true;
-            const DWORD available = capacity - written - 1;
-            if (section.size() >= available)
-            {
-                const DWORD limit = capacity - 2;
-                if (written < limit)
-                    memcpy(output + written, section.data(), (limit - written) * sizeof(wchar_t));
-                written = limit;
-                truncated = true;
-                return false;
-            }
-            memcpy(output + written, section.c_str(), (section.size() + 1) * sizeof(wchar_t));
-            written += static_cast<DWORD>(section.size() + 1);
-            return true;
-        });
-        output[written] = L'\0';
-        if (truncated) output[written + 1] = L'\0';
-        SetGuestLastError(ERROR_SUCCESS);
-        return truncated ? capacity - 2 : written;
-    }
-}
+#include "Bridge/Kernel32ProfileShims.inl"
 
 void WINAPI Win32Bridge::Bridge::BridgeGetStartupInfoA(LPSTARTUPINFOA startupInfo)
 {
@@ -4914,11 +4742,6 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCreateHardLinkW(
     return FALSE;
 }
 
-BOOL WINAPI Win32Bridge::Bridge::BridgeMoveFileWithProgressW(LPCWSTR existingFileName, LPCWSTR newFileName, LPPROGRESS_ROUTINE, LPVOID, DWORD flags)
-{
-    return BridgeMoveFileExW(existingFileName, newFileName, flags);
-}
-
 DWORD WINAPI Win32Bridge::Bridge::BridgeFormatMessageW(DWORD flags, LPCVOID, DWORD messageId, DWORD, LPWSTR buffer, DWORD size, va_list*)
 {
     wchar_t message[64]{};
@@ -5362,13 +5185,14 @@ namespace
     }
 }
 
-BOOL WINAPI Win32Bridge::Bridge::BridgeCopyFileExW(
+static BOOL CopyGuestFile(
     LPCWSTR existingFileName,
     LPCWSTR newFileName,
     LPPROGRESS_ROUTINE progress,
     LPVOID context,
     LPBOOL cancel,
-    DWORD flags)
+    DWORD flags,
+    bool moveSource)
 {
     if (!existingFileName || !newFileName)
     {
@@ -5385,14 +5209,25 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCopyFileExW(
     }
 
     constexpr DWORD CopyFileFailIfExists = 0x00000001;
-    const HANDLE source = BridgeCreateFileW(
+    bool canDeleteSource = moveSource;
+    HANDLE source = BridgeCreateFileW(
         existingFileName,
-        GENERIC_READ,
+        GENERIC_READ | (canDeleteSource ? DELETE : 0),
         FILE_SHARE_READ,
         nullptr,
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
         nullptr);
+    if (source == INVALID_HANDLE_VALUE && canDeleteSource)
+    {
+        const DWORD openError = BridgeGetLastError();
+        if (openError == ERROR_ACCESS_DENIED || openError == ERROR_SHARING_VIOLATION)
+        {
+            canDeleteSource = false;
+            source = BridgeCreateFileW(existingFileName, GENERIC_READ, FILE_SHARE_READ,
+                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        }
+    }
     if (source == INVALID_HANDLE_VALUE)
     {
         return FALSE;
@@ -5405,6 +5240,8 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCopyFileExW(
         SetGuestLastError(error);
         return FALSE;
     }
+    FILETIME lastWrite{};
+    const bool haveLastWrite = BridgeGetFileTime(source, nullptr, nullptr, &lastWrite) != FALSE;
     const HANDLE destination = BridgeCreateFileW(
         newFileName,
         GENERIC_WRITE | ((progress || cancel) ? DELETE : 0),
@@ -5502,6 +5339,9 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCopyFileExW(
     {
         failure = BridgeGetLastError();
     }
+    if (failure == ERROR_SUCCESS && haveLastWrite &&
+        !BridgeSetFileTime(destination, nullptr, nullptr, &lastWrite))
+        RuntimeDiagnostics::Record(L"STORAGE: CopyFileExW could not preserve last-write time.");
     if (discard)
     {
         DWORD cleanupError = ERROR_SUCCESS;
@@ -5510,7 +5350,15 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCopyFileExW(
             RuntimeDiagnostics::Record(L"STORAGE: unable to discard cancelled copy; error " +
                 std::to_wstring(cleanupError) + L".");
     }
-    BridgeCloseHandle(destination);
+    if (!BridgeCloseHandle(destination) && failure == ERROR_SUCCESS)
+        failure = BridgeGetLastError();
+    if (failure == ERROR_SUCCESS && moveSource)
+    {
+        const auto storage = CurrentGuestStorageContext();
+        DWORD deleteError = ERROR_SUCCESS;
+        if (!canDeleteSource || !storage || !storage->SetFileDisposition(source, true, &deleteError))
+            RuntimeDiagnostics::Record(L"STORAGE: MoveFileWithProgressW copied the file and retained its source.");
+    }
     BridgeCloseHandle(source);
     if (failure != ERROR_SUCCESS)
     {
@@ -5522,6 +5370,48 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCopyFileExW(
     RuntimeDiagnostics::Record(L"STORAGE: CopyFileExW completed in the virtual C: drive.");
     return TRUE;
 }
+
+BOOL WINAPI Win32Bridge::Bridge::BridgeCopyFileExW(LPCWSTR existingFileName, LPCWSTR newFileName,
+    LPPROGRESS_ROUTINE progress, LPVOID context, LPBOOL cancel, DWORD flags)
+{
+    return CopyGuestFile(existingFileName, newFileName, progress, context, cancel, flags, false);
+}
+
+BOOL WINAPI Win32Bridge::Bridge::BridgeMoveFileWithProgressW(LPCWSTR existingFileName, LPCWSTR newFileName,
+    LPPROGRESS_ROUTINE progress, LPVOID context, DWORD flags)
+{
+    const auto storage = CurrentStorageOrFail();
+    if (!storage) return FALSE;
+    try
+    {
+        DWORD error = ERROR_SUCCESS;
+        if (storage->MoveGuestPath(existingFileName, newFileName, flags, &error))
+        {
+            SetGuestLastError(ERROR_SUCCESS);
+            return TRUE;
+        }
+        if (error == ERROR_NOT_SAME_DEVICE && (flags & MOVEFILE_COPY_ALLOWED))
+        {
+            const DWORD attributes = storage->GetGuestFileAttributes(existingFileName, &error);
+            if (attributes == INVALID_FILE_ATTRIBUTES)
+            {
+                SetGuestLastError(error);
+                return FALSE;
+            }
+            if (!(attributes & FILE_ATTRIBUTE_DIRECTORY))
+            {
+                constexpr DWORD failIfExists = 0x1; // COPY_FILE_FAIL_IF_EXISTS
+                const DWORD copyFlags = (flags & MOVEFILE_REPLACE_EXISTING) ? 0 : failIfExists;
+                return CopyGuestFile(existingFileName, newFileName, progress, context, nullptr, copyFlags, true);
+            }
+            error = ERROR_NOT_SAME_DEVICE;
+        }
+        SetGuestLastError(error);
+        return FALSE;
+    }
+    catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+}
+
 DWORD WINAPI Win32Bridge::Bridge::BridgeGetCompressedFileSizeW(LPCWSTR fileName, LPDWORD fileSizeHigh)
 {
     HANDLE file = BridgeCreateFileW(fileName, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -5537,8 +5427,13 @@ HANDLE WINAPI Win32Bridge::Bridge::BridgeFindFirstChangeNotificationW(
 {
     GuestStorageContext* storage = CurrentStorageOrFail();
     GuestKernelContext* kernel = CurrentKernelOrFail();
-    if (!storage || !kernel || !path)
+    if (!storage || !kernel)
     {
+        return INVALID_HANDLE_VALUE;
+    }
+    if (!path || !*path)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
         return INVALID_HANDLE_VALUE;
     }
     constexpr DWORD SupportedFilters =
@@ -6443,6 +6338,12 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
         if (wcscmp(name, L"GetModuleBaseNameA") == 0)
             return { ImportDisposition::NeedsBridge, L"Guest module base name.", reinterpret_cast<ULONGLONG>(&BridgeGetModuleBaseNameA) };
     }
+    if (!symbol.importedByOrdinal && _wcsicmp(symbol.library.c_str(), L"normaliz.dll") == 0)
+    {
+        if (symbol.name == L"NormalizeString" || symbol.name == L"IsNormalizedString")
+            return ResolveExtendedKernelImport(symbol);
+        return resolution;
+    }
     if (symbol.importedByOrdinal || !IsKernelLibrary(symbol.library))
     {
         return resolution;
@@ -6533,6 +6434,8 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateHardLinkW);
     else if (_wcsicmp(symbol.name.c_str(), L"movefilewithprogressw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeMoveFileWithProgressW);
+    else if (_wcsicmp(symbol.name.c_str(), L"movefilewithprogressa") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeMoveFileWithProgressA);
     else if (_wcsicmp(symbol.name.c_str(), L"formatmessagew") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFormatMessageW);
     if (_wcsicmp(symbol.name.c_str(), L"localfree") == 0)
@@ -6966,10 +6869,6 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
     else if (_wcsicmp(symbol.name.c_str(), L"initoncecomplete") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeInitOnceComplete);
     else if (_wcsicmp(symbol.name.c_str(), L"initializeslisthead") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeInitializeSListHead);
     else if (_wcsicmp(symbol.name.c_str(), L"interlockedflushslist") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeInterlockedFlushSList);
-    else if (_wcsicmp(symbol.name.c_str(), L"getprivateprofileintw") == 0)
-        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetPrivateProfileIntW);
-    else if (_wcsicmp(symbol.name.c_str(), L"getprivateprofilesectionnamesw") == 0)
-        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetPrivateProfileSectionNamesW);
     else if (_wcsicmp(symbol.name.c_str(), L"tlsalloc") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeTlsAlloc);
     else if (_wcsicmp(symbol.name.c_str(), L"tlsfree") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeTlsFree);
     else if (_wcsicmp(symbol.name.c_str(), L"tlsgetvalue") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeTlsGetValue);
@@ -6989,7 +6888,9 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
     else if (_wcsicmp(symbol.name.c_str(), L"regsetkeyvaluea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegSetKeyValueA);
     else if (_wcsicmp(symbol.name.c_str(), L"regsetkeyvaluew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegSetKeyValueW);
     else if (_wcsicmp(symbol.name.c_str(), L"regdeletekeyvaluea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegDeleteKeyValueA);
-    else if (_wcsicmp(symbol.name.c_str(), L"regdeletekeyvaluew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegDeleteKeyValueW);
+
+    // Keep the dispatch chains short enough for MSVC's nesting limit.
+    if (_wcsicmp(symbol.name.c_str(), L"regdeletekeyvaluew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegDeleteKeyValueW);
     else if (_wcsicmp(symbol.name.c_str(), L"heaprealloc") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeHeapReAlloc);
     else if (_wcsicmp(symbol.name.c_str(), L"heapsize") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeHeapSize);
     else if (_wcsicmp(symbol.name.c_str(), L"encodepointer") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEncodePointer);
@@ -7026,7 +6927,8 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
     else if (symbol.name == L"ExpandEnvironmentStringsA") resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeExpandEnvironmentStringsA);
     else if (_wcsicmp(symbol.name.c_str(), L"getenvironmentstringsw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetEnvironmentStringsW);
     else if (_wcsicmp(symbol.name.c_str(), L"freeenvironmentstringsw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFreeEnvironmentStringsW);
-    else if (_wcsicmp(symbol.name.c_str(), L"setenvironmentvariablew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetEnvironmentVariableW);
+
+    if (_wcsicmp(symbol.name.c_str(), L"setenvironmentvariablew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetEnvironmentVariableW);
     else if (_wcsicmp(symbol.name.c_str(), L"createthreadpoolwork") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateThreadpoolWork);
     else if (_wcsicmp(symbol.name.c_str(), L"submitthreadpoolwork") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSubmitThreadpoolWork);
     else if (_wcsicmp(symbol.name.c_str(), L"closethreadpoolwork") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCloseThreadpoolWork);
@@ -7056,7 +6958,8 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
     else if (_wcsicmp(symbol.name.c_str(), L"setconsolecp") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetConsoleCP);
     else if (_wcsicmp(symbol.name.c_str(), L"setconsoleoutputcp") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetConsoleOutputCP);
     else if (_wcsicmp(symbol.name.c_str(), L"readconsolea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeReadConsoleA);
-    else if (_wcsicmp(symbol.name.c_str(), L"writeconsolea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeWriteConsoleA);
+
+    if (_wcsicmp(symbol.name.c_str(), L"writeconsolea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeWriteConsoleA);
     else if (_wcsicmp(symbol.name.c_str(), L"readconsolew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeReadConsoleW);
     else if (_wcsicmp(symbol.name.c_str(), L"writeconsolew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeWriteConsoleW);
     else if (_wcsicmp(symbol.name.c_str(), L"copyfilew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCopyFileW);
@@ -7086,7 +6989,8 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
     else if (_wcsicmp(symbol.name.c_str(), L"gettimeformatex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetTimeFormatEx);
     else if (_wcsicmp(symbol.name.c_str(), L"gettimezoneinformation") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetTimeZoneInformation);
     else if (_wcsicmp(symbol.name.c_str(), L"systemtimetotzspecificlocaltime") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSystemTimeToTzSpecificLocalTime);
-    else if (_wcsicmp(symbol.name.c_str(), L"enumsystemlocalesw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEnumSystemLocalesW);
+
+    if (_wcsicmp(symbol.name.c_str(), L"enumsystemlocalesw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEnumSystemLocalesW);
     else if (_wcsicmp(symbol.name.c_str(), L"formatmessagea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFormatMessageA);
     else if (_wcsicmp(symbol.name.c_str(), L"rtlpctofileheader") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRtlPcToFileHeader);
     else if (_wcsicmp(symbol.name.c_str(), L"rtlunwind") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRtlUnwind);

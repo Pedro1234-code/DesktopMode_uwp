@@ -2963,6 +2963,7 @@ struct GuestWindowManager::WindowRecord final
     DWORD threadId = 0;
     std::shared_ptr<WindowClass> windowClass;
     GuestAbi::WndProc procedure = nullptr;
+    bool procedureUnicode = true;
     std::wstring title;
     RECT bounds = {};
     RECT normalBounds = {};
@@ -2972,6 +2973,7 @@ struct GuestWindowManager::WindowRecord final
     RECT clientArea = {};
     DWORD style = 0;
     DWORD extendedStyle = 0;
+    DWORD contextHelpId = 0;
     LONG_PTR userData = 0;
     HINSTANCE instance = nullptr;
     HWND parent = nullptr;
@@ -3450,6 +3452,10 @@ void GuestWindowManager::Activate()
 void GuestWindowManager::Deactivate()
 {
     m_active.store(false);
+    {
+        std::lock_guard<std::mutex> guard(m_deferredWindowLayoutLock);
+        m_deferredWindowLayouts.clear();
+    }
     const auto presentation = m_presentation;
     std::uint64_t presentationEpoch = 0;
     if (presentation)
@@ -3475,6 +3481,10 @@ void GuestWindowManager::Deactivate()
     m_foregroundWindow.store(0);
     m_focusWindow.store(0);
     m_captureWindow.store(0);
+    {
+        std::lock_guard<std::mutex> guard(m_caretLock);
+        m_carets.clear();
+    }
     StopGuestTimers();
     ClearTrackedPointer();
     {
@@ -3645,7 +3655,7 @@ BOOL GuestWindowManager::IsGuestWindowUnicode(HWND window) const
     const auto record = FindWindow(window);
     if (!record) return FALSE;
     std::lock_guard<std::mutex> guard(record->lock);
-    return !record->destroyed && record->windowClass && record->windowClass->unicode;
+    return !record->destroyed && record->procedureUnicode;
 }
 
 ATOM GuestWindowManager::RegisterGuestClass(const GuestAbi::WndClassW* windowClass, DWORD* win32Error)
@@ -3885,6 +3895,7 @@ HWND GuestWindowManager::CreateGuestWindow(
     MessageQueueForThread(window->threadId, true);
     window->windowClass = registered;
     window->procedure = registered->procedure;
+    window->procedureUnicode = registered->unicode;
     window->title = windowName ? windowName : L"";
     if (registered->builtinKind != BuiltinControlKind::None &&
         window->title.size() > MaximumBuiltinControlTextLength)
@@ -4592,68 +4603,70 @@ namespace
             nullptr, nullptr) ? encoded.c_str() : nullptr;
     }
 
-    LRESULT InvokeAnsiWindowProcedure(GuestAbi::WndProc procedure, HWND window, UINT message,
-        WPARAM wParam, LPARAM lParam, DWORD* exception)
+}
+
+LRESULT Win32Bridge::Bridge::InvokeGuestAnsiWindowProcedure(GuestAbi::WndProc procedure, HWND window, UINT message,
+    WPARAM wParam, LPARAM lParam, DWORD* exception)
+{
+    const auto invoke = [&](WPARAM argument, LPARAM parameter)
     {
-        const auto invoke = [&](WPARAM argument, LPARAM parameter)
+        return InvokeGuestWindowProcedure(procedure, window, message, argument, parameter, exception);
+    };
+    switch (message)
+    {
+    case GuestAbi::WmNcCreate:
+    case GuestAbi::WmCreate:
+    {
+        GuestAbi::CreateStructW wide{};
+        if (!TryReadGuestValue(reinterpret_cast<const GuestAbi::CreateStructW*>(lParam), &wide))
+            return message == GuestAbi::WmCreate ? -1 : FALSE;
+        GuestAbi::CreateStructA ansi{};
+        std::memcpy(&ansi, &wide, sizeof(ansi));
+        std::string name, className;
+        ansi.lpszName = EncodeWindowText(wide.lpszName, name);
+        ansi.lpszClass = EncodeWindowText(wide.lpszClass, className);
+        if ((wide.lpszName && !ansi.lpszName) || (wide.lpszClass && !ansi.lpszClass))
+            return message == GuestAbi::WmCreate ? -1 : FALSE;
+        return invoke(wParam, reinterpret_cast<LPARAM>(&ansi));
+    }
+    case GuestAbi::WmSetText:
+    case 0x00c2: // EM_REPLACESEL
+    {
+        std::string text;
+        const LPCSTR encoded = EncodeWindowText(reinterpret_cast<LPCWSTR>(lParam), text);
+        if (lParam && !encoded) return FALSE;
+        return invoke(wParam, reinterpret_cast<LPARAM>(encoded));
+    }
+    case GuestAbi::WmGetText:
+    {
+        constexpr WPARAM MaxCapacity = MaximumBuiltinControlTextLength + 1;
+        const auto capacity = static_cast<int>((std::min)(wParam, MaxCapacity));
+        if (!lParam || !capacity) return 0;
+        std::vector<char> text(static_cast<size_t>(capacity));
+        const LRESULT copied = invoke(capacity, reinterpret_cast<LPARAM>(text.data()));
+        auto* output = reinterpret_cast<LPWSTR>(lParam);
+        text.back() = '\0';
+        if (*exception || copied <= 0)
         {
-            return InvokeGuestWindowProcedure(procedure, window, message, argument, parameter, exception);
-        };
-        switch (message)
-        {
-        case GuestAbi::WmNcCreate:
-        case GuestAbi::WmCreate:
-        {
-            GuestAbi::CreateStructW wide{};
-            if (!TryReadGuestValue(reinterpret_cast<const GuestAbi::CreateStructW*>(lParam), &wide))
-                return message == GuestAbi::WmCreate ? -1 : FALSE;
-            GuestAbi::CreateStructA ansi{};
-            std::memcpy(&ansi, &wide, sizeof(ansi));
-            std::string name, className;
-            ansi.lpszName = EncodeWindowText(wide.lpszName, name);
-            ansi.lpszClass = EncodeWindowText(wide.lpszClass, className);
-            if ((wide.lpszName && !ansi.lpszName) || (wide.lpszClass && !ansi.lpszClass))
-                return message == GuestAbi::WmCreate ? -1 : FALSE;
-            return invoke(wParam, reinterpret_cast<LPARAM>(&ansi));
+            *output = L'\0';
+            return 0;
         }
-        case GuestAbi::WmSetText:
-        {
-            std::string text;
-            const LPCSTR encoded = EncodeWindowText(reinterpret_cast<LPCWSTR>(lParam), text);
-            if (lParam && !encoded) return FALSE;
-            return invoke(wParam, reinterpret_cast<LPARAM>(encoded));
-        }
-        case GuestAbi::WmGetText:
-        {
-            constexpr WPARAM MaxCapacity = MaximumBuiltinControlTextLength + 1;
-            const auto capacity = static_cast<int>((std::min)(wParam, MaxCapacity));
-            if (!lParam || !capacity) return 0;
-            std::vector<char> text(static_cast<size_t>(capacity));
-            const LRESULT copied = invoke(capacity, reinterpret_cast<LPARAM>(text.data()));
-            auto* output = reinterpret_cast<LPWSTR>(lParam);
-            text.back() = '\0';
-            if (*exception || copied <= 0)
-            {
-                *output = L'\0';
-                return 0;
-            }
-            const int written = ::MultiByteToWideChar(GuestAnsiCodePage, 0, text.data(), -1, output, capacity);
-            if (!written) *output = L'\0';
-            return written ? written - 1 : 0;
-        }
-        case WM_CHAR:
-        case WM_DEADCHAR:
-        case WM_SYSCHAR:
-        case WM_SYSDEADCHAR:
-        {
-            const wchar_t character = static_cast<wchar_t>(wParam);
-            char encoded = '?';
-            ::WideCharToMultiByte(GuestAnsiCodePage, 0, &character, 1, &encoded, 1, nullptr, nullptr);
-            return invoke((wParam & ~WPARAM{0xffff}) | static_cast<unsigned char>(encoded), lParam);
-        }
-        default:
-            return invoke(wParam, lParam);
-        }
+        const int written = ::MultiByteToWideChar(GuestAnsiCodePage, 0, text.data(), -1, output, capacity);
+        if (!written) *output = L'\0';
+        return written ? written - 1 : 0;
+    }
+    case WM_CHAR:
+    case WM_DEADCHAR:
+    case WM_SYSCHAR:
+    case WM_SYSDEADCHAR:
+    {
+        const wchar_t character = static_cast<wchar_t>(wParam);
+        char encoded = '?';
+        ::WideCharToMultiByte(GuestAnsiCodePage, 0, &character, 1, &encoded, 1, nullptr, nullptr);
+        return invoke((wParam & ~WPARAM{0xffff}) | static_cast<unsigned char>(encoded), lParam);
+    }
+    default:
+        return invoke(wParam, lParam);
     }
 }
 
@@ -4676,12 +4689,12 @@ LRESULT GuestWindowManager::CallWindowProcedure(const std::shared_ptr<WindowReco
         if (message == GuestAbi::WmSize && window->clientLayoutFromHost)
             window->clientSizeDispatched = true;
         procedure = window->procedure;
+        unicode = window->procedureUnicode;
         handle = window->handle;
         targetThreadId = window->threadId;
         paintValidationSerial = window->paintValidationSerial;
         if (window->windowClass)
         {
-            unicode = window->windowClass->unicode;
             builtinKind = window->windowClass->builtinKind;
             className = window->windowClass->displayName;
         }
@@ -4713,7 +4726,7 @@ LRESULT GuestWindowManager::CallWindowProcedure(const std::shared_ptr<WindowReco
 
         GuestWindowDispatchScope dispatchScope(handle, message, procedure);
         DWORD guestException = ERROR_SUCCESS;
-        const LRESULT result = (unicode ? InvokeGuestWindowProcedure : InvokeAnsiWindowProcedure)(
+        const LRESULT result = (unicode ? InvokeGuestWindowProcedure : InvokeGuestAnsiWindowProcedure)(
             procedure,
             handle,
             message,
@@ -4973,6 +4986,7 @@ BOOL GuestWindowManager::DestroyGuestWindow(HWND window, DWORD* win32Error)
     ClearTrackedPointer(window);
     RemoveGuestHotKeys(window, 0);
     ClearGuestClipboardAssociations(window, 0);
+    ClearGuestCaret(window, record->threadId);
     ClearGuestCaptureForSubtree(window);
     ClearGuestFocusForSubtree(window);
     ClearGuestForegroundForSubtree(window);
@@ -5678,6 +5692,7 @@ void GuestWindowManager::DestroyGuestWindowsForProcess(
         ClearTrackedPointer(victim->handle);
         RemoveGuestHotKeys(victim->handle, 0);
         ClearGuestClipboardAssociations(victim->handle, 0);
+        ClearGuestCaret(victim->handle, victim->threadId);
         if (const auto queue = MessageQueueForThread(victim->threadId, false))
             queue->ClearForWindow(victim->handle);
         m_gdi.DestroyDc(victim->dc);
@@ -6281,6 +6296,16 @@ HWND GuestWindowManager::SetGuestFocus(HWND window, DWORD* win32Error)
         {
             CallWindowProcedure(requestedRecord, GuestAbi::WmSetFocus, reinterpret_cast<WPARAM>(previous), 0);
         }
+        bool redrawCaret = false;
+        {
+            std::lock_guard<std::mutex> guard(m_caretLock);
+            redrawCaret = std::any_of(m_carets.begin(), m_carets.end(), [&](const auto& entry)
+            {
+                const auto& caret = entry.second;
+                return caret.visibility >= 0 && (caret.window == previous || caret.window == window);
+            });
+        }
+        if (redrawCaret) Present(requestedRecord ? requestedRecord : previousRecord);
     }
 
     SetWin32Error(win32Error, ERROR_SUCCESS);
@@ -7713,7 +7738,33 @@ LONG GuestWindowManager::SetGuestWindowLong(HWND window, int index, LONG value, 
     return previous;
 }
 
-LONG_PTR GuestWindowManager::GetGuestWindowLongPtr(HWND window, int index, DWORD* win32Error) const
+namespace
+{
+    // Guest executable addresses occupy the low canonical user address range.
+    // Reserve the high bits for an opaque CallWindowProc encoding token.
+    constexpr ULONG_PTR AnsiWindowProcedureTag = ULONG_PTR{1} << (sizeof(ULONG_PTR) * 8 - 1);
+    constexpr ULONG_PTR UnicodeWindowProcedureTag = AnsiWindowProcedureTag >> 1;
+    constexpr ULONG_PTR WindowProcedureTagMask = AnsiWindowProcedureTag | UnicodeWindowProcedureTag;
+
+    LONG_PTR EncodeGuestWindowProcedure(GuestAbi::WndProc procedure, bool targetUnicode, bool callerUnicode)
+    {
+        ULONG_PTR address = reinterpret_cast<ULONG_PTR>(procedure);
+        if (address && targetUnicode != callerUnicode)
+            address |= targetUnicode ? UnicodeWindowProcedureTag : AnsiWindowProcedureTag;
+        return static_cast<LONG_PTR>(address);
+    }
+}
+
+GuestAbi::WndProc Win32Bridge::Bridge::DecodeGuestWindowProcedure(GuestAbi::WndProc procedure, bool& unicode)
+{
+    const ULONG_PTR address = reinterpret_cast<ULONG_PTR>(procedure);
+    const ULONG_PTR tag = address & WindowProcedureTagMask;
+    if (tag == 0 || tag == WindowProcedureTagMask) return procedure;
+    unicode = tag == UnicodeWindowProcedureTag;
+    return reinterpret_cast<GuestAbi::WndProc>(address & ~WindowProcedureTagMask);
+}
+
+LONG_PTR GuestWindowManager::GetGuestWindowLongPtr(HWND window, int index, DWORD* win32Error, bool unicode) const
 {
     const auto record = FindWindow(window);
     if (!record)
@@ -7758,18 +7809,18 @@ LONG_PTR GuestWindowManager::GetGuestWindowLongPtr(HWND window, int index, DWORD
         return static_cast<LONG_PTR>(record->controlId);
     case GuestAbi::GwlpWndProc:
         SetWin32Error(win32Error, ERROR_SUCCESS);
-        return record->procedure
-            ? reinterpret_cast<LONG_PTR>(record->procedure)
-            : (record->windowClass && record->windowClass->builtinKind != BuiltinControlKind::None
-                ? reinterpret_cast<LONG_PTR>(&BridgeBuiltinControlWindowProc)
-                : 0);
+        if (record->procedure)
+            return EncodeGuestWindowProcedure(record->procedure, record->procedureUnicode, unicode);
+        return record->windowClass && record->windowClass->builtinKind != BuiltinControlKind::None
+            ? EncodeGuestWindowProcedure(&BridgeBuiltinControlWindowProc, true, unicode) : 0;
     default:
         SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
         return 0;
     }
 }
 
-LONG_PTR GuestWindowManager::SetGuestWindowLongPtr(HWND window, int index, LONG_PTR value, DWORD* win32Error)
+LONG_PTR GuestWindowManager::SetGuestWindowLongPtr(HWND window, int index, LONG_PTR value, DWORD* win32Error,
+    bool unicode)
 {
     const auto record = FindWindow(window);
     if (!record)
@@ -7861,15 +7912,32 @@ LONG_PTR GuestWindowManager::SetGuestWindowLongPtr(HWND window, int index, LONG_
                 record->controlId = static_cast<UINT_PTR>(value);
                 break;
             case GuestAbi::GwlpWndProc:
-                previous = record->procedure
-                    ? reinterpret_cast<LONG_PTR>(record->procedure)
-                    : (record->windowClass && record->windowClass->builtinKind != BuiltinControlKind::None
-                        ? reinterpret_cast<LONG_PTR>(&BridgeBuiltinControlWindowProc)
-                        : 0);
-                record->procedure = reinterpret_cast<GuestAbi::WndProc>(value);
+            {
                 subclassedBuiltin = record->windowClass &&
                     record->windowClass->builtinKind != BuiltinControlKind::None;
+                previous = record->procedure
+                    ? EncodeGuestWindowProcedure(record->procedure, record->procedureUnicode, unicode)
+                    : (subclassedBuiltin ? EncodeGuestWindowProcedure(&BridgeBuiltinControlWindowProc, true, unicode) : 0);
+                bool targetUnicode = unicode;
+                const auto procedure = DecodeGuestWindowProcedure(reinterpret_cast<GuestAbi::WndProc>(value),
+                    targetUnicode);
+                if (!procedure)
+                {
+                    SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
+                    return 0;
+                }
+                if (subclassedBuiltin && procedure == &BridgeBuiltinControlWindowProc)
+                {
+                    record->procedure = nullptr;
+                    record->procedureUnicode = record->windowClass->unicode;
+                }
+                else
+                {
+                    record->procedure = procedure;
+                    record->procedureUnicode = targetUnicode;
+                }
                 break;
+            }
             default:
                 SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
                 return 0;
@@ -8337,6 +8405,151 @@ BOOL GuestWindowManager::SetGuestWindowPos(
     }
 
     SetWin32Error(win32Error, ERROR_SUCCESS);
+    return TRUE;
+}
+
+HANDLE GuestWindowManager::BeginGuestDeferWindowPos(int count, DWORD* error)
+{
+    if (count < 0) { SetWin32Error(error, ERROR_INVALID_PARAMETER); return nullptr; }
+    static std::atomic<ULONG_PTR> next{0x7fff00000000ull};
+    try
+    {
+        DeferredWindowLayout batch;
+        batch.entries.reserve(count > 0 ? static_cast<size_t>(count) : 8);
+        const auto handle = reinterpret_cast<HANDLE>(next.fetch_add(1));
+        std::lock_guard<std::mutex> guard(m_deferredWindowLayoutLock);
+        m_deferredWindowLayouts.emplace(handle, std::move(batch));
+        SetWin32Error(error, ERROR_SUCCESS);
+        return handle;
+    }
+    catch (const std::bad_alloc&)
+    {
+        SetWin32Error(error, ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+}
+
+DWORD GuestWindowManager::ValidateDeferredWindowPosition(const DeferredWindowLayout::Entry& entry,
+    HWND& parent) const
+{
+    constexpr UINT supported = SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOREDRAW |
+        SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_HIDEWINDOW |
+        SWP_NOCOPYBITS | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
+    if (entry.flags & ~supported) return ERROR_INVALID_PARAMETER;
+    if (!(entry.flags & SWP_NOSIZE) && (entry.width < 0 || entry.height < 0))
+        return ERROR_INVALID_PARAMETER;
+    const auto target = FindWindow(entry.window);
+    if (!target) return ERROR_INVALID_WINDOW_HANDLE;
+    {
+        std::lock_guard<std::mutex> lock(target->lock);
+        if (target->destroyed) return ERROR_INVALID_WINDOW_HANDLE;
+        parent = target->parent;
+    }
+    if (entry.flags & SWP_NOZORDER) return ERROR_SUCCESS;
+    const ULONG_PTR after = reinterpret_cast<ULONG_PTR>(entry.after);
+    if (after == 0 || after == 1 || after == static_cast<ULONG_PTR>(-1) ||
+        after == static_cast<ULONG_PTR>(-2)) return ERROR_SUCCESS;
+    const auto sibling = FindWindow(entry.after);
+    if (!sibling) return ERROR_INVALID_WINDOW_HANDLE;
+    std::lock_guard<std::mutex> lock(sibling->lock);
+    return !sibling->destroyed && sibling->parent == parent ? ERROR_SUCCESS : ERROR_INVALID_WINDOW_HANDLE;
+}
+
+HANDLE GuestWindowManager::DeferGuestWindowPos(HANDLE handle, HWND window, HWND after, int x, int y,
+    int width, int height, UINT flags, DWORD* error)
+{
+    std::lock_guard<std::mutex> guard(m_deferredWindowLayoutLock);
+    const auto found = m_deferredWindowLayouts.find(handle);
+    if (found == m_deferredWindowLayouts.end())
+    { SetWin32Error(error, ERROR_INVALID_DWP_HANDLE); return nullptr; }
+    auto& batch = found->second;
+    const DeferredWindowLayout::Entry entry{window, after, x, y, width, height, flags};
+    HWND parent = nullptr;
+    DWORD status = ValidateDeferredWindowPosition(entry, parent);
+    if (status == ERROR_SUCCESS && !batch.entries.empty() && batch.parent != parent)
+        status = ERROR_INVALID_PARAMETER;
+    if (status != ERROR_SUCCESS)
+    {
+        m_deferredWindowLayouts.erase(found);
+        SetWin32Error(error, status);
+        return nullptr;
+    }
+
+    auto previous = std::find_if(batch.entries.begin(), batch.entries.end(),
+        [window](const auto& queued) { return queued.window == window; });
+    if (previous != batch.entries.end())
+    {
+        constexpr UINT suppression = SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOREDRAW |
+            SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
+        if (!(flags & SWP_NOZORDER)) previous->after = after;
+        if (!(flags & SWP_NOMOVE)) { previous->x = x; previous->y = y; }
+        if (!(flags & SWP_NOSIZE)) { previous->width = width; previous->height = height; }
+        previous->flags &= flags | ~suppression;
+        previous->flags |= flags & (SWP_SHOWWINDOW | SWP_HIDEWINDOW | SWP_FRAMECHANGED);
+    }
+    else
+    {
+        try
+        {
+            batch.entries.push_back(entry);
+            batch.parent = parent;
+        }
+        catch (const std::bad_alloc&)
+        {
+            m_deferredWindowLayouts.erase(found);
+            SetWin32Error(error, ERROR_NOT_ENOUGH_MEMORY);
+            return nullptr;
+        }
+    }
+    SetWin32Error(error, ERROR_SUCCESS);
+    return handle;
+}
+
+void GuestWindowManager::EndDeferredLayoutPresentation()
+{
+    std::shared_ptr<WindowRecord> redraw;
+    {
+        std::lock_guard<std::mutex> guard(m_layoutPresentationLock);
+        if (--m_layoutPresentationDepth != 0) return;
+        redraw = std::move(m_pendingLayoutPresentation);
+    }
+    if (redraw) Present(redraw);
+}
+
+BOOL GuestWindowManager::EndGuestDeferWindowPos(HANDLE handle, DWORD* error)
+{
+    DeferredWindowLayout batch;
+    {
+        std::lock_guard<std::mutex> guard(m_deferredWindowLayoutLock);
+        const auto found = m_deferredWindowLayouts.find(handle);
+        if (found == m_deferredWindowLayouts.end())
+        { SetWin32Error(error, ERROR_INVALID_DWP_HANDLE); return FALSE; }
+        batch = std::move(found->second);
+        m_deferredWindowLayouts.erase(found);
+    }
+    for (const auto& entry : batch.entries)
+    {
+        HWND parent = nullptr;
+        const DWORD status = ValidateDeferredWindowPosition(entry, parent);
+        if (status != ERROR_SUCCESS || parent != batch.parent)
+        {
+            SetWin32Error(error, status == ERROR_SUCCESS ? ERROR_INVALID_PARAMETER : status);
+            return FALSE;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> composition(m_compositionLock);
+        std::lock_guard<std::mutex> layout(m_layoutPresentationLock);
+        ++m_layoutPresentationDepth;
+    }
+    const auto finishPresentation = [](GuestWindowManager* manager) { manager->EndDeferredLayoutPresentation(); };
+    const std::unique_ptr<GuestWindowManager, decltype(finishPresentation)> scope(this, finishPresentation);
+    for (const auto& entry : batch.entries)
+    {
+        if (!SetGuestWindowPos(entry.window, entry.after, entry.x, entry.y, entry.width, entry.height,
+            entry.flags, error)) return FALSE;
+    }
+    SetWin32Error(error, ERROR_SUCCESS);
     return TRUE;
 }
 
@@ -18129,6 +18342,7 @@ void GuestWindowManager::InterruptGuestThreadMessages(DWORD threadId, bool threa
     }
     RemoveGuestHotKeys(nullptr, threadId);
     ClearGuestClipboardAssociations(nullptr, threadId);
+    ClearGuestCaret(nullptr, threadId);
     std::lock_guard<std::mutex> guard(m_sentMessagesLock);
     for (auto item = m_sentMessages.begin(); item != m_sentMessages.end();)
     {
@@ -18261,6 +18475,174 @@ BOOL GuestWindowManager::PeekGuestMessage(GuestAbi::Message* message, HWND filte
         return FALSE;
     return ReadGuestMessage(*message, filter, minimum, maximum,
         false, removeFlags, win32Error) == GuestMessageQueue::ReadResult::Posted;
+}
+
+bool GuestWindowManager::WindowContextHelpId(HWND window, DWORD& id, bool set, DWORD* error)
+{
+    const auto record = FindWindow(window);
+    if (!record) { SetWin32Error(error, ERROR_INVALID_WINDOW_HANDLE); return false; }
+    std::lock_guard<std::mutex> guard(record->lock);
+    if (record->destroyed) { SetWin32Error(error, ERROR_INVALID_WINDOW_HANDLE); return false; }
+    if (set) record->contextHelpId = id;
+    else id = record->contextHelpId;
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
+bool GuestWindowManager::GetGuestGuiThreadInfo(DWORD thread, GuiThreadInfo& info, DWORD* error)
+{
+    static_assert(sizeof(GuiThreadInfo) == 72, "GUITHREADINFO x64 ABI");
+    constexpr DWORD CaretVisible = 0x00000001;
+    constexpr DWORD InMenuMode = 0x00000004;
+    constexpr DWORD InPopupMenuMode = 0x00000010;
+    const HWND foreground = GetGuestForegroundWindow();
+    if (!thread && foreground) thread = GetGuestWindowThreadId(foreground, nullptr);
+    const auto queue = MessageQueueForThread(thread, false);
+    if (!queue || queue->IsClosed())
+    { SetWin32Error(error, ERROR_ACCESS_DENIED); return false; }
+
+    const auto onThread = [this, thread](HWND window)
+    {
+        return window && GetGuestWindowThreadId(window, nullptr) == thread ? window : nullptr;
+    };
+    GuiThreadInfo result{};
+    result.cbSize = sizeof(result);
+    result.hwndActive = onThread(foreground);
+    result.hwndFocus = onThread(reinterpret_cast<HWND>(m_focusWindow.load()));
+    result.hwndCapture = onThread(reinterpret_cast<HWND>(m_captureWindow.load()));
+    HWND menuOwner = nullptr;
+    bool menuBar = false;
+    {
+        std::lock_guard<std::mutex> guard(m_popupMenuLock);
+        if (m_popupMenu.open)
+        {
+            menuOwner = m_popupMenu.owner;
+            menuBar = m_popupMenu.menuBar;
+        }
+    }
+    result.hwndMenuOwner = onThread(menuOwner);
+    if (result.hwndMenuOwner) result.flags |= InMenuMode | (menuBar ? 0 : InPopupMenuMode);
+
+    GuestCaret caret{};
+    {
+        std::lock_guard<std::mutex> guard(m_caretLock);
+        const auto found = m_carets.find(thread);
+        if (found != m_carets.end()) caret = found->second;
+    }
+    result.hwndCaret = onThread(caret.window);
+    if (result.hwndCaret)
+    {
+        result.rcCaret = {caret.position.x, caret.position.y,
+            SaturatingAdd(caret.position.x, caret.size.cx), SaturatingAdd(caret.position.y, caret.size.cy)};
+        if (caret.visibility >= 0) result.flags |= CaretVisible;
+    }
+    info = result;
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
+bool GuestWindowManager::CreateGuestCaret(HWND window, HBITMAP bitmap, int width, int height, DWORD* error)
+{
+    const DWORD thread = BridgeGetCurrentThreadId();
+    const DWORD owner = GetGuestWindowThreadId(window, error);
+    if (!owner) return false;
+    if (owner != thread) { SetWin32Error(error, ERROR_ACCESS_DENIED); return false; }
+    HWND previous = nullptr;
+    try
+    {
+        GuestCaret caret{};
+        caret.window = window;
+        const auto shape = reinterpret_cast<ULONG_PTR>(bitmap);
+        caret.gray = shape == 1;
+        if (shape > 1)
+        {
+            const auto* surface = shape <= (std::numeric_limits<MiniGdi::BitmapHandle>::max)()
+                ? m_gdi.GetBitmapSurface(static_cast<MiniGdi::BitmapHandle>(shape)) : nullptr;
+            if (!surface || surface->Empty()) { SetWin32Error(error, ERROR_INVALID_HANDLE); return false; }
+            caret.bitmap = std::make_shared<MiniGdi::Surface>(*surface);
+            caret.size = {surface->Width(), surface->Height()};
+        }
+        else
+        {
+            if (width < 0 || height < 0) { SetWin32Error(error, ERROR_INVALID_PARAMETER); return false; }
+            caret.size = {width ? width : 1, height ? height : 1};
+        }
+        {
+            std::lock_guard<std::mutex> guard(m_caretLock);
+            auto& state = m_carets[thread];
+            previous = state.window;
+            state = std::move(caret);
+        }
+    }
+    catch (const std::bad_alloc&)
+    {
+        SetWin32Error(error, ERROR_NOT_ENOUGH_MEMORY);
+        return false;
+    }
+    if (previous) Present(FindWindow(previous));
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
+void GuestWindowManager::ClearGuestCaret(HWND window, DWORD thread)
+{
+    std::lock_guard<std::mutex> guard(m_caretLock);
+    const auto found = m_carets.find(thread);
+    if (found != m_carets.end() && (!window || found->second.window == window)) m_carets.erase(found);
+}
+
+bool GuestWindowManager::DestroyGuestCaret(DWORD* error)
+{
+    HWND window = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(m_caretLock);
+        const auto found = m_carets.find(BridgeGetCurrentThreadId());
+        if (found == m_carets.end()) { SetWin32Error(error, ERROR_INVALID_FUNCTION); return false; }
+        window = found->second.window;
+        m_carets.erase(found);
+    }
+    Present(FindWindow(window));
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
+bool GuestWindowManager::GuestCaretPosition(POINT& position, bool set, DWORD* error)
+{
+    HWND redraw = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(m_caretLock);
+        const auto found = m_carets.find(BridgeGetCurrentThreadId());
+        if (found == m_carets.end()) { SetWin32Error(error, ERROR_INVALID_FUNCTION); return false; }
+        auto& caret = found->second;
+        if (set)
+        {
+            caret.position = position;
+            if (caret.visibility >= 0) redraw = caret.window;
+        }
+        else position = caret.position;
+    }
+    if (redraw) Present(FindWindow(redraw));
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
+bool GuestWindowManager::ChangeGuestCaretVisibility(HWND window, bool show, DWORD* error)
+{
+    HWND redraw = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(m_caretLock);
+        const auto found = m_carets.find(BridgeGetCurrentThreadId());
+        if (found == m_carets.end() || (window && found->second.window != window))
+        { SetWin32Error(error, ERROR_INVALID_WINDOW_HANDLE); return false; }
+        auto& caret = found->second;
+        const bool wasVisible = caret.visibility >= 0;
+        if (show) caret.visibility = (std::min)(0, caret.visibility + 1);
+        else if (caret.visibility > (std::numeric_limits<int>::min)()) --caret.visibility;
+        if (wasVisible != (caret.visibility >= 0)) redraw = caret.window;
+    }
+    if (redraw) Present(FindWindow(redraw));
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
 }
 
 DWORD GuestWindowManager::GetGuestWindowThreadId(HWND window, DWORD* win32Error) const
@@ -18955,6 +19337,14 @@ void GuestWindowManager::Present(const std::shared_ptr<WindowRecord>& window)
     // at the same time.  Serializing the complete snapshot/composition keeps
     // temporary MiniGDI DCs and menu-level snapshots from racing each other.
     std::lock_guard<std::mutex> compositionGuard(m_compositionLock);
+    {
+        std::lock_guard<std::mutex> guard(m_layoutPresentationLock);
+        if (m_layoutPresentationDepth)
+        {
+            m_pendingLayoutPresentation = window;
+            return;
+        }
+    }
     HWND composingWindow = nullptr;
     std::wstring compositionStage = L"begin";
 
@@ -19407,6 +19797,57 @@ void GuestWindowManager::Present(const std::shared_ptr<WindowRecord>& window)
             }
         };
         composeChildren(root, 0, 0);
+
+        const HWND focus = reinterpret_cast<HWND>(m_focusWindow.load());
+        GuestCaret caret{};
+        if (focus && composed.count(reinterpret_cast<ULONG_PTR>(focus)))
+        {
+            const DWORD thread = GetGuestWindowThreadId(focus, nullptr);
+            std::lock_guard<std::mutex> guard(m_caretLock);
+            const auto found = m_carets.find(thread);
+            if (found != m_carets.end() && found->second.window == focus &&
+                found->second.visibility >= 0) caret = found->second;
+        }
+        if (caret.window)
+        {
+            RECT client{};
+            HWND caretRoot = nullptr;
+            int rootWidth = 0, rootHeight = 0, width = 0, height = 0, left = 0, top = 0;
+            if (GetGuestClientRect(caret.window, &client, nullptr) &&
+                GetGuestSurfaceGeometry(caret.window, &caretRoot, &rootWidth, &rootHeight,
+                    &width, &height, &left, &top) && caretRoot == snapshots[root].handle)
+            {
+                const auto& target = snapshots[indexByHandle.at(reinterpret_cast<ULONG_PTR>(caret.window))];
+                const int x = SaturatingAdd(target.clientLeft, caret.position.x);
+                const int y = SaturatingAdd(target.clientTop, caret.position.y);
+                const MiniGdi::Rect localCaret{x, y,
+                    SaturatingAdd(x, caret.size.cx), SaturatingAdd(y, caret.size.cy)};
+                const MiniGdi::Rect localClient{target.clientLeft, target.clientTop,
+                    SaturatingAdd(target.clientLeft, client.right),
+                    SaturatingAdd(target.clientTop, client.bottom)};
+                const auto offsetX = static_cast<std::int64_t>(left) - snapshots[root].bounds.left;
+                const auto offsetY = static_cast<std::int64_t>(top) - snapshots[root].bounds.top;
+                const auto visible = VisibleRegionForWindow(caret.window, true);
+                for (const auto& rect : visible.rectangles)
+                {
+                    const auto clipped = MiniGdi::IntersectRect(
+                        MiniGdi::IntersectRect(localCaret, localClient), rect);
+                    for (int row = clipped.top; row < clipped.bottom; ++row)
+                    {
+                        for (int column = clipped.left; column < clipped.right; ++column)
+                        {
+                            if (caret.gray && ((row ^ column) & 1)) continue;
+                            const auto frameX = offsetX + column, frameY = offsetY + row;
+                            if (frameX < 0 || frameY < 0 || frameX >= composite.Width() || frameY >= composite.Height())
+                                continue;
+                            const auto* mask = caret.bitmap ? caret.bitmap->PixelAt(column - x, row - y) : nullptr;
+                            if (auto* pixel = composite.PixelAt(static_cast<int>(frameX), static_cast<int>(frameY)))
+                                *pixel ^= mask ? *mask & 0x00ffffffu : 0x00ffffffu;
+                        }
+                    }
+                }
+            }
+        }
 
         PopupMenuSession activePopup;
         {

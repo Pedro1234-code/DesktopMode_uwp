@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <new>
 #include <cwctype>
 #include <vector>
@@ -866,7 +867,8 @@ bool GuestStorageContext::AddFile(
     DWORD shareMode,
     DWORD flags,
     HANDLE* guestHandle,
-    DWORD* win32Error)
+    DWORD* win32Error,
+    const FileRecord* reopening)
 {
     if (!stream || !guestHandle)
     {
@@ -876,6 +878,19 @@ bool GuestStorageContext::AddFile(
 
     auto record = std::make_shared<FileRecord>(file, stream, readable, writable, allowMetadataWrite,
         canonicalPath, desiredAccess, shareMode, flags);
+    if (reopening && reopening->metadataHandle != INVALID_HANDLE_VALUE &&
+        record->metadataHandle != INVALID_HANDLE_VALUE)
+    {
+        FILE_ID_INFO original{}, opened{};
+        if (::GetFileInformationByHandleEx(reopening->metadataHandle, FileIdInfo, &original, sizeof(original)) &&
+            ::GetFileInformationByHandleEx(record->metadataHandle, FileIdInfo, &opened, sizeof(opened)) &&
+            (original.VolumeSerialNumber != opened.VolumeSerialNumber ||
+                std::memcmp(original.FileId.Identifier, opened.FileId.Identifier, sizeof(original.FileId.Identifier))))
+        {
+            SetWin32Error(win32Error, ERROR_FILE_NOT_FOUND);
+            return false;
+        }
+    }
     std::lock_guard<std::mutex> guard(m_handlesLock);
     return RegisterFileLocked(record, 0, guestHandle, win32Error);
 }
@@ -928,7 +943,7 @@ bool GuestStorageContext::AddFind(
 
 bool GuestStorageContext::AllocateHandleLocked(ULONG_PTR* token)
 {
-    if (!token || m_files.size() + m_finds.size() >= MaximumHandles) return false;
+    if (!token || m_files.size() + m_finds.size() + m_volumeSearches.size() >= MaximumHandles) return false;
     // A token uniquely identifies a file handle across guest process tables.
     static std::atomic<ULONG_PTR> next{ FirstHandleToken };
     const ULONG_PTR candidate = next.fetch_add(1);
@@ -1031,7 +1046,7 @@ bool GuestStorageContext::InheritFiles(const GuestStorageContext& parent, DWORD*
         for (const auto& entry : parent.m_fileFlags)
             if ((entry.second & 1u) && (!selected || selected->count(entry.first)) && files.find(entry.first) == files.end())
             { files.emplace(entry.first, parent.m_files.at(entry.first)); flags.emplace(entry); }
-        if (files.size() + m_finds.size() > MaximumHandles)
+        if (files.size() + m_finds.size() + m_volumeSearches.size() > MaximumHandles)
         { SetWin32Error(error, ERROR_TOO_MANY_OPEN_FILES); return false; }
         for (const auto& entry : files)
             if (m_files.find(entry.first) == m_files.end()) ++entry.second->handleReferences;
@@ -1188,6 +1203,7 @@ bool GuestStorageContext::GetFileInformation(
             result.nFileSizeLow = static_cast<DWORD>(size);
             result.nFileSizeHigh = static_cast<DWORD>(size >> 32);
         }
+        result.dwVolumeSerialNumber = VolumeSerialNumber();
         result.nNumberOfLinks = 1;
         *information = result;
         if (changeTime) *changeTime = basic.ChangeTime;
@@ -1526,6 +1542,39 @@ bool GuestStorageContext::ReopenFile(HANDLE original, DWORD access, DWORD sharin
         &native, record.get());
 }
 
+bool GuestStorageContext::QueryDiskSpace(LPCWSTR directory, ULARGE_INTEGER& available,
+    ULARGE_INTEGER& total, ULARGE_INTEGER& freeBytes, DWORD* error) const
+{
+    GuestPath path;
+    if (!Resolve(directory, &path, error)) return false;
+    std::lock_guard<std::mutex> namespaceGuard(m_sharedFiles->namespaceOperations);
+    StorageFolder^ folder = nullptr;
+    if (!GetDirectoryFolder(path, &folder, error))
+    {
+        StorageFolder^ lower = nullptr;
+        if (!GetAuthorizedFolder(path, &lower)) return false;
+        // A directory in the authorised source receives new guest files in
+        // LocalStorage. Report space on the volume that will receive them.
+        folder = m_localFolder.Get();
+    }
+    if (!folder) { SetWin32Error(error, ERROR_PATH_NOT_FOUND); return false; }
+    try
+    {
+        const auto physical = folder->Path;
+        if (!physical || !physical->Length())
+        { SetWin32Error(error, ERROR_NOT_SUPPORTED); return false; }
+        if (!::GetDiskFreeSpaceExW(physical->Data(), &available, &total, &freeBytes))
+        { SetWin32Error(error, ::GetLastError()); return false; }
+        SetWin32Error(error, ERROR_SUCCESS);
+        return true;
+    }
+    catch (Exception^ exception)
+    {
+        SetWin32Error(error, ErrorFromException(exception));
+        return false;
+    }
+}
+
 bool GuestStorageContext::OpenResolvedFileLocked(const GuestPath& path, DWORD desiredAccess, DWORD shareMode,
     DWORD creationDisposition, DWORD flagsAndAttributes, HANDLE* guestHandle, DWORD* win32Error,
     const NativeFileOpen* native, const FileRecord* reopening)
@@ -1581,7 +1630,7 @@ bool GuestStorageContext::OpenResolvedFileLocked(const GuestPath& path, DWORD de
             auto stream = create_task(file->OpenAsync(FileAccessMode::Read,
                 StorageOpenOptions::AllowReadersAndWriters)).get();
             return AddFile(file, stream, readable, false, false, path.canonical, desiredAccess, shareMode,
-                flagsAndAttributes, guestHandle, win32Error);
+                flagsAndAttributes, guestHandle, win32Error, reopening);
         }
         catch (Exception^ exception)
         {
@@ -1803,7 +1852,7 @@ bool GuestStorageContext::OpenResolvedFileLocked(const GuestPath& path, DWORD de
         }
         if (!AddFile(file, stream, readable || (!reopening && !writable), writable, true, path.canonical,
             desiredAccess, shareMode, flagsAndAttributes,
-            guestHandle, win32Error))
+            guestHandle, win32Error, reopening))
         {
             return false;
         }
@@ -2894,9 +2943,8 @@ bool GuestStorageContext::MoveGuestPath(
     DWORD flags,
     DWORD* win32Error)
 {
-    // Every move remains in LocalFolder\drive_c. MOVEFILE_COPY_ALLOWED is a
-    // harmless permission on this single virtual volume and must still be
-    // accepted because file managers routinely pass it unconditionally.
+    // This path implements rename. The Win32 adapter handles copy-and-delete
+    // when the operation crosses between storage providers.
     const DWORD supportedFlags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH |
         MOVEFILE_COPY_ALLOWED;
     if ((flags & ~supportedFlags) != 0)
@@ -2921,6 +2969,12 @@ bool GuestStorageContext::MoveGuestPath(
         (IsExternalMountRoot(source) || IsExternalMountRoot(destination)))
     {
         SetWin32Error(win32Error, ERROR_ACCESS_DENIED);
+        return false;
+    }
+    if (m_externalFolder.Get() &&
+        IsExternalMountPath(PhysicalComponents(source)) != IsExternalMountPath(PhysicalComponents(destination)))
+    {
+        SetWin32Error(win32Error, ERROR_NOT_SAME_DEVICE);
         return false;
     }
 
@@ -3844,6 +3898,38 @@ bool GuestStorageContext::CloseFindHandle(HANDLE guestHandle, DWORD* win32Error)
     return true;
 }
 
+HANDLE GuestStorageContext::OpenVolumeSearch(DWORD* win32Error)
+{
+    std::lock_guard<std::mutex> guard(m_handlesLock);
+    ULONG_PTR token = 0;
+    if (!AllocateHandleLocked(&token))
+    {
+        SetWin32Error(win32Error, ERROR_TOO_MANY_OPEN_FILES);
+        return INVALID_HANDLE_VALUE;
+    }
+    try { m_volumeSearches.insert(token); }
+    catch (const std::bad_alloc&)
+    {
+        SetWin32Error(win32Error, ERROR_NOT_ENOUGH_MEMORY);
+        return INVALID_HANDLE_VALUE;
+    }
+    SetWin32Error(win32Error, ERROR_SUCCESS);
+    return reinterpret_cast<HANDLE>(token);
+}
+
+DWORD GuestStorageContext::VolumeSearchStatus(HANDLE handle) const
+{
+    std::lock_guard<std::mutex> guard(m_handlesLock);
+    return m_volumeSearches.count(reinterpret_cast<ULONG_PTR>(handle))
+        ? ERROR_NO_MORE_FILES : ERROR_INVALID_HANDLE;
+}
+
+bool GuestStorageContext::CloseVolumeSearch(HANDLE handle)
+{
+    std::lock_guard<std::mutex> guard(m_handlesLock);
+    return m_volumeSearches.erase(reinterpret_cast<ULONG_PTR>(handle)) != 0;
+}
+
 bool GuestStorageContext::SetCurrentDirectory(LPCWSTR path, DWORD* win32Error)
 {
     GuestPath resolved;
@@ -3901,7 +3987,7 @@ void GuestStorageContext::CloseAll()
     {
         std::lock_guard<std::mutex> guard(m_handlesLock);
         // Detach the table without allocating a second vector during teardown.
-        files.swap(m_files); m_fileFlags.clear(); m_finds.clear();
+        files.swap(m_files); m_fileFlags.clear(); m_finds.clear(); m_volumeSearches.clear();
         for (const auto& entry : files) --entry.second->handleReferences;
     }
     for (const auto& entry : files)

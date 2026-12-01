@@ -30,11 +30,6 @@ namespace
     UINT g_nextRegisteredMessage = 0xc000;
     std::mutex g_windowPropertyLock;
     std::unordered_map<ULONG_PTR, std::unordered_map<std::wstring, HANDLE>> g_windowProperties;
-    std::mutex g_caretLock;
-    HWND g_caretWindow = nullptr;
-    POINT g_caretPosition{};
-    SIZE g_caretSize{ 1, 1 };
-    int g_caretShowCount = -1;
     std::atomic<int> g_cursorShowCount{ 0 };
 
     std::wstring PropertyKey(LPCWSTR name)
@@ -97,6 +92,25 @@ BOOL WINAPI BridgeSetRectEmpty(LPRECT rect)
     return TRUE;
 }
 
+BOOL WINAPI BridgeSetRect(LPRECT rect, int left, int top, int right, int bottom)
+{
+    if (!rect) return FALSE;
+    *rect = {left, top, right, bottom};
+    return TRUE;
+}
+
+BOOL WINAPI BridgeCopyRect(LPRECT destination, const RECT* source)
+{
+    if (!destination || !source) return FALSE;
+    *destination = *source;
+    return TRUE;
+}
+
+BOOL WINAPI BridgeIsRectEmpty(const RECT* rect)
+{
+    return !rect || rect->left >= rect->right || rect->top >= rect->bottom;
+}
+
 BOOL WINAPI BridgeInflateRect(LPRECT rect, int x, int y)
 {
     if (!rect) return FALSE;
@@ -131,6 +145,44 @@ BOOL WINAPI BridgeIntersectRect(LPRECT destination, const RECT* left, const RECT
         *destination = {};
         return FALSE;
     }
+    return TRUE;
+}
+
+BOOL WINAPI BridgeUnionRect(LPRECT destination, const RECT* first, const RECT* second)
+{
+    if (!destination || !first || !second) return FALSE;
+    if (BridgeIsRectEmpty(first))
+    {
+        if (BridgeIsRectEmpty(second)) { *destination = {}; return FALSE; }
+        return BridgeCopyRect(destination, second);
+    }
+    if (BridgeIsRectEmpty(second)) return BridgeCopyRect(destination, first);
+    *destination = {(std::min)(first->left, second->left), (std::min)(first->top, second->top),
+        (std::max)(first->right, second->right), (std::max)(first->bottom, second->bottom)};
+    return TRUE;
+}
+
+BOOL WINAPI BridgeSubtractRect(LPRECT destination, const RECT* first, const RECT* second)
+{
+    if (!destination || !first || !second) return FALSE;
+    if (BridgeIsRectEmpty(first)) { *destination = {}; return FALSE; }
+    RECT result = *first;
+    RECT intersection{};
+    if (BridgeIntersectRect(&intersection, first, second))
+    {
+        if (BridgeEqualRect(first, &intersection)) { *destination = {}; return FALSE; }
+        if (intersection.top == result.top && intersection.bottom == result.bottom)
+        {
+            if (intersection.left == result.left) result.left = intersection.right;
+            else if (intersection.right == result.right) result.right = intersection.left;
+        }
+        if (intersection.left == result.left && intersection.right == result.right)
+        {
+            if (intersection.top == result.top) result.top = intersection.bottom;
+            else if (intersection.bottom == result.bottom) result.bottom = intersection.top;
+        }
+    }
+    *destination = result;
     return TRUE;
 }
 
@@ -181,7 +233,19 @@ BOOL WINAPI BridgeSetDoubleClickTime(UINT milliseconds)
     manager->SetGuestDoubleClickTime(milliseconds);
     return TRUE;
 }
-UINT WINAPI BridgeGetCaretBlinkTime() { return 530; }
+UINT WINAPI BridgeGetCaretBlinkTime()
+{
+    const auto manager = CurrentGuestWindowManager();
+    return manager ? manager->GetGuestCaretBlinkTime() : 0;
+}
+
+BOOL WINAPI BridgeSetCaretBlinkTime(UINT milliseconds)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    manager->SetGuestCaretBlinkTime(milliseconds);
+    return TRUE;
+}
 
 int WINAPI BridgeGetWindowTextA(HWND window, LPSTR buffer, int count)
 {
@@ -260,7 +324,8 @@ void EncodeAnsiMessage(GuestAbi::Message* message)
     message->wParam = (message->wParam & ~WPARAM{0xffff}) | static_cast<unsigned char>(output);
 }
 
-LRESULT DispatchAnsiTextMessage(GuestAbi::WndProc dispatch, HWND window, UINT message,
+template<typename Dispatch>
+LRESULT DispatchAnsiTextMessage(Dispatch dispatch, HWND window, UINT message,
     WPARAM wParam, LPARAM lParam)
 {
     // The bridge's window procedures consume UTF-16 for standard text
@@ -268,6 +333,21 @@ LRESULT DispatchAnsiTextMessage(GuestAbi::WndProc dispatch, HWND window, UINT me
     constexpr UINT EditReplaceSelection = 0x00c2; // EM_REPLACESEL
     switch (message)
     {
+    case WM_NCCREATE:
+    case WM_CREATE:
+    {
+        std::vector<BYTE> bytes;
+        if (!lParam || !CopyGuestByteRange(reinterpret_cast<const BYTE*>(lParam),
+            sizeof(GuestAbi::CreateStructA), &bytes)) return message == WM_CREATE ? -1 : FALSE;
+        GuestAbi::CreateStructA ansi{};
+        GuestAbi::CreateStructW wide{};
+        memcpy(&ansi, bytes.data(), sizeof(ansi));
+        memcpy(&wide, &ansi, sizeof(wide));
+        std::wstring name, className;
+        wide.lpszName = AnsiIdentifierToWide(ansi.lpszName, name);
+        wide.lpszClass = AnsiIdentifierToWide(ansi.lpszClass, className);
+        return dispatch(window, message, wParam, reinterpret_cast<LPARAM>(&wide));
+    }
     case WM_SETTEXT:
     case EditReplaceSelection:
     {
@@ -311,6 +391,61 @@ LRESULT DispatchAnsiTextMessage(GuestAbi::WndProc dispatch, HWND window, UINT me
     default:
         return dispatch(window, message, DecodeAnsiMessageParameter(message, wParam), lParam);
     }
+}
+
+LONG WINAPI BridgeGetWindowLongA(HWND window, int index)
+{
+    if (index != GuestAbi::GwlpWndProc) return BridgeGetWindowLongW(window, index);
+    BridgeSetLastError(ERROR_INVALID_INDEX);
+    return 0;
+}
+
+LONG WINAPI BridgeSetWindowLongA(HWND window, int index, LONG value)
+{
+    if (index != GuestAbi::GwlpWndProc) return BridgeSetWindowLongW(window, index, value);
+    BridgeSetLastError(ERROR_INVALID_INDEX);
+    return 0;
+}
+
+LONG_PTR WINAPI BridgeGetWindowLongPtrA(HWND window, int index)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return 0;
+    DWORD error = ERROR_SUCCESS;
+    const auto result = manager->GetGuestWindowLongPtr(window, index, &error, false);
+    BridgeSetLastError(error);
+    return result;
+}
+
+LONG_PTR WINAPI BridgeSetWindowLongPtrA(HWND window, int index, LONG_PTR value)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return 0;
+    DWORD error = ERROR_SUCCESS;
+    const auto result = manager->SetGuestWindowLongPtr(window, index, value, &error, false);
+    BridgeSetLastError(error);
+    return result;
+}
+
+LRESULT WINAPI BridgeCallWindowProcA(GuestAbi::WndProc procedure, HWND window, UINT message,
+    WPARAM wParam, LPARAM lParam)
+{
+    bool targetUnicode = false;
+    const auto target = DecodeGuestWindowProcedure(procedure, targetUnicode);
+    if (!targetUnicode)
+        return CallGuestWindowProcedure(target, window, message, wParam, lParam, false, false);
+    return DispatchAnsiTextMessage([target](HWND handle, UINT id, WPARAM argument, LPARAM parameter)
+    {
+        return CallGuestWindowProcedure(target, handle, id, argument, parameter, true, true);
+    }, window, message, wParam, lParam);
+}
+
+BOOL WINAPI BridgeIsDialogMessageA(HWND dialog, const GuestAbi::Message* message)
+{
+    GuestAbi::Message copy{};
+    if (!ReadGuestMessageValue(message, &copy)) return FALSE;
+    copy.wParam = DecodeAnsiMessageParameter(copy.message, copy.wParam);
+    return BridgeIsDialogMessageW(dialog, &copy);
 }
 
 LRESULT WINAPI BridgeSendMessageA(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
@@ -744,50 +879,118 @@ HANDLE WINAPI BridgeRemovePropA(HWND window, LPCSTR name)
 
 BOOL WINAPI BridgeCreateCaret(HWND window, HBITMAP bitmap, int width, int height)
 {
-    if (!BridgeIsWindow(window)) { BridgeSetLastError(ERROR_INVALID_WINDOW_HANDLE); return FALSE; }
-    std::lock_guard<std::mutex> guard(g_caretLock);
-    g_caretWindow = window;
-    g_caretSize.cx = bitmap ? 0 : (std::max)(1, width);
-    g_caretSize.cy = bitmap ? 0 : (std::max)(1, height);
-    g_caretShowCount = -1;
-    BridgeSetLastError(ERROR_SUCCESS);
-    return TRUE;
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    if (manager->CreateGuestCaret(window, bitmap, width, height, &error)) return TRUE;
+    BridgeSetLastError(error);
+    return FALSE;
 }
 
 BOOL WINAPI BridgeDestroyCaret()
 {
-    std::lock_guard<std::mutex> guard(g_caretLock);
-    g_caretWindow = nullptr;
-    g_caretShowCount = -1;
-    BridgeSetLastError(ERROR_SUCCESS);
-    return TRUE;
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    if (manager->DestroyGuestCaret(&error)) return TRUE;
+    BridgeSetLastError(error);
+    return FALSE;
 }
 
 BOOL WINAPI BridgeSetCaretPos(int x, int y)
 {
-    std::lock_guard<std::mutex> guard(g_caretLock);
-    if (!g_caretWindow) { BridgeSetLastError(ERROR_INVALID_FUNCTION); return FALSE; }
-    g_caretPosition = { x, y };
-    BridgeInvalidateRect(g_caretWindow, nullptr, FALSE);
-    return TRUE;
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    POINT position{x, y};
+    if (manager->GuestCaretPosition(position, true, &error)) return TRUE;
+    BridgeSetLastError(error);
+    return FALSE;
+}
+
+BOOL WINAPI BridgeGetCaretPos(LPPOINT output)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    POINT position{};
+    if (!manager->GuestCaretPosition(position, false, &error))
+    {
+        BridgeSetLastError(error);
+        return FALSE;
+    }
+    __try
+    {
+        *output = position;
+        return TRUE;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        BridgeSetLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
+}
+
+BOOL ChangeCaretVisibility(HWND window, bool show)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    if (manager->ChangeGuestCaretVisibility(window, show, &error)) return TRUE;
+    BridgeSetLastError(error);
+    return FALSE;
 }
 
 BOOL WINAPI BridgeShowCaret(HWND window)
 {
-    std::lock_guard<std::mutex> guard(g_caretLock);
-    if (!g_caretWindow || (window && window != g_caretWindow)) return FALSE;
-    ++g_caretShowCount;
-    BridgeInvalidateRect(g_caretWindow, nullptr, FALSE);
-    return TRUE;
+    return ChangeCaretVisibility(window, true);
 }
 
 BOOL WINAPI BridgeHideCaret(HWND window)
 {
-    std::lock_guard<std::mutex> guard(g_caretLock);
-    if (!g_caretWindow || (window && window != g_caretWindow)) return FALSE;
-    --g_caretShowCount;
-    BridgeInvalidateRect(g_caretWindow, nullptr, FALSE);
-    return TRUE;
+    return ChangeCaretVisibility(window, false);
+}
+
+BOOL WINAPI BridgeGetGUIThreadInfo(DWORD thread, GuestWindowManager::GuiThreadInfo* output)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    GuestWindowManager::GuiThreadInfo info{};
+    __try
+    {
+        if (!output || output->cbSize != sizeof(info))
+        { BridgeSetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (!manager->GetGuestGuiThreadInfo(thread, info, &error))
+        { BridgeSetLastError(error); return FALSE; }
+        *output = info;
+        return TRUE;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        BridgeSetLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
+}
+
+BOOL WINAPI BridgeSetWindowContextHelpId(HWND window, DWORD id)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    if (manager->WindowContextHelpId(window, id, true, &error)) return TRUE;
+    BridgeSetLastError(error);
+    return FALSE;
+}
+
+DWORD WINAPI BridgeGetWindowContextHelpId(HWND window)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return 0;
+    DWORD id = 0, error = ERROR_SUCCESS;
+    if (manager->WindowContextHelpId(window, id, false, &error)) return id;
+    BridgeSetLastError(error);
+    return 0;
 }
 
 int WINAPI BridgeShowCursor(BOOL show)
@@ -1208,68 +1411,35 @@ Failure:
 
 void WINAPI BridgeNotifyWinEvent(DWORD, HWND, LONG, LONG) {}
 
-struct DeferredWindowPosition final
-{
-    struct Entry { HWND window; HWND after; int x; int y; int width; int height; UINT flags; };
-    std::vector<Entry> entries;
-};
-
 HANDLE WINAPI BridgeBeginDeferWindowPos(int count)
 {
-    auto positions = new (std::nothrow) DeferredWindowPosition();
-    if (!positions) { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
-    if (count > 0) positions->entries.reserve(static_cast<size_t>(count));
-    return reinterpret_cast<HANDLE>(positions);
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return nullptr;
+    DWORD error = ERROR_SUCCESS;
+    const HANDLE batch = manager->BeginGuestDeferWindowPos(count, &error);
+    if (!batch) BridgeSetLastError(error);
+    return batch;
 }
 
 HANDLE WINAPI BridgeDeferWindowPos(HANDLE handle, HWND window, HWND after, int x, int y,
     int width, int height, UINT flags)
 {
-    auto positions = reinterpret_cast<DeferredWindowPosition*>(handle);
-    if (!positions || !BridgeIsWindow(window)) { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
-    try { positions->entries.push_back({ window, after, x, y, width, height, flags }); }
-    catch (...) { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
-    return handle;
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return nullptr;
+    DWORD error = ERROR_SUCCESS;
+    const HANDLE batch = manager->DeferGuestWindowPos(handle, window, after, x, y, width, height, flags, &error);
+    if (!batch) BridgeSetLastError(error);
+    return batch;
 }
 
 BOOL WINAPI BridgeEndDeferWindowPos(HANDLE handle)
 {
-    std::unique_ptr<DeferredWindowPosition> positions(reinterpret_cast<DeferredWindowPosition*>(handle));
-    if (!positions) { BridgeSetLastError(ERROR_INVALID_HANDLE); return FALSE; }
-    // HDWP is committed as one visual transaction. Individual HWNDs still get
-    // their synchronous WINDOWPOS/NCCALCSIZE messages in request order, but no
-    // intermediate frame is exposed while sibling geometry is half updated.
-    constexpr UINT SwpNoRedraw = 0x0008;
-    for (const auto& entry : positions->entries)
-    {
-        const ULONG_PTR after = reinterpret_cast<ULONG_PTR>(entry.after);
-        const bool specialAfter = after == 0 || after == 1 ||
-            after == static_cast<ULONG_PTR>(-1) ||
-            after == static_cast<ULONG_PTR>(-2);
-        if (!BridgeIsWindow(entry.window) || (!specialAfter && !BridgeIsWindow(entry.after)))
-        {
-            BridgeSetLastError(ERROR_INVALID_WINDOW_HANDLE);
-            return FALSE;
-        }
-        if ((entry.flags & SWP_NOSIZE) == 0 &&
-            (entry.width < 0 || entry.height < 0))
-        {
-            BridgeSetLastError(ERROR_INVALID_PARAMETER);
-            return FALSE;
-        }
-    }
-    for (const auto& entry : positions->entries)
-        if (!BridgeSetWindowPos(entry.window, entry.after, entry.x, entry.y,
-            entry.width, entry.height, entry.flags | SwpNoRedraw)) return FALSE;
-    for (const auto& entry : positions->entries)
-    {
-        if ((entry.flags & SwpNoRedraw) == 0)
-            BridgeInvalidateRect(entry.window, nullptr, TRUE);
-    }
-    if (!positions->entries.empty())
-        BridgeUpdateWindow(positions->entries.back().window);
-    BridgeSetLastError(ERROR_SUCCESS);
-    return TRUE;
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    if (manager->EndGuestDeferWindowPos(handle, &error)) return TRUE;
+    BridgeSetLastError(error);
+    return FALSE;
 }
 
 struct GuestHookRecord final

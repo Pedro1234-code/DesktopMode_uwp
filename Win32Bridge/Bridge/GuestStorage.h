@@ -73,6 +73,7 @@ namespace Bridge
 
         // Bound individual WinRT buffers; callers can stream larger requests.
         static constexpr DWORD MaximumTransferSize() { return 16u * 1024u * 1024u; }
+        static constexpr DWORD VolumeSerialNumber() { return 0x57333242u; }
         bool EnsureLayout(std::wstring* error);
 
         enum class FileObjectType { Any, Directory, RegularFile };
@@ -89,6 +90,8 @@ namespace Bridge
             const NativeFileOpen* native = nullptr);
         bool ReopenFile(HANDLE original, DWORD access, DWORD sharing, DWORD flags,
             HANDLE* guestHandle, DWORD* error);
+        bool QueryDiskSpace(LPCWSTR directory, ULARGE_INTEGER& available, ULARGE_INTEGER& total,
+            ULARGE_INTEGER& freeBytes, DWORD* error) const;
         bool ReadFile(HANDLE guestHandle, void* buffer, DWORD bytesToRead, DWORD* bytesRead, DWORD* win32Error);
         bool ReadFileAt(HANDLE guestHandle, void* buffer, DWORD bytesToRead,
             ULONGLONG offset, DWORD* bytesRead, DWORD* win32Error);
@@ -163,6 +166,9 @@ namespace Bridge
             DWORD* win32Error);
         bool FindNextGuestFile(HANDLE guestHandle, WIN32_FIND_DATAW* findData, DWORD* win32Error);
         bool CloseFindHandle(HANDLE guestHandle, DWORD* win32Error);
+        HANDLE OpenVolumeSearch(DWORD* win32Error);
+        DWORD VolumeSearchStatus(HANDLE handle) const;
+        bool CloseVolumeSearch(HANDLE handle);
         bool SetCurrentDirectory(LPCWSTR path, DWORD* win32Error);
         // Each guest invocation starts from the same virtual working
         // directory chosen when its module was staged.  Files under drive_c
@@ -234,7 +240,8 @@ namespace Bridge
             DWORD shareMode,
             DWORD flags,
             HANDLE* guestHandle,
-            DWORD* win32Error);
+            DWORD* win32Error,
+            const FileRecord* reopening = nullptr);
         bool AddDirectory(
             Windows::Storage::StorageFolder^ folder,
             bool allowMetadataWrite,
@@ -282,6 +289,7 @@ namespace Bridge
         std::unordered_map<ULONG_PTR, DWORD> m_fileFlags;
         std::unordered_set<std::wstring>& m_deletePending;
         std::unordered_map<ULONG_PTR, std::shared_ptr<FindRecord>> m_finds;
+        std::unordered_set<ULONG_PTR> m_volumeSearches;
         mutable std::mutex m_metadataLock;
         std::unordered_map<std::wstring, DWORD> m_attributeOverrides;
         std::unordered_set<std::wstring> m_lowerLayerTombstones;

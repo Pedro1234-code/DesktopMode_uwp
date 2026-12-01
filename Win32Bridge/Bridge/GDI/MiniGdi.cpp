@@ -696,7 +696,7 @@ Surface::Surface(int width, int height, Color clearColor)
     Resize(width, height, clearColor);
 }
 
-bool Surface::Resize(int width, int height, Color clearColor)
+bool Surface::Resize(int width, int height, Color clearColor, bool bottomUp)
 {
     if (width < 0 || height < 0)
     {
@@ -707,6 +707,7 @@ bool Surface::Resize(int width, int height, Color clearColor)
     {
         m_width = width;
         m_height = height;
+        m_bottomUp = bottomUp;
         m_pixels.clear();
         return true;
     }
@@ -724,6 +725,7 @@ bool Surface::Resize(int width, int height, Color clearColor)
         m_pixels.swap(pixels);
         m_width = width;
         m_height = height;
+        m_bottomUp = bottomUp;
         return true;
     }
     catch (const std::bad_alloc&)
@@ -744,7 +746,8 @@ Color* Surface::PixelAt(int x, int y)
         return nullptr;
     }
 
-    return &m_pixels[static_cast<std::size_t>(y) * m_width + x];
+    const int row = m_bottomUp ? m_height - 1 - y : y;
+    return &m_pixels[static_cast<std::size_t>(row) * m_width + x];
 }
 
 const Color* Surface::PixelAt(int x, int y) const
@@ -754,27 +757,21 @@ const Color* Surface::PixelAt(int x, int y) const
         return nullptr;
     }
 
-    return &m_pixels[static_cast<std::size_t>(y) * m_width + x];
+    const int row = m_bottomUp ? m_height - 1 - y : y;
+    return &m_pixels[static_cast<std::size_t>(row) * m_width + x];
 }
 
 bool FillRect(Surface& surface, const Rect& rect, Color color, const Rect* clip)
 {
     const Rect output = EffectiveRect(surface, rect, clip);
-    if (output.Empty() || Alpha(color) == 0)
-    {
-        return false;
-    }
-
-    Color* pixels = surface.Data();
-    const std::size_t stride = static_cast<std::size_t>(surface.Width());
-    if (pixels == nullptr || stride == 0)
+    if (output.Empty() || Alpha(color) == 0 || !surface.Data())
     {
         return false;
     }
 
     for (int y = output.top; y < output.bottom; ++y)
     {
-        Color* pixel = pixels + static_cast<std::size_t>(y) * stride + output.left;
+        Color* pixel = surface.PixelAt(output.left, y);
         for (int x = output.left; x < output.right; ++x, ++pixel)
         {
             BlendPixel(pixel, color);
@@ -972,7 +969,7 @@ bool DrawEllipse(
 
     const bool drawFill = brush ? !brush->brush.isNull : Alpha(fillColor) != 0;
     const bool drawStroke = Alpha(strokeColor) != 0 && strokeThickness > 0;
-    if (!drawFill && !drawStroke)
+    if ((!drawFill && !drawStroke) || !surface.Data())
     {
         return false;
     }
@@ -984,19 +981,12 @@ bool DrawEllipse(
     const double innerRadiusX = hasInnerEllipse ? static_cast<double>(innerWidth) * 0.5 : 0.0;
     const double innerRadiusY = hasInnerEllipse ? static_cast<double>(innerHeight) * 0.5 : 0.0;
 
-    Color* pixels = surface.Data();
-    const std::size_t stride = static_cast<std::size_t>(surface.Width());
-    if (pixels == nullptr || stride == 0)
-    {
-        return false;
-    }
-
     bool drawn = false;
     for (int y = output.top; y < output.bottom; ++y)
     {
         const double dy = (static_cast<double>(y) + 0.5) - centerY;
         const double outerY = (dy * dy) / (radiusY * radiusY);
-        Color* pixel = pixels + static_cast<std::size_t>(y) * stride + output.left;
+        Color* pixel = surface.PixelAt(output.left, y);
         for (int x = output.left; x < output.right; ++x, ++pixel)
         {
             const double dx = (static_cast<double>(x) + 0.5) - centerX;
@@ -1123,38 +1113,14 @@ bool CopyRect(
     const int width = static_cast<int>(sourceRight - sourceLeft);
     const int height = static_cast<int>(sourceBottom - sourceTop);
 
-    const Color* sourcePixels = source.Data();
-    Color* destinationPixels = destination.Data();
-    if (sourcePixels == nullptr || destinationPixels == nullptr || width <= 0 || height <= 0)
-    {
-        return false;
-    }
-
-    const std::size_t sourceStride = static_cast<std::size_t>(source.Width());
-    const std::size_t destinationStride = static_cast<std::size_t>(destination.Width());
+    if (!source.Data() || !destination.Data()) return false;
     const std::size_t rowBytes = static_cast<std::size_t>(width) * sizeof(Color);
-
-    if (&source == &destination && destinationY > sourceY)
+    const bool reverse = &source == &destination && destinationY > sourceY;
+    for (int index = 0; index < height; ++index)
     {
-        for (int row = height - 1; row >= 0; --row)
-        {
-            Color* destinationRow = destinationPixels +
-                static_cast<std::size_t>(destinationY + row) * destinationStride + destinationX;
-            const Color* sourceRow = sourcePixels +
-                static_cast<std::size_t>(sourceY + row) * sourceStride + sourceX;
-            std::memmove(destinationRow, sourceRow, rowBytes);
-        }
-    }
-    else
-    {
-        for (int row = 0; row < height; ++row)
-        {
-            Color* destinationRow = destinationPixels +
-                static_cast<std::size_t>(destinationY + row) * destinationStride + destinationX;
-            const Color* sourceRow = sourcePixels +
-                static_cast<std::size_t>(sourceY + row) * sourceStride + sourceX;
-            std::memmove(destinationRow, sourceRow, rowBytes);
-        }
+        const int row = reverse ? height - 1 - index : index;
+        std::memmove(destination.PixelAt(destinationX, destinationY + row),
+            source.PixelAt(sourceX, sourceY + row), rowBytes);
     }
 
     return true;
@@ -1378,7 +1344,7 @@ BitmapHandle GdiContext::CreateBitmap(int width, int height, Color clearColor, c
         return InvalidObject;
     }
 
-    if (!bitmap->Resize(width, height, clearColor))
+    if (!bitmap->Resize(width, height, clearColor, format.dibHeight > 0))
     {
         return InvalidObject;
     }

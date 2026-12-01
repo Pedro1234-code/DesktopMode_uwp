@@ -456,6 +456,43 @@ namespace
             CHECK(topDown[16] == 255 && topDown[17] == 255 && topDown[18] == 255);
         }
         if (bitmap) DeleteObject(bitmap);
+
+        source.bmiHeader.biWidth = 2;
+        source.bmiHeader.biHeight = 2; // Positive heights start with the bottom scanline in memory.
+        void* bottomUpBits = nullptr;
+        const HBITMAP bottomUp = CreateDIBSection(nullptr, &source, DIB_RGB_COLORS, &bottomUpBits, nullptr, 0);
+        CHECK(dc && bottomUp && bottomUpBits);
+        if (dc && bottomUp && bottomUpBits)
+        {
+            auto* rows = static_cast<DWORD*>(bottomUpBits);
+            rows[0] = 0xff0000ffu;
+            rows[2] = 0xffff0000u;
+            const auto previous = SelectObject(dc, bottomUp);
+            CHECK(previous && previous != HGDI_ERROR);
+            if (previous && previous != HGDI_ERROR)
+            {
+                CHECK(GetPixel(dc, 0, 0) == RGB(255, 0, 0));
+                CHECK(GetPixel(dc, 0, 1) == RGB(0, 0, 255));
+                CHECK(SetPixel(dc, 1, 0, RGB(0, 255, 0)) == RGB(0, 255, 0));
+                GdiFlush();
+                CHECK((rows[3] & 0x00ffffffu) == 0x0000ff00u);
+                SelectObject(dc, previous);
+            }
+        }
+        if (bottomUp) DeleteObject(bottomUp);
+
+        const HPALETTE halftone = CreateHalftonePalette(dc);
+        CHECK(halftone != nullptr);
+        if (halftone)
+        {
+            PALETTEENTRY first{}, last{};
+            CHECK(GetPaletteEntries(halftone, 0, 0, nullptr) == 256);
+            CHECK(GetPaletteEntries(halftone, 0, 1, &first) == 1);
+            CHECK(GetPaletteEntries(halftone, 255, 1, &last) == 1);
+            CHECK(first.peRed == 0 && first.peGreen == 0 && first.peBlue == 0);
+            CHECK(last.peRed == 255 && last.peGreen == 255 && last.peBlue == 255);
+            DeleteObject(halftone);
+        }
         if (dc) DeleteDC(dc);
     }
 

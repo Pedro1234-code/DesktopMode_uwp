@@ -11,6 +11,7 @@
 #include "Bridge/GDI/RasterGraphics.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -1526,7 +1527,8 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
     else if (_wcsicmp(symbol.name.c_str(), L"enddoc") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEndDoc);
     else if (_wcsicmp(symbol.name.c_str(), L"abortdoc") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeAbortDoc);
     else if (_wcsicmp(symbol.name.c_str(), L"endpage") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEndPage);
-    else if (_wcsicmp(symbol.name.c_str(), L"lptodp") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeLPtoDP);
+
+    if (_wcsicmp(symbol.name.c_str(), L"lptodp") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeLPtoDP);
     else if (_wcsicmp(symbol.name.c_str(), L"setwindowextex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetWindowExtEx);
     else if (_wcsicmp(symbol.name.c_str(), L"getwindowextex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowExtEx);
     else if (_wcsicmp(symbol.name.c_str(), L"setviewportextex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetViewportExtEx);
@@ -1556,7 +1558,8 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
     else if (_wcsicmp(symbol.name.c_str(), L"settextalign") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetTextAlign);
     else if (_wcsicmp(symbol.name.c_str(), L"gettextalign") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetTextAlign);
     else if (_wcsicmp(symbol.name.c_str(), L"getcurrentpositionex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetCurrentPositionEx);
-    else if (_wcsicmp(symbol.name.c_str(), L"createbitmap") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateBitmap);
+
+    if (_wcsicmp(symbol.name.c_str(), L"createbitmap") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateBitmap);
     else if (_wcsicmp(symbol.name.c_str(), L"createbitmapindirect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateBitmapIndirect);
     else if (_wcsicmp(symbol.name.c_str(), L"createbrushindirect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateBrushIndirect);
     else if (_wcsicmp(symbol.name.c_str(), L"createpenindirect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreatePenIndirect);
@@ -1577,7 +1580,8 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
     else if (_wcsicmp(symbol.name.c_str(), L"paintrgn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePaintRgn);
     else if (_wcsicmp(symbol.name.c_str(), L"invertrgn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeInvertRgn);
     else if (_wcsicmp(symbol.name.c_str(), L"framergn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFrameRgn);
-    else if (_wcsicmp(symbol.name.c_str(), L"createrectrgn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateRectRgn);
+
+    if (_wcsicmp(symbol.name.c_str(), L"createrectrgn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateRectRgn);
     else if (_wcsicmp(symbol.name.c_str(), L"createrectrgnindirect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateRectRgnIndirect);
     else if (_wcsicmp(symbol.name.c_str(), L"createellipticrgn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateEllipticRgn);
     else if (_wcsicmp(symbol.name.c_str(), L"createellipticrgnindirect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateEllipticRgnIndirect);
@@ -1603,7 +1607,8 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
     else if (_wcsicmp(symbol.name.c_str(), L"savedc") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSaveDC);
     else if (_wcsicmp(symbol.name.c_str(), L"restoredc") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRestoreDC);
     else if (_wcsicmp(symbol.name.c_str(), L"rectvisible") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRectVisible);
-    else if (_wcsicmp(symbol.name.c_str(), L"polyline") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePolyline);
+
+    if (_wcsicmp(symbol.name.c_str(), L"polyline") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePolyline);
     else if (_wcsicmp(symbol.name.c_str(), L"polygon") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePolygon);
     else if (_wcsicmp(symbol.name.c_str(), L"polypolygon") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePolyPolygon);
     else if (_wcsicmp(symbol.name.c_str(), L"polypolyline") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePolyPolyline);
@@ -1633,6 +1638,11 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
     // Start a new chain periodically: MSVC models a long else-if sequence as
     // nested blocks and C++/CX otherwise reaches C1061.
     if (_wcsicmp(symbol.name.c_str(), L"createpalette") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreatePalette);
+    else if (_wcsicmp(symbol.name.c_str(), L"createhalftonepalette") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateHalftonePalette);
+    else if (_wcsicmp(symbol.name.c_str(), L"animatepalette") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeAnimatePalette);
+    else if (_wcsicmp(symbol.name.c_str(), L"getsystempaletteentries") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetSystemPaletteEntries);
+    else if (_wcsicmp(symbol.name.c_str(), L"getsystempaletteuse") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetSystemPaletteUse);
+    else if (_wcsicmp(symbol.name.c_str(), L"setsystempaletteuse") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetSystemPaletteUse);
     else if (_wcsicmp(symbol.name.c_str(), L"selectpalette") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSelectPalette);
     else if (_wcsicmp(symbol.name.c_str(), L"realizepalette") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRealizePalette);
     else if (_wcsicmp(symbol.name.c_str(), L"getpaletteentries") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetPaletteEntries);
@@ -1652,7 +1662,8 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
     else if (_wcsicmp(symbol.name.c_str(), L"roundrect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRoundRect);
     else if (_wcsicmp(symbol.name.c_str(), L"createhatchbrush") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateHatchBrush);
     else if (_wcsicmp(symbol.name.c_str(), L"extcreatepen") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeExtCreatePen);
-    else if (_wcsicmp(symbol.name.c_str(), L"exttextoutw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeExtTextOutW);
+
+    if (_wcsicmp(symbol.name.c_str(), L"exttextoutw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeExtTextOutW);
     else if (_wcsicmp(symbol.name.c_str(), L"exttextouta") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeExtTextOutA);
     else if (_wcsicmp(symbol.name.c_str(), L"gettextextentpointw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetTextExtentPointW);
     else if (_wcsicmp(symbol.name.c_str(), L"gettextextentpoint32a") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetTextExtentPoint32A);
@@ -1669,6 +1680,7 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
         _wcsicmp(symbol.name.c_str(), L"gditransparentblt") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeTransparentBlt);
     else if (_wcsicmp(symbol.name.c_str(), L"enumfontfamiliesexw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEnumFontFamiliesExW);
     else if (_wcsicmp(symbol.name.c_str(), L"createdibsection") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateDIBSection);
+    else if (_wcsicmp(symbol.name.c_str(), L"gdiflush") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGdiFlush);
     else if (_wcsicmp(symbol.name.c_str(), L"createdibitmap") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateDIBitmap);
     else if (_wcsicmp(symbol.name.c_str(), L"setdibits") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetDIBits);
     else if (_wcsicmp(symbol.name.c_str(), L"getdibits") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetDIBits);

@@ -1610,6 +1610,88 @@ int CheckAnsiFileCopy(const wchar_t* temporaryPath)
     return 0;
 }
 
+int CheckIniProfiles(const wchar_t* temporaryPath)
+{
+    TemporaryFile file;
+    REQUIRE(GetTempFileNameW(temporaryPath, L"ini", 0, file.path));
+    {
+        Handle setup;
+        setup.value = CreateFileW(file.path, GENERIC_WRITE, 0, nullptr, TRUNCATE_EXISTING, 0, nullptr);
+        REQUIRE(setup.value != INVALID_HANDLE_VALUE);
+        constexpr wchar_t original[] = L"\ufeff; keep this comment\r\n[General]\r\nName=\"Ol\u00e1\"\r\n"
+            L"Count=42\r\n[Outside]\r\nKeep=yes\r\n";
+        DWORD written = 0;
+        REQUIRE(WriteFile(setup.value, original, sizeof(original) - sizeof(wchar_t), &written, nullptr) &&
+            written == sizeof(original) - sizeof(wchar_t));
+    }
+
+    wchar_t value[32]{};
+    REQUIRE(GetPrivateProfileStringW(L"general", L"name", L"", value, ARRAYSIZE(value), file.path) == 3 &&
+        std::wcscmp(value, L"Ol\u00e1") == 0);
+    REQUIRE(GetPrivateProfileIntW(L"General", L"Count", -1, file.path) == 42);
+    REQUIRE(GetPrivateProfileStringW(L"General", L"Missing", L"default  ", value, ARRAYSIZE(value), file.path) == 7 &&
+        std::wcscmp(value, L"default") == 0);
+    wchar_t shortNames[5]{L'x', L'x', L'x', L'x', L'x'};
+    REQUIRE(GetPrivateProfileSectionNamesW(shortNames, ARRAYSIZE(shortNames), file.path) == 3 &&
+        shortNames[3] == L'\0' && shortNames[4] == L'\0');
+    REQUIRE(WritePrivateProfileStringW(L"General", L"Count", L"54", file.path));
+    REQUIRE(GetPrivateProfileIntW(L"General", L"Count", -1, file.path) == 54);
+
+    BYTE binary[]{0x80, 0x00, 0x11, 0xff}, readback[ARRAYSIZE(binary)]{};
+    REQUIRE(WritePrivateProfileStructW(L"General", L"Blob", binary, sizeof(binary), file.path) &&
+        GetPrivateProfileStructW(L"General", L"Blob", readback, sizeof(readback), file.path) &&
+        memcmp(binary, readback, sizeof(binary)) == 0);
+    REQUIRE(WritePrivateProfileStringW(L"General", L"Count", nullptr, file.path));
+    REQUIRE(GetPrivateProfileIntW(L"General", L"Count", 7, file.path) == 7);
+    REQUIRE(WritePrivateProfileSectionW(L"General", L"New=first\0Other=second\0", file.path));
+    wchar_t entries[64]{};
+    const DWORD count = GetPrivateProfileSectionW(L"General", entries, ARRAYSIZE(entries), file.path);
+    REQUIRE(count > 0 && std::wcscmp(entries, L"New=first") == 0 &&
+        std::wcscmp(entries + 10, L"Other=second") == 0 && entries[count] == L'\0');
+    REQUIRE(GetPrivateProfileStringW(L"Outside", L"Keep", L"", value, ARRAYSIZE(value), file.path) == 3 &&
+        std::wcscmp(value, L"yes") == 0);
+    return 0;
+}
+
+int CheckReopenFileAndVolume(const wchar_t* temporaryPath)
+{
+    constexpr DWORD ShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    TemporaryFile source;
+    REQUIRE(GetTempFileNameW(temporaryPath, L"rop", 0, source.path));
+    Handle original, reopened, rejected;
+    original.value = CreateFileW(source.path, GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(original.value != INVALID_HANDLE_VALUE);
+    DWORD count = 0;
+    REQUIRE(WriteFile(original.value, "abcdef", 6, &count, nullptr) && count == 6);
+    rejected.value = ReOpenFile(original.value, GENERIC_READ, FILE_SHARE_READ, 0);
+    REQUIRE(rejected.value == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION);
+    rejected.value = ReOpenFile(original.value, GENERIC_WRITE, ShareAll, 0);
+    REQUIRE(rejected.value == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION);
+
+    reopened.value = ReOpenFile(original.value, GENERIC_READ, ShareAll, 0);
+    REQUIRE(reopened.value != INVALID_HANDLE_VALUE && reopened.value != original.value);
+    LARGE_INTEGER unchanged{}, offset{};
+    REQUIRE(SetFilePointerEx(original.value, offset, &unchanged, FILE_CURRENT) && unchanged.QuadPart == 6);
+    char data[3]{};
+    REQUIRE(ReadFile(reopened.value, data, sizeof(data), &count, nullptr) &&
+        count == sizeof(data) && memcmp(data, "abc", sizeof(data)) == 0);
+    REQUIRE(SetFilePointerEx(original.value, offset, &unchanged, FILE_CURRENT) && unchanged.QuadPart == 6);
+
+    DWORD serial = 0, rootSerial = 0;
+    wchar_t root[MAX_PATH]{};
+    REQUIRE(GetVolumePathNameW(source.path, root, ARRAYSIZE(root)));
+    REQUIRE(GetVolumeInformationW(root, nullptr, 0, &rootSerial, nullptr, nullptr, nullptr, 0));
+    REQUIRE(GetVolumeInformationByHandleW(reopened.value, nullptr, 0, &serial, nullptr, nullptr, nullptr, 0));
+    BY_HANDLE_FILE_INFORMATION info{};
+    REQUIRE(GetFileInformationByHandle(reopened.value, &info) &&
+        info.dwVolumeSerialNumber == serial && serial == rootSerial);
+    ULARGE_INTEGER available{}, capacity{}, freeBytes{};
+    REQUIRE(GetDiskFreeSpaceExW(temporaryPath, &available, &capacity, &freeBytes) &&
+        capacity.QuadPart && available.QuadPart <= capacity.QuadPart && available.QuadPart <= freeBytes.QuadPart);
+    return 0;
+}
+
 int CheckRenameOpenFile(const wchar_t* temporaryPath)
 {
     constexpr DWORD ShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -2672,6 +2754,10 @@ static int RunFileContracts(PWSTR command)
     if (byteRangeLocks) return byteRangeLocks;
     const int renameOpenFile = CheckRenameOpenFile(directory);
     if (renameOpenFile) return renameOpenFile;
+    const int reopenFile = CheckReopenFileAndVolume(directory);
+    if (reopenFile) return reopenFile;
+    const int profile = CheckIniProfiles(directory);
+    if (profile) return profile;
     const int fileMappings = CheckFileMappings(directory);
     if (fileMappings) return fileMappings;
     const int replaceFile = CheckReplaceFile(directory);
@@ -2754,6 +2840,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
             {L"Native read / write / cancel", FileCase<CheckNativeDiskIo>},
             {L"Byte-range locks", FileCase<CheckByteRangeLocks>},
             {L"Live rename", FileCase<CheckRenameOpenFile>},
+            {L"Reopen file and query volume", FileCase<CheckReopenFileAndVolume>},
+            {L"INI profiles and binary values", FileCase<CheckIniProfiles>},
             {L"ANSI copy progress and cancel", FileCase<CheckAnsiFileCopy>},
             {L"File mappings and COW", FileCase<CheckFileMappings>},
             {L"ReplaceFile and backups", FileCase<CheckReplaceFile>},

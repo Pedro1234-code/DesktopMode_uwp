@@ -344,6 +344,58 @@ LSTATUS WINAPI Win32Bridge::Bridge::BridgeRegDeleteTreeA(HKEY key, LPCSTR subKey
     catch (const std::bad_alloc&) { return ERROR_NOT_ENOUGH_MEMORY; }
 }
 
+namespace
+{
+    LSTATUS WINAPI BridgeRegCopyTreeW(HKEY source, LPCWSTR subKey, HKEY destination)
+    {
+        const auto registry = Registry();
+        if (!registry) return ERROR_INVALID_HANDLE;
+        try
+        {
+            DWORD error = ERROR_SUCCESS;
+            registry->CopyTree(source, subKey, destination, &error);
+            return Status(error);
+        }
+        catch (const std::bad_alloc&) { return ERROR_NOT_ENOUGH_MEMORY; }
+    }
+
+    LSTATUS WINAPI BridgeRegCopyTreeA(HKEY source, LPCSTR subKey, HKEY destination)
+    {
+        try
+        {
+            std::wstring wide;
+            if (!ToWide(subKey, &wide)) return ERROR_INVALID_PARAMETER;
+            return BridgeRegCopyTreeW(source, subKey ? wide.c_str() : nullptr, destination);
+        }
+        catch (const std::bad_alloc&) { return ERROR_NOT_ENOUGH_MEMORY; }
+    }
+
+    LSTATUS WINAPI BridgeRegRenameKey(HKEY key, LPCWSTR subKey, LPCWSTR newName)
+    {
+        const auto registry = Registry();
+        if (!registry) return ERROR_INVALID_HANDLE;
+        try
+        {
+            DWORD error = ERROR_SUCCESS;
+            registry->RenameKey(key, subKey, newName, &error);
+            return Status(error);
+        }
+        catch (const std::bad_alloc&) { return ERROR_NOT_ENOUGH_MEMORY; }
+    }
+
+    LSTATUS WINAPI BridgeRegEnumKeyW(HKEY key, DWORD index, LPWSTR name, DWORD characters)
+    {
+        if (!name || !characters) return ERROR_INVALID_PARAMETER;
+        return BridgeRegEnumKeyExW(key, index, name, &characters, nullptr, nullptr, nullptr, nullptr);
+    }
+
+    LSTATUS WINAPI BridgeRegEnumKeyA(HKEY key, DWORD index, LPSTR name, DWORD characters)
+    {
+        if (!name || !characters) return ERROR_INVALID_PARAMETER;
+        return BridgeRegEnumKeyExA(key, index, name, &characters, nullptr, nullptr, nullptr, nullptr);
+    }
+}
+
 LSTATUS WINAPI Win32Bridge::Bridge::BridgeRegEnumKeyExA(HKEY key, DWORD index, LPSTR name,
     LPDWORD characters, LPDWORD reserved, LPSTR keyClass, LPDWORD classLength, PFILETIME written)
 {
@@ -1078,6 +1130,11 @@ ImportResolution Win32Bridge::Bridge::ResolveAdvapi32Import(const ImportedSymbol
     {
         if (_wcsicmp(symbol.name.c_str(), L"regcreatekeyw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegCreateKeyW);
         else if (_wcsicmp(symbol.name.c_str(), L"regdeletekeyw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegDeleteKeyW);
+        else if (_wcsicmp(symbol.name.c_str(), L"regcopytreea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegCopyTreeA);
+        else if (_wcsicmp(symbol.name.c_str(), L"regcopytreew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegCopyTreeW);
+        else if (_wcsicmp(symbol.name.c_str(), L"regrenamekey") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegRenameKey);
+        else if (_wcsicmp(symbol.name.c_str(), L"regenumkeya") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegEnumKeyA);
+        else if (_wcsicmp(symbol.name.c_str(), L"regenumkeyw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegEnumKeyW);
         else if (_wcsicmp(symbol.name.c_str(), L"regsetkeyvaluea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegSetKeyValueA);
         else if (_wcsicmp(symbol.name.c_str(), L"regsetkeyvaluew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegSetKeyValueW);
         else if (_wcsicmp(symbol.name.c_str(), L"regdeletekeyvaluea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegDeleteKeyValueA);

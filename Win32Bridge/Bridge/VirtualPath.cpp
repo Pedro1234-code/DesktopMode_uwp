@@ -139,7 +139,18 @@ bool VirtualPathResolver::Parse(
     // resolve within the bridge's sole virtual C: drive. Keep UNC forms
     // rejected below, including \\?\\UNC\\..., so this never broadens the
     // guest's storage authority.
-    if (input.rfind(L"\\\\?\\", 0) == 0 || input.rfind(L"\\\\.\\", 0) == 0)
+    constexpr size_t volumePathLength = sizeof(GuestVolumeGuidPath) / sizeof(wchar_t) - 1;
+    if (_wcsnicmp(input.c_str(), GuestVolumeGuidPath, volumePathLength) == 0)
+    {
+        input.replace(0, volumePathLength, L"C:\\");
+    }
+    else if (_wcsnicmp(input.c_str(), L"\\\\?\\Volume{", 11) == 0 ||
+        _wcsnicmp(input.c_str(), L"\\\\.\\Volume{", 11) == 0)
+    {
+        SetError(error, L"The volume GUID does not identify the virtual C: drive.");
+        return false;
+    }
+    else if (input.rfind(L"\\\\?\\", 0) == 0 || input.rfind(L"\\\\.\\", 0) == 0)
     {
         input.erase(0, 4);
     }

@@ -619,9 +619,8 @@ BOOL WINAPI BridgeGetBrushOrgEx(HDC dc, LPPOINT origin)
     if (!origin) { BridgeSetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     GuestWindowManager* manager = CurrentManagerOrFail();
     if (!manager || !manager->Gdi().HasDc(FromGuestDc(dc))) return FALSE;
-    const auto manager = CurrentManagerOrFail();
     MiniGdi::BrushPaint paint;
-    if (!manager || !manager->Gdi().GetBrushPaint(FromGuestDc(dc), &paint)) return FALSE;
+    if (!manager->Gdi().GetBrushPaint(FromGuestDc(dc), &paint)) return FALSE;
     *origin = {paint.origin.x, paint.origin.y};
     return TRUE;
 }
@@ -2383,7 +2382,7 @@ BOOL WINAPI BridgeGradientFill(HDC dc, const GuestGradientVertex* vertices,
     for (ULONG index = 0; index < meshCount; ++index)
     {
         if (mode == 2)
-            RasterGraphics::GradientTriangle(surface->Data(), surface->Width(), surface->Height(),
+            RasterGraphics::GradientTriangle(*surface,
                 transform(vertices[triangles[index].first]), transform(vertices[triangles[index].second]),
                 transform(vertices[triangles[index].third]), bounds, visible);
         else
@@ -2394,7 +2393,7 @@ BOOL WINAPI BridgeGradientFill(HDC dc, const GuestGradientVertex* vertices,
             auto vertical = first;
             horizontal.x = second.x;
             vertical.y = second.y;
-            RasterGraphics::GradientRectangle(surface->Data(), surface->Width(), surface->Height(),
+            RasterGraphics::GradientRectangle(*surface,
                 transform(first), transform(horizontal), transform(vertical), transform(second), mode == 0, bounds, visible);
         }
     }
@@ -2446,14 +2445,14 @@ BOOL WINAPI BridgeGdiAlphaBlend(HDC destination, int x, int y, int width, int he
     if (input == output && RasterGraphics::OverlapsRectangle(origin, horizontal, vertical, s0.x, s0.y, sx.x, sy.y))
     { BridgeSetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (clip.Empty() || !constantAlpha) { BridgeSetLastError(ERROR_SUCCESS); return TRUE; }
-    RasterGraphics::Affine(output->Data(), output->Width(), output->Height(),
+    RasterGraphics::Affine(*output,
         origin, horizontal, vertical, clip.Bounds(),
         [&](int targetX, int targetY) { return clip.Contains({ targetX, targetY }); },
         [&](double a, double b, MiniGdi::Color& pixel)
         {
             const int column = (std::min)(sampleWidth - 1, static_cast<int>(a * sampleWidth));
             const int row = (std::min)(sampleHeight - 1, static_cast<int>(b * sampleHeight));
-            const auto sampled = input->Data()[static_cast<size_t>(s0.y + row) * input->Width() + s0.x + column];
+            const auto sampled = *input->PixelAt(s0.x + column, s0.y + row);
             pixel = RasterGraphics::AlphaOver(sampled, pixel, constantAlpha, alphaFormat == 1);
         }, 0.5);
     BridgeSetLastError(ERROR_SUCCESS);
@@ -3075,6 +3074,13 @@ HBITMAP WINAPI BridgeCreateDIBSection(HDC, const BITMAPINFO* information, UINT u
     return bitmap;
 }
 
+BOOL WINAPI BridgeGdiFlush()
+{
+    // MiniGDI writes DIB pixels before returning from each drawing call.
+    // The host's frame queue presents a separate snapshot of that storage.
+    return TRUE;
+}
+
 int WINAPI BridgeSetDIBits(HDC dc, HBITMAP bitmap, UINT start, UINT lines,
     const void* bits, const BITMAPINFO* information, UINT usage)
 {
@@ -3120,6 +3126,24 @@ HBITMAP WINAPI BridgeCreateDIBitmap(HDC dc, const BITMAPINFOHEADER* description,
     }
     BridgeSetLastError(ERROR_SUCCESS);
     return reinterpret_cast<HBITMAP>(ToGuestObject(bitmap));
+}
+
+const std::array<MiniGdi::PaletteEntry, 256>& DibHalftonePalette()
+{
+    static const auto entries = []
+    {
+        std::array<MiniGdi::PaletteEntry, 256> result{};
+        const auto& stock = *MiniGdi::DefaultPalette().entries;
+        std::copy_n(stock.begin(), 10, result.begin());
+        std::copy_n(stock.begin() + 10, 10, result.begin() + 246);
+        for (unsigned index = 10; index < 246; ++index)
+        {
+            result[index] = {static_cast<BYTE>((index & 7) << 5),
+                static_cast<BYTE>((index & 0x38) << 2), static_cast<BYTE>(index & 0xc0), 0};
+        }
+        return result;
+    }();
+    return entries;
 }
 
 int WINAPI BridgeGetDIBits(HDC dc, HBITMAP bitmap, UINT start, UINT lines,
@@ -3231,17 +3255,7 @@ int WINAPI BridgeGetDIBits(HDC dc, HBITMAP bitmap, UINT start, UINT lines,
                 constexpr unsigned ega[] = {0, 1, 2, 3, 4, 5, 6, 12, 7, 13, 14, 15, 16, 17, 18, 19};
                 for (unsigned i = 0; i < colors; ++i) palette[i] = toQuad(defaults[ega[i]]);
             }
-            else
-            {
-                for (unsigned i = 0; i < 10; ++i)
-                {
-                    palette[i] = toQuad(defaults[i]);
-                    palette[246 + i] = toQuad(defaults[10 + i]);
-                }
-                for (unsigned i = 10; i < 246; ++i)
-                    palette[i] = {static_cast<BYTE>(i & 0xc0), static_cast<BYTE>((i & 0x38) << 2),
-                        static_cast<BYTE>((i & 0x07) << 5), 0};
-            }
+            else std::transform(DibHalftonePalette().begin(), DibHalftonePalette().end(), palette, toQuad);
             if (core)
             {
                 BYTE triples[256 * 3]{};
@@ -3675,6 +3689,17 @@ DWORD WINAPI BridgeGetCharacterPlacementW(HDC dc, LPCWSTR text, int count,
     return MAKELONG((std::min)(x, 0xffff), (std::min)(fontMetrics.height, 0xffff));
 }
 
+HPALETTE StoreGuestPalette(std::shared_ptr<const std::vector<MiniGdi::PaletteEntry>> entries)
+{
+    auto value = std::make_shared<MiniGdi::Palette>();
+    value->entries = std::move(entries);
+    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
+    value->handle = ++g_nextPalette;
+    const auto token = value->handle;
+    g_palettes.emplace(token, std::move(value));
+    return reinterpret_cast<HPALETTE>(token);
+}
+
 HPALETTE WINAPI BridgeCreatePalette(const LOGPALETTE* palette)
 {
     WORD header[2]{};
@@ -3686,16 +3711,85 @@ HPALETTE WINAPI BridgeCreatePalette(const LOGPALETTE* palette)
         if (!CopyGuestGdiBytes(entries->data(), reinterpret_cast<const BYTE*>(palette) + sizeof(header),
             entries->size() * sizeof(PALETTEENTRY)))
         { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
-        auto value = std::make_shared<MiniGdi::Palette>();
-        value->entries = std::move(entries);
-        std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
-        value->handle = ++g_nextPalette;
-        const auto token = value->handle;
-        g_palettes.emplace(token, std::move(value));
-        return reinterpret_cast<HPALETTE>(token);
+        return StoreGuestPalette(std::move(entries));
     }
     catch (const std::bad_alloc&)
     { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+}
+
+HPALETTE WINAPI BridgeCreateHalftonePalette(HDC dc)
+{
+    if (dc && !HasValidDc(CurrentManagerOrFail(), dc, nullptr))
+    { BridgeSetLastError(ERROR_INVALID_HANDLE); return nullptr; }
+    try
+    {
+        const auto& entries = DibHalftonePalette();
+        return StoreGuestPalette(std::make_shared<std::vector<MiniGdi::PaletteEntry>>(
+            entries.begin(), entries.end()));
+    }
+    catch (const std::bad_alloc&)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+}
+
+BOOL WINAPI BridgeAnimatePalette(HPALETTE palette, UINT start, UINT count, const PALETTEENTRY* entries)
+{
+    const auto token = reinterpret_cast<ULONG_PTR>(palette);
+    if (token == MiniGdi::DefaultPaletteHandle) return TRUE;
+    if (count && !entries) return FALSE;
+    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
+    const auto found = g_palettes.find(token);
+    if (found == g_palettes.end()) return FALSE;
+    auto& published = found->second->entries;
+    const auto current = std::atomic_load(&published);
+    if (start >= current->size()) return FALSE;
+    const UINT copied = (std::min)(count, static_cast<UINT>(current->size() - start));
+    if (!copied) return TRUE;
+    try
+    {
+        std::vector<MiniGdi::PaletteEntry> captured(copied);
+        if (!CopyGuestGdiBytes(captured.data(), entries, copied * sizeof(PALETTEENTRY)))
+        { BridgeSetLastError(ERROR_NOACCESS); return FALSE; }
+        auto updated = std::make_shared<std::vector<MiniGdi::PaletteEntry>>(*current);
+        for (UINT index = 0; index < copied; ++index)
+        {
+            auto& entry = (*updated)[start + index];
+            if (entry.flags & PC_RESERVED) entry = captured[index];
+        }
+        std::atomic_store(&published, std::shared_ptr<const std::vector<MiniGdi::PaletteEntry>>(std::move(updated)));
+        return TRUE;
+    }
+    catch (const std::bad_alloc&)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+}
+
+UINT WINAPI BridgeGetSystemPaletteEntries(HDC, UINT start, UINT count, LPPALETTEENTRY entries)
+{
+    // A true-color DC has no hardware palette. GDI still fills the static
+    // entries for compatibility and returns zero hardware entries.
+    if (!entries || start >= 256 || !count) return 0;
+    const auto& defaults = *MiniGdi::DefaultPalette().entries;
+    std::array<MiniGdi::PaletteEntry, 256> result{};
+    const UINT copied = (std::min)(count, 256u - start);
+    for (UINT i = 0; i < copied; ++i)
+    {
+        const UINT index = start + i;
+        if (index < 10) result[i] = defaults[index];
+        else if (index >= 246) result[i] = defaults[index - 236];
+    }
+    if (!CopyGuestGdiBytes(entries, result.data(), copied * sizeof(PALETTEENTRY)))
+        BridgeSetLastError(ERROR_NOACCESS);
+    return 0;
+}
+
+UINT WINAPI BridgeGetSystemPaletteUse(HDC dc)
+{
+    const auto manager = CurrentManagerOrFail();
+    return manager && HasValidDc(manager, dc, nullptr) ? SYSPAL_STATIC : SYSPAL_ERROR;
+}
+
+UINT WINAPI BridgeSetSystemPaletteUse(HDC, UINT)
+{
+    return SYSPAL_ERROR; // RC_PALETTE is unavailable on bridge DCs.
 }
 
 std::shared_ptr<const std::vector<MiniGdi::PaletteEntry>> GetGuestPaletteEntries(ULONG_PTR token)

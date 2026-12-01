@@ -80,14 +80,14 @@ bool GuestMessageQueue::Post(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
     posted.pt = position;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        const bool posted = (queueBits & QS_POSTMESSAGE) != 0;
-        const size_t count = posted ? m_postedCount : m_messages.size() - m_postedCount;
+        const bool isPostedMessage = (queueBits & QS_POSTMESSAGE) != 0;
+        const size_t count = isPostedMessage ? m_postedCount : m_messages.size() - m_postedCount;
         if (m_closed || count >= m_maximumMessages)
         {
             return false;
         }
 
-        if (posted) queueBits |= QS_ALLPOSTMESSAGE;
+        if (isPostedMessage) queueBits |= QS_ALLPOSTMESSAGE;
         if (queueBits & QS_HOTKEY)
             m_messages.emplace_front(posted, queueBits);
         else
@@ -95,7 +95,7 @@ bool GuestMessageQueue::Post(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPar
             m_messages.emplace_back(posted, queueBits);
             m_messages.back().allowDoubleClick = allowDoubleClick;
         }
-        if (posted) ++m_postedCount;
+        if (isPostedMessage) ++m_postedCount;
         m_changedBits |= queueBits;
     }
 
@@ -243,6 +243,12 @@ void GuestMessageQueue::Close()
         m_closed = true;
     }
     m_messageAvailable.notify_all();
+}
+
+bool GuestMessageQueue::IsClosed() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_closed;
 }
 
 void GuestMessageQueue::Reset()

@@ -23,27 +23,30 @@ inline MiniGdi::Color GradientColor(double red, double green, double blue)
 // Clip before integer conversion and iteration. Work is bounded by the actual
 // surface even if guest coordinates describe an enormous off-screen shape.
 template<typename Clip, typename Shader>
-inline void Rasterize(MiniGdi::Color* pixels, int width, int height,
+inline void Rasterize(MiniGdi::Surface& surface,
     double left, double top, double right, double bottom,
     const MiniGdi::Rect& bounds, Clip visible, Shader shade)
 {
-    if (!pixels || width <= 0 || height <= 0) return;
+    if (!surface.Data() || surface.Empty()) return;
     left = (std::max)(left, static_cast<double>((std::max)(0, bounds.left)));
     top = (std::max)(top, static_cast<double>((std::max)(0, bounds.top)));
-    right = (std::min)(right, static_cast<double>((std::min)(width, bounds.right)));
-    bottom = (std::min)(bottom, static_cast<double>((std::min)(height, bounds.bottom)));
+    right = (std::min)(right, static_cast<double>((std::min)(surface.Width(), bounds.right)));
+    bottom = (std::min)(bottom, static_cast<double>((std::min)(surface.Height(), bounds.bottom)));
     if (!(left < right && top < bottom)) return;
     const int startX = static_cast<int>(std::ceil(left));
     const int startY = static_cast<int>(std::ceil(top));
     const int endX = static_cast<int>(std::ceil(right));
     const int endY = static_cast<int>(std::ceil(bottom));
     for (int y = startY; y < endY; ++y)
+    {
+        auto* row = surface.PixelAt(0, y);
         for (int x = startX; x < endX; ++x)
-            if (visible(x, y)) shade(x, y, pixels[static_cast<size_t>(y) * width + x]);
+            if (visible(x, y)) shade(x, y, row[x]);
+    }
 }
 
 template<typename Clip, typename Shader>
-inline bool Affine(MiniGdi::Color* pixels, int width, int height,
+inline bool Affine(MiniGdi::Surface& surface,
     const Vertex& origin, const Vertex& horizontal, const Vertex& vertical,
     const MiniGdi::Rect& bounds, Clip visible, Shader shade, double sampleOffset = 0.0)
 {
@@ -53,7 +56,7 @@ inline bool Affine(MiniGdi::Color* pixels, int width, int height,
     if (!std::isfinite(determinant) || std::abs(determinant) < 1.0e-12) return false;
     const double fourthX = horizontal.x + vertical.x - origin.x;
     const double fourthY = horizontal.y + vertical.y - origin.y;
-    Rasterize(pixels, width, height,
+    Rasterize(surface,
         (std::min)({origin.x, horizontal.x, vertical.x, fourthX}) - 0.5,
         (std::min)({origin.y, horizontal.y, vertical.y, fourthY}) - 0.5,
         (std::max)({origin.x, horizontal.x, vertical.x, fourthX}) - 0.5,
@@ -73,11 +76,11 @@ inline bool Affine(MiniGdi::Color* pixels, int width, int height,
 }
 
 template<typename Clip>
-inline void GradientRectangle(MiniGdi::Color* pixels, int width, int height,
+inline void GradientRectangle(MiniGdi::Surface& surface,
     const Vertex& origin, const Vertex& horizontal, const Vertex& vertical,
     const Vertex& endColor, bool horizontalGradient, const MiniGdi::Rect& bounds, Clip visible)
 {
-    Affine(pixels, width, height, origin, horizontal, vertical, bounds, visible,
+    Affine(surface, origin, horizontal, vertical, bounds, visible,
         [&](double a, double b, MiniGdi::Color& destination)
         {
             const double position = horizontalGradient ? a : b;
@@ -88,7 +91,7 @@ inline void GradientRectangle(MiniGdi::Color* pixels, int width, int height,
 }
 
 template<typename Clip>
-inline void GradientTriangle(MiniGdi::Color* pixels, int width, int height,
+inline void GradientTriangle(MiniGdi::Surface& surface,
     const Vertex& first, const Vertex& second, const Vertex& third,
     const MiniGdi::Rect& bounds, Clip visible)
 {
@@ -96,7 +99,7 @@ inline void GradientTriangle(MiniGdi::Color* pixels, int width, int height,
     const double vx = third.x - first.x, vy = third.y - first.y;
     const double determinant = ux * vy - uy * vx;
     if (!std::isfinite(determinant) || std::abs(determinant) < 1.0e-12) return;
-    Rasterize(pixels, width, height,
+    Rasterize(surface,
         (std::min)({first.x, second.x, third.x}), (std::min)({first.y, second.y, third.y}),
         (std::max)({first.x, second.x, third.x}), (std::max)({first.y, second.y, third.y}), bounds, visible,
         [&](int x, int y, MiniGdi::Color& destination)

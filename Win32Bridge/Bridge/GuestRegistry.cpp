@@ -89,7 +89,7 @@ struct GuestRegistryContext::SharedState
 {
     std::shared_ptr<GuestStorageContext> storage;
     std::mutex lock;
-    std::unordered_map<std::wstring, Key> keys;
+    KeyTable keys;
     std::unordered_map<ULONG_PTR, Handle> handles;
     std::vector<Notification> notifications;
     ULONGLONG nextNotification = 1;
@@ -308,12 +308,14 @@ bool GuestRegistryContext::SaveHiveLocked(const Hive& hive, DWORD* error) const
 {
     std::vector<const Key*> keys;
     for (const auto& entry : m_shared->keys) if (IsPathOrChild(entry.first, hive.root)) keys.push_back(&entry.second);
+    if (keys.size() > MaxKeys) { SetError(error, ERROR_FILE_TOO_LARGE); return false; }
     std::sort(keys.begin(), keys.end(), [](const Key* a, const Key* b) { return a->path < b->path; });
     std::vector<BYTE> bytes(std::begin(Magic), std::end(Magic));
     Append<DWORD>(&bytes, FormatVersion); Append<DWORD>(&bytes, static_cast<DWORD>(keys.size()));
     const size_t rootLength = wcslen(hive.root);
     for (const Key* key : keys)
     {
+        if (key->values.size() > MaxValues) { SetError(error, ERROR_FILE_TOO_LARGE); return false; }
         AppendString(&bytes, key->path == hive.root ? L"" : key->path.substr(rootLength + 1));
         AppendString(&bytes, key->displayPath.size() > rootLength ? key->displayPath.substr(rootLength + 1) : L"");
         std::vector<const Value*> values;
@@ -752,6 +754,149 @@ bool GuestRegistryContext::DeleteTree(HKEY parent, LPCWSTR subKey, DWORD* error)
             (previousValues.empty() ? 0 : REG_NOTIFY_CHANGE_LAST_SET);
         if (changes) PublishNotificationLocked(path, changes);
     }
+    SetError(error, ERROR_SUCCESS);
+    return true;
+}
+
+bool GuestRegistryContext::CommitTreeLocked(const Hive& hive, KeyTable changes,
+    const std::vector<std::wstring>& removals, DWORD* error)
+{
+    auto& keys = m_shared->keys;
+    KeyTable original;
+    std::vector<std::wstring> installed;
+    installed.reserve(changes.size());
+    for (const auto& entry : changes) installed.push_back(entry.first);
+    original.reserve(removals.size() + changes.size());
+    keys.reserve(keys.size() + changes.size());
+
+    const auto remember = [&](const std::wstring& path)
+    {
+        auto node = keys.extract(path);
+        if (!node.empty()) original.insert(std::move(node));
+    };
+    for (const auto& path : removals) remember(path);
+    for (const auto& path : installed) remember(path);
+    keys.merge(changes);
+    const auto rollback = [&]()
+    {
+        for (const auto& path : installed) keys.erase(path);
+        keys.merge(original);
+    };
+    try
+    {
+        if (SaveHiveLocked(hive, error)) return true;
+    }
+    catch (...)
+    {
+        rollback();
+        throw;
+    }
+    rollback();
+    return false;
+}
+
+bool GuestRegistryContext::CopyTree(HKEY source, LPCWSTR subKey, HKEY destination, DWORD* error)
+{
+    std::lock_guard<std::mutex> guard(m_shared->lock);
+    if (!EnsureInitializedLocked(error)) return false;
+    std::wstring from, to;
+    REGSAM sourceAccess = 0, destinationAccess = 0;
+    if (!ComposePathLocked(source, subKey, &from, nullptr, &sourceAccess, error) ||
+        !ResolveLocked(destination, &to, &destinationAccess, error)) return false;
+    const auto sourceKey = m_shared->keys.find(from);
+    const auto destinationKey = m_shared->keys.find(to);
+    if (sourceKey == m_shared->keys.end() || destinationKey == m_shared->keys.end())
+    { SetError(error, ERROR_FILE_NOT_FOUND); return false; }
+    const auto hive = HiveForPath(to);
+    const REGSAM required = KEY_CREATE_SUB_KEY | (sourceKey->second.values.empty() ? 0 : KEY_SET_VALUE);
+    if (!hive || !HasAccess(sourceAccess, KEY_READ) || !HasAccess(destinationAccess, required))
+    { SetError(error, ERROR_ACCESS_DENIED); return false; }
+    if (from == to) { SetError(error, ERROR_SUCCESS); return true; }
+    if (IsPathOrChild(to, from)) { SetError(error, ERROR_INVALID_PARAMETER); return false; }
+
+    KeyTable changes;
+    std::vector<std::pair<std::wstring, DWORD>> notifications;
+    const auto& displayRoot = NormalizePath(destinationKey->second.displayPath) == to
+        ? destinationKey->second.displayPath : to;
+    for (const auto& entry : m_shared->keys)
+    {
+        if (!IsPathOrChild(entry.first, from)) continue;
+        const std::wstring target = to + entry.first.substr(from.size());
+        if (target.size() > MaxNameChars) { SetError(error, ERROR_FILENAME_EXCED_RANGE); return false; }
+        const auto current = m_shared->keys.find(target);
+        const auto& originalDisplay = NormalizePath(entry.second.displayPath) == entry.first
+            ? entry.second.displayPath : entry.first;
+        Key copy = current == m_shared->keys.end()
+            ? Key{target, displayRoot + originalDisplay.substr(from.size()), {}}
+            : current->second;
+        for (const auto& value : entry.second.values) copy.values[value.first] = value.second;
+        if (current == m_shared->keys.end())
+            notifications.emplace_back(target.substr(0, target.find_last_of(L'\\')), REG_NOTIFY_CHANGE_NAME);
+        if (!entry.second.values.empty()) notifications.emplace_back(target, REG_NOTIFY_CHANGE_LAST_SET);
+        if (current == m_shared->keys.end() || !entry.second.values.empty())
+            changes.emplace(target, std::move(copy));
+    }
+    if (!changes.empty() && !CommitTreeLocked(*hive, std::move(changes), {}, error)) return false;
+    for (const auto& change : notifications) PublishNotificationLocked(change.first, change.second);
+    SetError(error, ERROR_SUCCESS);
+    return true;
+}
+
+bool GuestRegistryContext::RenameKey(HKEY key, LPCWSTR subKey, LPCWSTR newName, DWORD* error)
+{
+    if (!newName || !*newName || wcspbrk(newName, L"\\/"))
+    { SetError(error, ERROR_INVALID_PARAMETER); return false; }
+    std::lock_guard<std::mutex> guard(m_shared->lock);
+    if (!EnsureInitializedLocked(error)) return false;
+    std::wstring from;
+    REGSAM access = 0;
+    if (!ComposePathLocked(key, subKey, &from, nullptr, &access, error)) return false;
+    const auto hive = HiveForPath(from);
+    if (!hive || from == hive->root || !HasAccess(access, KEY_WRITE))
+    { SetError(error, ERROR_ACCESS_DENIED); return false; }
+    const auto source = m_shared->keys.find(from);
+    if (source == m_shared->keys.end()) { SetError(error, ERROR_FILE_NOT_FOUND); return false; }
+    const auto separator = from.find_last_of(L'\\');
+    const auto parent = from.substr(0, separator);
+    const auto target = from.substr(0, separator + 1) + Normalize(newName);
+    if (target != from && m_shared->keys.count(target))
+    { SetError(error, ERROR_ALREADY_EXISTS); return false; }
+    const auto& sourceDisplay = NormalizePath(source->second.displayPath) == from
+        ? source->second.displayPath : from;
+    const auto display = sourceDisplay.substr(0, separator + 1) + newName;
+
+    KeyTable changes;
+    std::vector<std::wstring> removals;
+    for (const auto& entry : m_shared->keys)
+    {
+        if (!IsPathOrChild(entry.first, from)) continue;
+        auto changed = entry.second;
+        changed.path = target + entry.first.substr(from.size());
+        if (changed.path.size() > MaxNameChars)
+        { SetError(error, ERROR_FILENAME_EXCED_RANGE); return false; }
+        const auto& originalDisplay = NormalizePath(entry.second.displayPath) == entry.first
+            ? entry.second.displayPath : entry.first;
+        changed.displayPath = display + originalDisplay.substr(from.size());
+        auto path = changed.path;
+        changes.emplace(std::move(path), std::move(changed));
+        if (target != from) removals.push_back(entry.first);
+    }
+    std::vector<std::pair<std::wstring*, std::wstring>> renamedReferences;
+    if (target != from)
+    {
+        for (auto& entry : m_shared->handles)
+        {
+            auto& handle = entry.second;
+            if (!handle.deleted && IsPathOrChild(handle.path, from))
+                renamedReferences.emplace_back(&handle.path, target + handle.path.substr(from.size()));
+        }
+        for (auto& notification : m_shared->notifications)
+            if (IsPathOrChild(notification.path, from))
+                renamedReferences.emplace_back(&notification.path, target + notification.path.substr(from.size()));
+    }
+    if (!CommitTreeLocked(*hive, std::move(changes), removals, error)) return false;
+    for (auto& reference : renamedReferences) reference.first->swap(reference.second);
+    PublishNotificationLocked(parent, REG_NOTIFY_CHANGE_NAME);
     SetError(error, ERROR_SUCCESS);
     return true;
 }

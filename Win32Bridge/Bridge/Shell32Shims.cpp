@@ -90,10 +90,7 @@ namespace
     constexpr UINT ShellFileRename = 0x0004;
     constexpr WORD VirtualPidlMagic = 0x4257; // "WB", bridge-owned PIDL.
     constexpr int CsidlDesktop = 0x0000;
-    constexpr int CsidlPersonal = 0x0005;
     constexpr int CsidlDrives = 0x0011;
-    constexpr int CsidlAppData = 0x001a;
-    constexpr int CsidlLocalAppData = 0x001c;
     constexpr UINT ShgfiIcon = 0x00000100;
     constexpr UINT ShgfiSysIconIndex = 0x00004000;
     constexpr UINT ShgfiSmallIcon = 0x00000001;
@@ -160,23 +157,6 @@ namespace
         VirtualShellNode node;
         wchar_t path[MAX_PATH];
     };
-
-    const wchar_t* VirtualSpecialFolderPath(int folder)
-    {
-        switch (folder & 0xff)
-        {
-        case CsidlDesktop:
-        case CsidlDrives:
-            return L"C:\\";
-        case CsidlAppData:
-            return L"C:\\Users\\Default\\AppData\\Roaming";
-        case CsidlLocalAppData:
-            return L"C:\\Users\\Default\\AppData\\Local";
-        case CsidlPersonal:
-        default:
-            return L"C:\\Users\\Default\\Documents";
-        }
-    }
 
     PVOID CreateVirtualPidl(VirtualShellNode node, const wchar_t* path)
     {
@@ -1456,21 +1436,18 @@ HRESULT WINAPI Win32Bridge::Bridge::BridgeSHGetSpecialFolderLocation(HWND, int f
         return E_INVALIDARG;
     }
     VirtualShellNode node = VirtualShellNode::Directory;
-    const wchar_t* path = VirtualSpecialFolderPath(folder);
+    wchar_t path[MAX_PATH]{};
     switch (folder & 0xff)
     {
     case CsidlDesktop:
         node = VirtualShellNode::Desktop;
-        path = L"";
         break;
     case CsidlDrives:
         node = VirtualShellNode::Computer;
-        path = L"";
         break;
     default:
-        // Known special folders are namespace directories even when an app
-        // has not created their backing LocalStorage folder yet.
-        node = VirtualShellNode::Directory;
+        const HRESULT status = BridgeSHGetFolderPathW(nullptr, folder, nullptr, 0, path);
+        if (FAILED(status)) { *itemIdList = nullptr; return status; }
         break;
     }
     *itemIdList = CreateVirtualPidl(node, path);
@@ -1481,12 +1458,10 @@ HRESULT WINAPI Win32Bridge::Bridge::BridgeSHGetSpecialFolderLocation(HWND, int f
     RuntimeDiagnostics::Record(L"SHELL: SHGetSpecialFolderLocation returned a typed bridge PIDL.");
     return S_OK;
 }
-BOOL WINAPI Win32Bridge::Bridge::BridgeSHGetSpecialFolderPathW(HWND, LPWSTR path, int folder, BOOL)
+BOOL WINAPI Win32Bridge::Bridge::BridgeSHGetSpecialFolderPathW(HWND owner, LPWSTR path, int folder, BOOL create)
 {
-    if (!path) return FALSE;
-    wcscpy_s(path, MAX_PATH, VirtualSpecialFolderPath(folder));
-    RuntimeDiagnostics::Record(L"SHELL: SHGetSpecialFolderPathW returned a virtual path.");
-    return TRUE;
+    constexpr int createFlag = 0x8000;
+    return SUCCEEDED(BridgeSHGetFolderPathW(owner, folder | (create ? createFlag : 0), nullptr, 0, path));
 }
 int WINAPI Win32Bridge::Bridge::BridgeSHFileOperationW(PVOID operation)
 {
@@ -1631,14 +1606,10 @@ HINSTANCE WINAPI Win32Bridge::Bridge::BridgeShellExecuteW(
     return request.resultInstance;
 }
 
-HRESULT WINAPI Win32Bridge::Bridge::BridgeSHGetFolderPathW(
-    HWND, int folder, HANDLE, DWORD, LPWSTR path)
+namespace
 {
-    if (!path) return E_INVALIDARG;
-    // CSIDL_FLAG_* values occupy the high bits; the low byte identifies the
-    // folder. All paths belong to the guest namespace and never expose host
-    // profile or system directories.
-    const int identifier = folder & 0xff;
+const wchar_t* DefaultFolderPath(int identifier)
+{
     const wchar_t* value = nullptr;
     switch (identifier)
     {
@@ -1706,13 +1677,321 @@ HRESULT WINAPI Win32Bridge::Bridge::BridgeSHGetFolderPathW(
         value = L"C:\\Users\\Public\\Pictures"; break;
     case 55: // CSIDL_COMMON_VIDEO
         value = L"C:\\Users\\Public\\Videos"; break;
+    case 21: // CSIDL_TEMPLATES
+        value = L"C:\\Users\\Default\\AppData\\Roaming\\Microsoft\\Windows\\Templates"; break;
+    case 45: // CSIDL_COMMON_TEMPLATES
+        value = L"C:\\ProgramData\\Microsoft\\Windows\\Templates"; break;
+    case 47: // CSIDL_COMMON_ADMINTOOLS
+        value = L"C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Administrative Tools"; break;
+    case 48: // CSIDL_ADMINTOOLS
+        value = L"C:\\Users\\Default\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Administrative Tools"; break;
     default:
-        path[0] = L'\0';
-        return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+        break;
     }
+    return value;
+}
+
+constexpr DWORD FolderCreate = 0x8000;
+constexpr DWORD FolderDontVerify = 0x4000;
+constexpr DWORD FolderAliasOnly = 0x80000000;
+
+HRESULT VerifyGuestFolder(LPCWSTR path, DWORD flags)
+{
+    using namespace Win32Bridge::Bridge;
+    if (flags & FolderAliasOnly) return E_NOTIMPL;
+    if ((flags & (FolderCreate | FolderDontVerify)) == FolderDontVerify) return S_OK;
+    DWORD attributes = BridgeGetFileAttributesW(path);
+    if (attributes == INVALID_FILE_ATTRIBUTES && (flags & FolderCreate))
+    {
+        if (BridgeCreateDirectoryW(path, nullptr)) return S_OK;
+        const auto error = BridgeGetLastError();
+        if (error != ERROR_ALREADY_EXISTS) return HRESULT_FROM_WIN32(error);
+        // Another caller may have created it since the first lookup.
+        attributes = BridgeGetFileAttributesW(path);
+    }
+    if (attributes == INVALID_FILE_ATTRIBUTES) return HRESULT_FROM_WIN32(BridgeGetLastError());
+    return attributes & FILE_ATTRIBUTE_DIRECTORY ? S_OK : HRESULT_FROM_WIN32(ERROR_DIRECTORY);
+}
+
+bool SupportedFolderToken(HANDLE token)
+{
+    return !token || token == INVALID_HANDLE_VALUE;
+}
+
+bool ShellPathToAnsi(LPCWSTR path, LPSTR output)
+{
+    if (!output) return false;
+    output[0] = '\0';
+    return WideCharToMultiByte(Win32Bridge::Bridge::BridgeGetACP(), 0,
+        path, -1, output, MAX_PATH, nullptr, nullptr) != 0;
+}
+
+bool ShellPathToWide(LPCSTR path, wchar_t (&output)[MAX_PATH])
+{
+    return !path || MultiByteToWideChar(Win32Bridge::Bridge::BridgeGetACP(), 0,
+        path, -1, output, MAX_PATH) != 0;
+}
+
+HRESULT WINAPI BridgeSHGetFolderPathAndSubDirW(
+    HWND, int folder, HANDLE token, DWORD type, LPCWSTR subdir, LPWSTR path)
+{
+    if (!path) return E_INVALIDARG;
+    path[0] = L'\0';
+    if (type > 1) return E_INVALIDARG;
+    if (!SupportedFolderToken(token)) return E_NOTIMPL;
+    const auto* base = DefaultFolderPath(folder & 0xff);
+    if (!base) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    wchar_t full[MAX_PATH]{};
+    LPCWSTR value = base;
+    if (subdir && *subdir)
+    {
+        if (*subdir == L'\\' || *subdir == L'/' || wcschr(subdir, L':')) return E_INVALIDARG;
+        try
+        {
+            const auto combined = JoinGuestPath(base, subdir);
+            const DWORD length = Win32Bridge::Bridge::BridgeGetFullPathNameW(combined.c_str(), MAX_PATH, full, nullptr);
+            if (!length) return HRESULT_FROM_WIN32(Win32Bridge::Bridge::BridgeGetLastError());
+            if (length >= MAX_PATH) return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+            const auto prefixLength = wcslen(base);
+            if (_wcsnicmp(full, base, prefixLength) != 0 ||
+                (full[prefixLength] && full[prefixLength] != L'\\')) return E_INVALIDARG;
+            value = full;
+        }
+        catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+    }
+    const HRESULT status = VerifyGuestFolder(value, static_cast<DWORD>(folder) & 0xffffu);
+    if (FAILED(status)) return status;
     wcscpy_s(path, MAX_PATH, value);
     return S_OK;
 }
+
+HRESULT WINAPI BridgeSHGetFolderPathAndSubDirA(
+    HWND owner, int folder, HANDLE token, DWORD type, LPCSTR subdir, LPSTR path)
+{
+    if (!path) return E_INVALIDARG;
+    path[0] = '\0';
+    wchar_t subdirWide[MAX_PATH]{}, wide[MAX_PATH]{};
+    if (!ShellPathToWide(subdir, subdirWide)) return HRESULT_FROM_WIN32(GetLastError());
+    const HRESULT status = BridgeSHGetFolderPathAndSubDirW(owner, folder, token, type, subdirWide, wide);
+    if (FAILED(status)) return status;
+    return ShellPathToAnsi(wide, path) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+}
+
+HRESULT WINAPI BridgeSHGetFolderPathA(HWND owner, int folder, HANDLE token, DWORD type, LPSTR path)
+{
+    return BridgeSHGetFolderPathAndSubDirA(owner, folder, token, type, nullptr, path);
+}
+}
+
+HRESULT WINAPI Win32Bridge::Bridge::BridgeSHGetFolderPathW(HWND owner, int folder, HANDLE token, DWORD type, LPWSTR path)
+{
+    return BridgeSHGetFolderPathAndSubDirW(owner, folder, token, type, nullptr, path);
+}
+
+namespace
+{
+struct KnownGuestFolder
+{
+    GUID id;
+    int csidl;
+    LPCWSTR path;
+};
+
+const KnownGuestFolder* FindKnownGuestFolder(REFGUID id)
+{
+    // NT 6.1 folder IDs with a backing directory or namespace node in the guest.
+    static constexpr KnownGuestFolder folders[] = {
+        {{0xb4bfcc3a, 0xdb2c, 0x424c, {0xb0, 0x29, 0x7f, 0xe9, 0x9a, 0x87, 0xc6, 0x41}}, 16, nullptr}, // Desktop
+        {{0xfdd39ad0, 0x238f, 0x46af, {0xad, 0xb4, 0x6c, 0x85, 0x48, 0x03, 0x69, 0xc7}}, 5, nullptr}, // Documents
+        {{0x374de290, 0x123f, 0x4565, {0x91, 0x64, 0x39, 0xc4, 0x92, 0x5e, 0x46, 0x7b}}, -1, L"C:\\Users\\Default\\Downloads"}, // Downloads
+        {{0xa77f5d77, 0x2e2b, 0x44c3, {0xa6, 0xa2, 0xab, 0xa6, 0x01, 0x05, 0x4a, 0x51}}, 2, nullptr}, // Programs
+        {{0x0139d44e, 0x6afe, 0x49f2, {0x86, 0x90, 0x3d, 0xaf, 0xca, 0xe6, 0xff, 0xb8}}, 23, nullptr}, // CommonPrograms
+        {{0x82a5ea35, 0xd9cd, 0x47c5, {0x96, 0x29, 0xe1, 0x5d, 0x2f, 0x71, 0x4e, 0x6e}}, 24, nullptr}, // CommonStartup
+        {{0x625b53c3, 0xab48, 0x4ec1, {0xba, 0x1f, 0xa1, 0xef, 0x41, 0x46, 0xfc, 0x19}}, 11, nullptr}, // StartMenu
+        {{0xa4115719, 0xd62e, 0x491d, {0xaa, 0x7c, 0xe7, 0x4b, 0x8b, 0xe3, 0xb0, 0x67}}, 22, nullptr}, // CommonStartMenu
+        {{0x3eb685db, 0x65f9, 0x4cf6, {0xa0, 0x3a, 0xe3, 0xef, 0x65, 0x72, 0x9f, 0x3d}}, 26, nullptr}, // RoamingAppData
+        {{0xf1b32785, 0x6fba, 0x4fcf, {0x9d, 0x55, 0x7b, 0x8e, 0x7f, 0x15, 0x70, 0x91}}, 28, nullptr}, // LocalAppData
+        {{0xa520a1a4, 0x1780, 0x4ff6, {0xbd, 0x18, 0x16, 0x73, 0x43, 0xc5, 0xaf, 0x16}}, -1, L"C:\\Users\\Default\\AppData\\LocalLow"}, // LocalAppDataLow
+        {{0x62ab5d82, 0xfdc1, 0x4dc3, {0xa9, 0xdd, 0x07, 0x0d, 0x1d, 0x49, 0x5d, 0x97}}, 35, nullptr}, // ProgramData
+        {{0x905e63b6, 0xc1bf, 0x494e, {0xb2, 0x9c, 0x65, 0xb7, 0x32, 0xd3, 0xd2, 0x1a}}, 38, nullptr}, // ProgramFiles
+        {{0x6d809377, 0x6af0, 0x444b, {0x89, 0x57, 0xa3, 0x77, 0x3f, 0x02, 0x20, 0x0e}}, 38, nullptr}, // ProgramFilesX64
+        {{0x7c5a40ef, 0xa0fb, 0x4bfc, {0x87, 0x4a, 0xc0, 0xf2, 0xe0, 0xb9, 0xfa, 0x8e}}, 42, nullptr}, // ProgramFilesX86
+        {{0xf7f1ed05, 0x9f6d, 0x47a2, {0xaa, 0xae, 0x29, 0xd3, 0x17, 0xc6, 0xf0, 0x66}}, 43, nullptr}, // ProgramFilesCommon
+        {{0x6365d5a7, 0x0f0d, 0x45e5, {0x87, 0xf6, 0x0d, 0xa5, 0x6b, 0x6a, 0x4f, 0x7d}}, 43, nullptr}, // ProgramFilesCommonX64
+        {{0xde974d24, 0xd9c6, 0x4d3e, {0xbf, 0x91, 0xf4, 0x45, 0x51, 0x20, 0xb9, 0x17}}, 44, nullptr}, // ProgramFilesCommonX86
+        {{0x5e6c858f, 0x0e22, 0x4760, {0x9a, 0xfe, 0xea, 0x33, 0x17, 0xb6, 0x71, 0x73}}, 40, nullptr}, // Profile
+        {{0xf38bf404, 0x1d43, 0x42f2, {0x93, 0x05, 0x67, 0xde, 0x0b, 0x28, 0xfc, 0x23}}, 36, nullptr}, // Windows
+        {{0x1ac14e77, 0x02e7, 0x4e5d, {0xb7, 0x44, 0x2e, 0xb1, 0xae, 0x51, 0x98, 0xb7}}, 37, nullptr}, // System
+        {{0xd65231b0, 0xb2f1, 0x4857, {0xa4, 0xce, 0xa8, 0xe7, 0xc6, 0xea, 0x7d, 0x27}}, 41, nullptr}, // SystemX86
+        {{0x33e28130, 0x4e1e, 0x4676, {0x83, 0x5a, 0x98, 0x39, 0x5c, 0x3b, 0xc3, 0xbb}}, 39, nullptr}, // Pictures
+        {{0x4bd8d571, 0x6d19, 0x48d3, {0xbe, 0x97, 0x42, 0x22, 0x20, 0x08, 0x0e, 0x43}}, 13, nullptr}, // Music
+        {{0x18989b1d, 0x99b5, 0x455b, {0x84, 0x1c, 0xab, 0x7c, 0x74, 0xe4, 0xdd, 0xfc}}, 14, nullptr}, // Videos
+        {{0xdfdf76a2, 0xc82a, 0x4d63, {0x90, 0x6a, 0x56, 0x44, 0xac, 0x45, 0x73, 0x85}}, -1, L"C:\\Users\\Public"}, // Public
+        {{0x0ac0837c, 0xbbf8, 0x452a, {0x85, 0x0d, 0x79, 0xd0, 0x8e, 0x66, 0x7c, 0xa7}}, 17, nullptr}, // ComputerFolder
+        {{0xb97d20bb, 0xf46a, 0x4c97, {0xba, 0x10, 0x5e, 0x36, 0x08, 0x43, 0x08, 0x54}}, 7, nullptr}, // Startup
+        {{0xfd228cb7, 0xae11, 0x4ae3, {0x86, 0x4c, 0x16, 0xf3, 0x91, 0x0a, 0xb8, 0xfe}}, 20, nullptr}, // Fonts
+        {{0x1777f761, 0x68ad, 0x4d8a, {0x87, 0xbd, 0x30, 0xb7, 0x59, 0xfa, 0x33, 0xdd}}, 6, nullptr}, // Favorites
+        {{0xae50c081, 0xebd2, 0x438a, {0x86, 0x55, 0x8a, 0x09, 0x2e, 0x34, 0x98, 0x7a}}, 8, nullptr}, // Recent
+        {{0x8983036c, 0x27c0, 0x404b, {0x8f, 0x08, 0x10, 0x2d, 0x10, 0xdc, 0xfd, 0x74}}, 9, nullptr}, // SendTo
+        {{0xa63293e8, 0x664e, 0x48db, {0xa0, 0x79, 0xdf, 0x75, 0x9e, 0x05, 0x09, 0xf7}}, 21, nullptr}, // Templates
+        {{0xb94237e7, 0x57ac, 0x4347, {0x91, 0x51, 0xb0, 0x8c, 0x6c, 0x32, 0xd1, 0xf7}}, 45, nullptr}, // CommonTemplates
+        {{0xc4aa340d, 0xf20f, 0x4863, {0xaf, 0xef, 0xf8, 0x7e, 0xf2, 0xe6, 0xba, 0x25}}, 25, nullptr}, // PublicDesktop
+        {{0xed4824af, 0xdce4, 0x45a8, {0x81, 0xe2, 0xfc, 0x79, 0x65, 0x08, 0x36, 0x34}}, 46, nullptr}, // PublicDocuments
+        {{0x3214fab5, 0x9757, 0x4298, {0xbb, 0x61, 0x92, 0xa9, 0xde, 0xaa, 0x44, 0xff}}, 53, nullptr}, // PublicMusic
+        {{0xb6ebfb86, 0x6907, 0x413c, {0x9a, 0xf7, 0x4f, 0xc2, 0xab, 0xf0, 0x7c, 0xc5}}, 54, nullptr}, // PublicPictures
+        {{0x2400183a, 0x6185, 0x49fb, {0xa2, 0xd8, 0x4a, 0x39, 0x2a, 0x60, 0x2b, 0xa3}}, 55, nullptr}, // PublicVideos
+        {{0x724ef170, 0xa42d, 0x4fef, {0x9f, 0x26, 0xb6, 0x0e, 0x84, 0x6f, 0xba, 0x4f}}, 48, nullptr}, // AdminTools
+        {{0xd0384e7d, 0xbac3, 0x4797, {0x8f, 0x14, 0xcb, 0xa2, 0x29, 0xb3, 0x92, 0xb5}}, 47, nullptr}, // CommonAdminTools
+        {{0x352481e8, 0x33be, 0x4251, {0xba, 0x85, 0x60, 0x07, 0xca, 0xed, 0xcf, 0x9d}}, 32, nullptr}, // InternetCache
+        {{0xd9dc8a3b, 0xb784, 0x432e, {0xa7, 0x81, 0x5a, 0x11, 0x30, 0xa7, 0x59, 0x63}}, 34, nullptr}, // History
+    };
+    for (const auto& folder : folders)
+        if (IsEqualGUID(id, folder.id)) return &folder;
+    return nullptr;
+}
+
+HRESULT ResolveKnownGuestFolder(REFGUID id, DWORD flags, HANDLE token, LPCWSTR* path)
+{
+    if (!SupportedFolderToken(token)) return E_NOTIMPL;
+    const auto* folder = FindKnownGuestFolder(id);
+    if (!folder) return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    *path = folder->path ? folder->path : DefaultFolderPath(folder->csidl);
+    return *path ? VerifyGuestFolder(*path, flags) : E_FAIL;
+}
+
+HRESULT WINAPI BridgeSHGetKnownFolderPath(REFGUID id, DWORD flags, HANDLE token, PWSTR* path)
+{
+    if (!path) return E_INVALIDARG;
+    *path = nullptr;
+    LPCWSTR value = nullptr;
+    const HRESULT status = ResolveKnownGuestFolder(id, flags, token, &value);
+    if (FAILED(status)) return status;
+    const size_t bytes = (wcslen(value) + 1) * sizeof(wchar_t);
+    *path = static_cast<PWSTR>(Win32Bridge::Bridge::BridgeCoTaskMemAlloc(bytes));
+    if (!*path) return E_OUTOFMEMORY;
+    memcpy(*path, value, bytes);
+    return S_OK;
+}
+
+HRESULT WINAPI BridgeSHGetFolderPathEx(REFGUID id, DWORD flags, HANDLE token, LPWSTR path, UINT count)
+{
+    if (!path || !count) return E_INVALIDARG;
+    path[0] = L'\0';
+    LPCWSTR value = nullptr;
+    const HRESULT status = ResolveKnownGuestFolder(id, flags, token, &value);
+    if (FAILED(status)) return status;
+    if (wcslen(value) >= count) return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
+    wcscpy_s(path, count, value);
+    return S_OK;
+}
+
+HRESULT WINAPI BridgeSHGetKnownFolderIDList(REFGUID id, DWORD flags, HANDLE token, PVOID* item)
+{
+    if (!item) return E_INVALIDARG;
+    *item = nullptr;
+    if (!SupportedFolderToken(token) || (flags & FolderAliasOnly)) return E_NOTIMPL;
+    const auto* folder = FindKnownGuestFolder(id);
+    if (folder && folder->csidl == 17) // CSIDL_DRIVES
+        *item = CreateVirtualPidl(VirtualShellNode::Computer, L"");
+    else
+    {
+        LPCWSTR path = nullptr;
+        const HRESULT status = ResolveKnownGuestFolder(id, flags, token, &path);
+        if (FAILED(status)) return status;
+        *item = CreateVirtualPidl(VirtualShellNode::Directory, path);
+    }
+    return *item ? S_OK : E_OUTOFMEMORY;
+}
+
+HRESULT WINAPI BridgeSHGetKnownFolderItem(REFGUID id, DWORD flags, HANDLE token, REFIID iid, void** item)
+{
+    if (!item) return E_POINTER;
+    *item = nullptr;
+    LPCWSTR path = nullptr;
+    const HRESULT status = ResolveKnownGuestFolder(id, flags, token, &path);
+    if (FAILED(status)) return status;
+    return Win32Bridge::Bridge::BridgeSHCreateItemFromParsingName(path, nullptr, iid, item);
+}
+
+HRESULT WINAPI BridgeSHGetFolderLocation(HWND owner, int folder, HANDLE token, DWORD reserved, PVOID* item)
+{
+    if (!item) return E_INVALIDARG;
+    *item = nullptr;
+    if (reserved) return E_INVALIDARG;
+    if (!SupportedFolderToken(token)) return E_NOTIMPL;
+    if ((folder & 0xff) == CsidlDesktop || (folder & 0xff) == CsidlDrives)
+        return Win32Bridge::Bridge::BridgeSHGetSpecialFolderLocation(owner, folder, item);
+    wchar_t path[MAX_PATH]{};
+    const HRESULT status = Win32Bridge::Bridge::BridgeSHGetFolderPathW(owner, folder, token, 0, path);
+    if (FAILED(status)) return status;
+    *item = CreateVirtualPidl(VirtualShellNode::Directory, path);
+    return *item ? S_OK : E_OUTOFMEMORY;
+}
+
+BOOL WINAPI BridgeSHGetSpecialFolderPathA(HWND owner, LPSTR path, int folder, BOOL create)
+{
+    return SUCCEEDED(BridgeSHGetFolderPathA(owner, folder | (create ? FolderCreate : 0), nullptr, 0, path));
+}
+
+BOOL WINAPI BridgeSHGetPathFromIDListEx(const void* itemIdList, LPWSTR path, DWORD count, DWORD options)
+{
+    if (!path || !count) return FALSE;
+    path[0] = L'\0';
+    if (options) return FALSE; // The guest has no short-name aliases or network printers.
+    VirtualPidlData item{};
+    if (!ReadVirtualPidl(const_cast<void*>(itemIdList), &item) ||
+        item.node < VirtualShellNode::Drive || !item.path[0]) return FALSE;
+    if (wcslen(item.path) >= count) return FALSE;
+    wcscpy_s(path, count, item.path);
+    return TRUE;
+}
+
+BOOL WINAPI BridgeSHGetPathFromIDListA(const void* item, LPSTR path)
+{
+    if (!path) return FALSE;
+    path[0] = '\0';
+    wchar_t wide[MAX_PATH]{};
+    return BridgeSHGetPathFromIDListEx(item, wide, MAX_PATH, 0) && ShellPathToAnsi(wide, path);
+}
+
+HRESULT WINAPI BridgeSHILCreateFromPath(LPCWSTR path, PVOID* item, DWORD* attributes)
+{
+    using namespace Win32Bridge::Bridge;
+    if (!item) return E_INVALIDARG;
+    *item = nullptr;
+    if (!path || !*path) return E_INVALIDARG;
+    wchar_t full[MAX_PATH]{};
+    DWORD length = 0;
+    try { length = BridgeGetFullPathNameW(path, MAX_PATH, full, nullptr); }
+    catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+    if (!length) return HRESULT_FROM_WIN32(BridgeGetLastError());
+    if (length >= MAX_PATH) return HRESULT_FROM_WIN32(ERROR_FILENAME_EXCED_RANGE);
+    const DWORD fileAttributes = BridgeGetFileAttributesW(full);
+    if (fileAttributes == INVALID_FILE_ATTRIBUTES) return HRESULT_FROM_WIN32(BridgeGetLastError());
+    const bool directory = (fileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    const auto node = length == 3 && full[1] == L':' && full[2] == L'\\' ? VirtualShellNode::Drive
+        : directory ? VirtualShellNode::Directory : VirtualShellNode::File;
+    *item = CreateVirtualPidl(node, full);
+    if (!*item) return E_OUTOFMEMORY;
+    if (attributes)
+        *attributes &= 0x40000000u | (directory ? 0x20000000u : 0); // SFGAO_FILESYSTEM | SFGAO_FOLDER
+    return S_OK;
+}
+
+PVOID WINAPI BridgeILCreateFromPathW(LPCWSTR path)
+{
+    PVOID item = nullptr;
+    BridgeSHILCreateFromPath(path, &item, nullptr);
+    return item;
+}
+
+PVOID WINAPI BridgeILCreateFromPathA(LPCSTR path)
+{
+    wchar_t wide[MAX_PATH]{};
+    return ShellPathToWide(path, wide) ? BridgeILCreateFromPathW(wide) : nullptr;
+}
+}
+
 void WINAPI Win32Bridge::Bridge::BridgeDragAcceptFiles(HWND, BOOL) { }
 void WINAPI Win32Bridge::Bridge::BridgeDragFinish(HANDLE) { }
 void WINAPI Win32Bridge::Bridge::BridgeSHAddToRecentDocs(UINT, LPCVOID) { }
@@ -1777,6 +2056,15 @@ int WINAPI BridgeSHCreateDirectory(HWND, LPCWSTR path)
 Win32Bridge::Bridge::ImportResolution Win32Bridge::Bridge::ResolveShell32Import(const ImportedSymbol& symbol)
 {
     auto resolution = CompatibilityCatalog::Resolve(symbol);
+    if (_wcsicmp(symbol.library.c_str(), L"shfolder.dll") == 0)
+    {
+        if (_wcsicmp(symbol.name.c_str(), L"shgetfolderpatha") == 0 || (symbol.importedByOrdinal && symbol.ordinal == 1))
+            resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetFolderPathA);
+        else if (_wcsicmp(symbol.name.c_str(), L"shgetfolderpathw") == 0 || (symbol.importedByOrdinal && symbol.ordinal == 2))
+            resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetFolderPathW);
+        if (resolution.targetAddress) resolution.disposition = ImportDisposition::NeedsBridge;
+        return resolution;
+    }
     if (_wcsicmp(symbol.library.c_str(), L"shell32.dll") != 0) return resolution;
     if (symbol.importedByOrdinal)
     {
@@ -1812,6 +2100,22 @@ Win32Bridge::Bridge::ImportResolution Win32Bridge::Bridge::ResolveShell32Import(
     else if (_wcsicmp(symbol.name.c_str(), L"shellexecutew") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeShellExecuteW);
     else if (_wcsicmp(symbol.name.c_str(), L"shgetfolderpathw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetFolderPathW);
+    else if (_wcsicmp(symbol.name.c_str(), L"shgetfolderpatha") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetFolderPathA);
+    else if (_wcsicmp(symbol.name.c_str(), L"shgetfolderpathandsubdirw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetFolderPathAndSubDirW);
+    else if (_wcsicmp(symbol.name.c_str(), L"shgetfolderpathandsubdira") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetFolderPathAndSubDirA);
+    else if (_wcsicmp(symbol.name.c_str(), L"shgetfolderpathex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetFolderPathEx);
+    else if (_wcsicmp(symbol.name.c_str(), L"shgetknownfolderpath") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetKnownFolderPath);
+    else if (_wcsicmp(symbol.name.c_str(), L"shgetknownfolderidlist") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetKnownFolderIDList);
+    else if (_wcsicmp(symbol.name.c_str(), L"shgetknownfolderitem") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetKnownFolderItem);
+    else if (_wcsicmp(symbol.name.c_str(), L"shgetfolderlocation") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetFolderLocation);
+    else if (_wcsicmp(symbol.name.c_str(), L"shgetspecialfolderpatha") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetSpecialFolderPathA);
+    else if (_wcsicmp(symbol.name.c_str(), L"shgetpathfromidlist") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetPathFromIDListA);
+    else if (_wcsicmp(symbol.name.c_str(), L"shgetpathfromidlista") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetPathFromIDListA);
+    else if (_wcsicmp(symbol.name.c_str(), L"shgetpathfromidlistex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetPathFromIDListEx);
+    else if (_wcsicmp(symbol.name.c_str(), L"shilcreatefrompath") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHILCreateFromPath);
+    else if (_wcsicmp(symbol.name.c_str(), L"ilcreatefrompathw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeILCreateFromPathW);
+    else if (_wcsicmp(symbol.name.c_str(), L"ilcreatefrompatha") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeILCreateFromPathA);
+    else if (_wcsicmp(symbol.name.c_str(), L"ilfree") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCoTaskMemFree);
     else if (_wcsicmp(symbol.name.c_str(), L"dragacceptfiles") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDragAcceptFiles);
     else if (_wcsicmp(symbol.name.c_str(), L"dragfinish") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDragFinish);
     else if (_wcsicmp(symbol.name.c_str(), L"shaddtorecentdocs") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHAddToRecentDocs);

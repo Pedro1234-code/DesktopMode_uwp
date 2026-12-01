@@ -129,8 +129,8 @@ namespace Bridge
         HWND GetGuestDlgItem(HWND parent, int identifier, DWORD* win32Error) const;
         LONG GetGuestWindowLong(HWND window, int index, DWORD* win32Error) const;
         LONG SetGuestWindowLong(HWND window, int index, LONG value, DWORD* win32Error);
-        LONG_PTR GetGuestWindowLongPtr(HWND window, int index, DWORD* win32Error) const;
-        LONG_PTR SetGuestWindowLongPtr(HWND window, int index, LONG_PTR value, DWORD* win32Error);
+        LONG_PTR GetGuestWindowLongPtr(HWND window, int index, DWORD* win32Error, bool unicode = true) const;
+        LONG_PTR SetGuestWindowLongPtr(HWND window, int index, LONG_PTR value, DWORD* win32Error, bool unicode = true);
         LONG GetGuestClassLong(HWND window, int index, DWORD* win32Error) const;
         LONG SetGuestClassLong(HWND window, int index, LONG value, DWORD* win32Error);
         ULONG_PTR GetGuestClassLongPtr(HWND window, int index, DWORD* win32Error) const;
@@ -145,6 +145,10 @@ namespace Bridge
             UINT flags,
             DWORD* win32Error,
             UINT showState = GuestAbi::SizeUnchanged);
+        HANDLE BeginGuestDeferWindowPos(int count, DWORD* error);
+        HANDLE DeferGuestWindowPos(HANDLE batch, HWND window, HWND after, int x, int y,
+            int width, int height, UINT flags, DWORD* error);
+        BOOL EndGuestDeferWindowPos(HANDLE batch, DWORD* error);
 
         // TIMERPROC is accepted for normal SetTimer ABI compatibility but is
         // intentionally never invoked on a host callback thread. Expiry posts
@@ -171,6 +175,21 @@ namespace Bridge
             void (CALLBACK* callback)(HWND, UINT, ULONG_PTR, LRESULT),
             ULONG_PTR callbackData, DWORD* win32Error);
         DWORD GuestInSendMessageState() const;
+        struct GuiThreadInfo
+        {
+            DWORD cbSize;
+            DWORD flags;
+            HWND hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret;
+            RECT rcCaret;
+        };
+        bool GetGuestGuiThreadInfo(DWORD thread, GuiThreadInfo& info, DWORD* error);
+        bool WindowContextHelpId(HWND window, DWORD& id, bool set, DWORD* error);
+        bool CreateGuestCaret(HWND window, HBITMAP bitmap, int width, int height, DWORD* error);
+        bool DestroyGuestCaret(DWORD* error);
+        bool GuestCaretPosition(POINT& position, bool set, DWORD* error);
+        bool ChangeGuestCaretVisibility(HWND window, bool show, DWORD* error);
+        UINT GetGuestCaretBlinkTime() const { return m_caretBlinkTime.load(); }
+        void SetGuestCaretBlinkTime(UINT milliseconds) { m_caretBlinkTime.store(milliseconds); }
         DWORD GetGuestWindowThreadId(HWND window, DWORD* win32Error) const;
         void PostGuestQuitMessage(int exitCode);
         void InterruptGuestThreadMessages(DWORD threadId, bool threadExited);
@@ -318,6 +337,19 @@ namespace Bridge
         // MiniGDI DC creation and the software frame snapshot are one atomic
         // composition operation.
         std::mutex m_compositionLock;
+        struct DeferredWindowLayout
+        {
+            struct Entry { HWND window; HWND after; int x, y, width, height; UINT flags; };
+            HWND parent = nullptr;
+            std::vector<Entry> entries;
+        };
+        DWORD ValidateDeferredWindowPosition(const DeferredWindowLayout::Entry& entry, HWND& parent) const;
+        void EndDeferredLayoutPresentation();
+        std::mutex m_deferredWindowLayoutLock;
+        std::unordered_map<HANDLE, DeferredWindowLayout> m_deferredWindowLayouts;
+        std::mutex m_layoutPresentationLock;
+        unsigned m_layoutPresentationDepth = 0;
+        std::shared_ptr<WindowRecord> m_pendingLayoutPresentation;
         std::shared_ptr<GuestInputCallbackState> m_inputCallbacks;
         std::shared_ptr<GuestTimerState> m_timers;
         std::shared_ptr<GuestMouseTrackingState> m_mouseTracking;
@@ -347,6 +379,19 @@ namespace Bridge
         std::atomic<ULONG_PTR> m_foregroundWindow{ 0 };
         std::atomic<ULONG_PTR> m_focusWindow{ 0 };
         std::atomic<ULONG_PTR> m_captureWindow{ 0 };
+        struct GuestCaret
+        {
+            HWND window = nullptr;
+            POINT position{};
+            SIZE size{};
+            int visibility = -1;
+            bool gray = false;
+            std::shared_ptr<const MiniGdi::Surface> bitmap;
+        };
+        void ClearGuestCaret(HWND window, DWORD thread);
+        std::mutex m_caretLock;
+        std::unordered_map<DWORD, GuestCaret> m_carets;
+        std::atomic<UINT> m_caretBlinkTime{530};
         std::atomic<std::uint64_t> m_guestPointerPosition{ 0 };
         std::atomic<UINT> m_doubleClickTime{ GuestAbi::DefaultDoubleClickTime };
         struct GuestHotKey
@@ -404,6 +449,9 @@ namespace Bridge
     // the bridge's stock controls. Calling it through CallWindowProcW routes
     // back to the control's default virtual behavior.
     LRESULT WINAPI BridgeBuiltinControlWindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+    GuestAbi::WndProc DecodeGuestWindowProcedure(GuestAbi::WndProc procedure, bool& unicode);
+    LRESULT InvokeGuestAnsiWindowProcedure(GuestAbi::WndProc procedure, HWND window, UINT message,
+        WPARAM wParam, LPARAM lParam, DWORD* exception);
 
     class GuestWindowScope final
     {

@@ -919,7 +919,7 @@ namespace
             image.Width(), image.Height(), MiniGdi::Transparent);
         MiniGdi::Surface* target = manager->Gdi().GetBitmapSurface(bitmap);
         if (bitmap == MiniGdi::InvalidObject || !target) return nullptr;
-        target->Pixels() = image.Pixels();
+        MiniGdi::CopyRect(*target, {0, 0}, image, image.Bounds());
         return reinterpret_cast<HBITMAP>(static_cast<ULONG_PTR>(bitmap));
     }
 
@@ -5028,7 +5028,12 @@ DWORD WINAPI Win32Bridge::Bridge::BridgeSetClassLongW(HWND window, int index, LO
     BridgeSetLastError(error);
     return result;
 }
-LRESULT WINAPI Win32Bridge::Bridge::BridgeCallWindowProcW(GuestAbi::WndProc procedure, HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+namespace
+{
+LRESULT WINAPI BridgeDefWindowProcA(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+
+LRESULT CallGuestWindowProcedure(GuestAbi::WndProc procedure, HWND window, UINT message,
+    WPARAM wParam, LPARAM lParam, bool inputUnicode, bool targetUnicode)
 {
     if (!procedure)
     {
@@ -5044,7 +5049,7 @@ LRESULT WINAPI Win32Bridge::Bridge::BridgeCallWindowProcW(GuestAbi::WndProc proc
             L", message " + std::to_wstring(message) +
             L", procedure " +
             std::to_wstring(reinterpret_cast<ULONG_PTR>(procedure)) + L".");
-        const LRESULT result = BridgeDefWindowProcW(
+        const LRESULT result = (inputUnicode ? BridgeDefWindowProcW : BridgeDefWindowProcA)(
             window, message, wParam, lParam);
         BridgeSetLastError(ERROR_STACK_OVERFLOW);
         return result;
@@ -5052,7 +5057,8 @@ LRESULT WINAPI Win32Bridge::Bridge::BridgeCallWindowProcW(GuestAbi::WndProc proc
 
     GuestCallWindowProcScope callScope(procedure, window, message);
     DWORD guestException = ERROR_SUCCESS;
-    const LRESULT result = InvokeGuestSubclassProcedure(
+    const LRESULT result = (inputUnicode && !targetUnicode
+        ? InvokeGuestAnsiWindowProcedure : InvokeGuestSubclassProcedure)(
         procedure,
         window,
         message,
@@ -5071,6 +5077,15 @@ LRESULT WINAPI Win32Bridge::Bridge::BridgeCallWindowProcW(GuestAbi::WndProc proc
     }
     BridgeSetLastError(ERROR_SUCCESS);
     return result;
+}
+}
+
+LRESULT WINAPI Win32Bridge::Bridge::BridgeCallWindowProcW(GuestAbi::WndProc procedure, HWND window,
+    UINT message, WPARAM wParam, LPARAM lParam)
+{
+    bool targetUnicode = true;
+    const auto target = DecodeGuestWindowProcedure(procedure, targetUnicode);
+    return CallGuestWindowProcedure(target, window, message, wParam, lParam, true, targetUnicode);
 }
 
 INT_PTR WINAPI Win32Bridge::Bridge::BridgeDialogBoxParamW(HINSTANCE instance, LPCWSTR templateName, HWND parent, DLGPROC dialogProcedure, LPARAM initParameter)
@@ -5303,12 +5318,20 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetParent);
     else if (_wcsicmp(symbol.name.c_str(), L"getwindowlongw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowLongW);
+    else if (_wcsicmp(symbol.name.c_str(), L"getwindowlonga") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowLongA);
     else if (_wcsicmp(symbol.name.c_str(), L"setwindowlongw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetWindowLongW);
+    else if (_wcsicmp(symbol.name.c_str(), L"setwindowlonga") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetWindowLongA);
     else if (_wcsicmp(symbol.name.c_str(), L"getwindowlongptrw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowLongPtrW);
+    else if (_wcsicmp(symbol.name.c_str(), L"getwindowlongptra") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowLongPtrA);
     else if (_wcsicmp(symbol.name.c_str(), L"setwindowlongptrw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetWindowLongPtrW);
+    else if (_wcsicmp(symbol.name.c_str(), L"setwindowlongptra") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetWindowLongPtrA);
     else if (_wcsicmp(symbol.name.c_str(), L"setwindowpos") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetWindowPos);
     else if (_wcsicmp(symbol.name.c_str(), L"settimer") == 0)
@@ -5537,12 +5560,17 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetClassLongW);
     else if (_wcsicmp(symbol.name.c_str(), L"callwindowprocw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCallWindowProcW);
+    else if (_wcsicmp(symbol.name.c_str(), L"callwindowproca") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCallWindowProcA);
     else if (_wcsicmp(symbol.name.c_str(), L"dialogboxparamw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDialogBoxParamW);
     else if (_wcsicmp(symbol.name.c_str(), L"dialogboxparama") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDialogBoxParamA);
     else if (_wcsicmp(symbol.name.c_str(), L"isdialogmessagew") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsDialogMessageW);
+    else if (_wcsicmp(symbol.name.c_str(), L"isdialogmessagea") == 0 ||
+        _wcsicmp(symbol.name.c_str(), L"isdialogmessage") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsDialogMessageA);
 
     if (_wcsicmp(symbol.name.c_str(), L"winhelpw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeWinHelpW);
     else if (_wcsicmp(symbol.name.c_str(), L"childwindowfrompoint") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeChildWindowFromPoint);
@@ -5568,6 +5596,11 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
     else if (_wcsicmp(symbol.name.c_str(), L"setactivewindow") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetActiveWindow);
     else if (_wcsicmp(symbol.name.c_str(), L"equalrect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEqualRect);
     else if (_wcsicmp(symbol.name.c_str(), L"setrectempty") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetRectEmpty);
+    else if (_wcsicmp(symbol.name.c_str(), L"setrect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetRect);
+    else if (_wcsicmp(symbol.name.c_str(), L"copyrect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCopyRect);
+    else if (_wcsicmp(symbol.name.c_str(), L"isrectempty") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsRectEmpty);
+    else if (_wcsicmp(symbol.name.c_str(), L"unionrect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeUnionRect);
+    else if (_wcsicmp(symbol.name.c_str(), L"subtractrect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSubtractRect);
     else if (_wcsicmp(symbol.name.c_str(), L"inflaterect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeInflateRect);
     else if (_wcsicmp(symbol.name.c_str(), L"offsetrect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeOffsetRect);
     else if (_wcsicmp(symbol.name.c_str(), L"ptinrect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePtInRect);
@@ -5581,6 +5614,11 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
     else if (_wcsicmp(symbol.name.c_str(), L"registerhotkey") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRegisterHotKey);
     else if (_wcsicmp(symbol.name.c_str(), L"unregisterhotkey") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeUnregisterHotKey);
     else if (_wcsicmp(symbol.name.c_str(), L"getcaretblinktime") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetCaretBlinkTime);
+    else if (_wcsicmp(symbol.name.c_str(), L"setcaretblinktime") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetCaretBlinkTime);
+    else if (_wcsicmp(symbol.name.c_str(), L"getcaretpos") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetCaretPos);
+    else if (_wcsicmp(symbol.name.c_str(), L"getguithreadinfo") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetGUIThreadInfo);
+    else if (_wcsicmp(symbol.name.c_str(), L"setwindowcontexthelpid") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetWindowContextHelpId);
+    else if (_wcsicmp(symbol.name.c_str(), L"getwindowcontexthelpid") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowContextHelpId);
     else if (_wcsicmp(symbol.name.c_str(), L"getwindowtexta") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowTextA);
     else if (_wcsicmp(symbol.name.c_str(), L"getdlgitemtexta") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetDlgItemTextA);
     else if (_wcsicmp(symbol.name.c_str(), L"getdlgitemint") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetDlgItemInt);

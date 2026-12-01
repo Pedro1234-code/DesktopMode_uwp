@@ -83,6 +83,7 @@ namespace Bridge
         // message, but return Error once no matching message remains.  Posting
         // is refused until Reset is called.
         void Close();
+        bool IsClosed() const;
 
         // Starts a fresh queue lifetime: discards every pending message,
         // reopens the queue, and wakes blocked waiters.

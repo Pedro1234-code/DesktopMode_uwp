@@ -743,6 +743,178 @@ namespace
         return DefWindowProcA(window, message, wParam, lParam);
     }
 
+    struct DeferredLayoutProbe
+    {
+        WNDPROC previous = nullptr;
+        unsigned positionChanges = 0;
+    };
+
+    LRESULT CALLBACK DeferredLayoutProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        auto* probe = reinterpret_cast<DeferredLayoutProbe*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (!probe || !probe->previous) return DefWindowProcW(window, message, wParam, lParam);
+        if (message == WM_WINDOWPOSCHANGING) ++probe->positionChanges;
+        return CallWindowProcW(probe->previous, window, message, wParam, lParam);
+    }
+
+    int DeferredLayoutContracts(HWND owner)
+    {
+        const HWND child = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 2, 3, 25, 30,
+            owner, nullptr, instance, nullptr);
+        if (!child) return __LINE__;
+        DeferredLayoutProbe probe{};
+        SetWindowLongPtrW(child, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&probe));
+        probe.previous = reinterpret_cast<WNDPROC>(
+            SetWindowLongPtrW(child, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&DeferredLayoutProcedure)));
+
+        RECT initial{}, queued{}, result{};
+        bool passed = probe.previous && GetWindowRect(child, &initial);
+        constexpr UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        HDWP batch = passed ? BeginDeferWindowPos(1) : nullptr;
+        if (batch) batch = DeferWindowPos(batch, child, nullptr, 12, 18, 0, 0, flags | SWP_NOSIZE);
+        if (batch) batch = DeferWindowPos(batch, child, nullptr, 90, 90, 40, 50, flags | SWP_NOMOVE);
+        if (batch)
+        {
+            passed = GetWindowRect(child, &queued) && EqualRect(&queued, &initial) && !probe.positionChanges;
+            const bool committed = EndDeferWindowPos(batch) != FALSE;
+            passed = passed && committed && probe.positionChanges == 1 &&
+                GetWindowRect(child, &result) && !EndDeferWindowPos(batch);
+            MapWindowPoints(nullptr, owner, reinterpret_cast<POINT*>(&result), 2);
+            passed = passed && result.left == 12 && result.top == 18 &&
+                result.right == 52 && result.bottom == 68;
+        }
+        else passed = false;
+
+        if (probe.previous)
+            SetWindowLongPtrW(child, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(probe.previous));
+        DestroyWindow(child);
+        RECT total{}, cut{}, normalized{};
+        const bool rectsPassed = SetRect(&total, 0, 0, 20, 20) && SetRect(&cut, 0, 0, 3, 20) &&
+            SubtractRect(&total, &total, &cut) && total.left == 3 &&
+            UnionRect(&total, &total, &cut) && total.left == 0 && total.right == 20 &&
+            CopyRect(&normalized, &total) && EqualRect(&normalized, &total) &&
+            !SubtractRect(&total, &total, &normalized) && IsRectEmpty(&total);
+        return passed && rectsPassed ? 0 : __LINE__;
+    }
+
+    int GuiThreadInfoContracts(HWND owner)
+    {
+        const HWND window = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE,
+            0, 0, 48, 24, owner, nullptr, instance, nullptr);
+        if (!window) return __LINE__;
+        const HWND previousFocus = SetFocus(window);
+        SetCapture(window);
+        constexpr DWORD contextHelpId = 1409;
+        POINT position{};
+        GUITHREADINFO info{};
+        info.cbSize = sizeof(info);
+        const DWORD thread = GetCurrentThreadId();
+        bool passed = SetWindowContextHelpId(window, contextHelpId) &&
+            GetWindowContextHelpId(window) == contextHelpId &&
+            CreateCaret(window, nullptr, 2, 9) && SetCaretPos(4, 5) && ShowCaret(window) &&
+            GetCaretPos(&position) && position.x == 4 && position.y == 5 &&
+            GetGUIThreadInfo(thread, &info) && info.hwndFocus == window &&
+            info.hwndCapture == window && info.hwndCaret == window &&
+            info.rcCaret.left == 4 && info.rcCaret.top == 5 &&
+            info.rcCaret.right == 6 && info.rcCaret.bottom == 14;
+        const bool hidden = HideCaret(window) && GetGUIThreadInfo(thread, &info) &&
+            (info.flags & GUI_CARETBLINKING) == 0;
+        const bool destroyed = DestroyCaret() && GetGUIThreadInfo(thread, &info) && !info.hwndCaret;
+        passed = passed && hidden && destroyed;
+        ReleaseCapture();
+        SetFocus(previousFocus);
+        DestroyWindow(window);
+        return passed ? 0 : __LINE__;
+    }
+
+    struct SubclassEncodingState
+    {
+        WNDPROC previous = nullptr;
+        bool receivedText = false;
+    };
+
+    constexpr wchar_t SubclassEncodingProperty[] = L"BridgeValidationSubclassEncoding";
+
+    LRESULT CALLBACK AnsiSubclass(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        auto* state = static_cast<SubclassEncodingState*>(GetPropW(window, SubclassEncodingProperty));
+        if (!state || !state->previous) return DefWindowProcA(window, message, wParam, lParam);
+        if (message == WM_SETTEXT && lParam)
+            state->receivedText = std::strcmp(reinterpret_cast<LPCSTR>(lParam), "updated") == 0;
+        return CallWindowProcA(state->previous, window, message, wParam, lParam);
+    }
+
+    LRESULT CALLBACK UnicodeSubclass(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        auto* state = static_cast<SubclassEncodingState*>(GetPropW(window, SubclassEncodingProperty));
+        if (!state || !state->previous) return DefWindowProcW(window, message, wParam, lParam);
+        if (message == WM_SETTEXT && lParam)
+            state->receivedText = std::wmemcmp(reinterpret_cast<LPCWSTR>(lParam), L"updated", 2) == 0;
+        return CallWindowProcW(state->previous, window, message, wParam, lParam);
+    }
+
+    int SubclassEncodingContracts(HWND owner)
+    {
+        const HWND edit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD, 0, 0, 100, 25,
+            owner, nullptr, instance, nullptr);
+        if (!edit) return __LINE__;
+        SubclassEncodingState ansi{};
+        const auto originalW = GetWindowLongPtrW(edit, GWLP_WNDPROC);
+        bool passed = SetPropW(edit, SubclassEncodingProperty, &ansi) != FALSE;
+        if (passed)
+        {
+            const auto originalA = GetWindowLongPtrA(edit, GWLP_WNDPROC);
+            ansi.previous = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrA(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&AnsiSubclass)));
+            wchar_t text[16]{};
+            passed = originalW && originalA && ansi.previous && !IsWindowUnicode(edit) &&
+                SendMessageW(edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"updated")) &&
+                ansi.receivedText && SendMessageW(edit, WM_GETTEXT, ARRAYSIZE(text),
+                    reinterpret_cast<LPARAM>(text)) == 7 && std::wcscmp(text, L"updated") == 0;
+            if (ansi.previous)
+            {
+                const bool restored = SetWindowLongPtrA(edit, GWLP_WNDPROC,
+                    reinterpret_cast<LONG_PTR>(ansi.previous)) != 0;
+                passed = passed && restored && IsWindowUnicode(edit) &&
+                    GetWindowLongPtrW(edit, GWLP_WNDPROC) == originalW;
+            }
+        }
+        DestroyWindow(edit);
+        if (!passed) return __LINE__;
+
+        const char className[] = "BridgeValidationSubclassAnsi";
+        WNDCLASSA registered{};
+        registered.hInstance = instance;
+        registered.lpszClassName = className;
+        registered.lpfnWndProc = AnsiContractProcedure;
+        if (!RegisterClassA(&registered)) return __LINE__;
+        AnsiClassMessages original{};
+        const HWND window = CreateWindowExA(0, className, "ANSI creation", WS_OVERLAPPED,
+            0, 0, 100, 25, nullptr, nullptr, instance, &original);
+        SubclassEncodingState unicode{};
+        passed = window && SetPropW(window, SubclassEncodingProperty, &unicode);
+        if (passed)
+        {
+            unicode.previous = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&UnicodeSubclass)));
+            char text[16]{};
+            passed = unicode.previous && IsWindowUnicode(window) &&
+                SendMessageA(window, WM_SETTEXT, 0, reinterpret_cast<LPARAM>("updated")) &&
+                unicode.receivedText && original.receivedText &&
+                SendMessageA(window, WM_GETTEXT, ARRAYSIZE(text), reinterpret_cast<LPARAM>(text)) == 7 &&
+                std::strcmp(text, "updated") == 0;
+            if (unicode.previous)
+            {
+                const bool restored = SetWindowLongPtrW(window, GWLP_WNDPROC,
+                    reinterpret_cast<LONG_PTR>(unicode.previous)) != 0;
+                passed = passed && restored && !IsWindowUnicode(window);
+            }
+        }
+        if (window) DestroyWindow(window);
+        UnregisterClassA(className, instance);
+        return passed ? 0 : __LINE__;
+    }
+
     constexpr UINT PostedQueueMarker = WM_APP + 40;
 
     DWORD WINAPI SendQueueProbe(void* parameter)
@@ -1019,6 +1191,9 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR, int)
         {L"ListView and its Header", ListViewHeaderContracts},
         {L"ListView notification format", ListViewNotificationContracts},
         {L"ANSI window creation and messages", AnsiWindowCreation},
+        {L"ANSI and Unicode window subclassing", SubclassEncodingContracts},
+        {L"GUI thread state and caret", GuiThreadInfoContracts},
+        {L"Deferred window layout and rectangles", DeferredLayoutContracts},
         {L"Message filters and child windows", WindowMessageFilters},
         {L"Posted messages, timers and quit order", QueueOrder},
         {L"Wait for queue input and guest handles", QueueWaits},

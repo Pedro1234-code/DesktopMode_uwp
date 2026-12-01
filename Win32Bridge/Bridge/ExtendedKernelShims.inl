@@ -262,10 +262,189 @@ BOOL WINAPI BridgeGetVolumePathNameW(LPCWSTR path,LPWSTR output,DWORD length){
     if(!storage||!storage->CanonicalPath(path,&resolved,&error)){SetGuestLastError(storage?error:ERROR_INVALID_HANDLE);return FALSE;}
     std::wstring root=resolved.substr(0,3);if(!CopyConsoleBytes(output,root.c_str(),4*sizeof(wchar_t))){SetGuestLastError(ERROR_NOACCESS);return FALSE;}SetGuestLastError(0);return TRUE;
 }
-BOOL WINAPI BridgeNeedCurrentDirectoryForExePathW(LPCWSTR name){
-    if(!name){SetGuestLastError(ERROR_INVALID_PARAMETER);return FALSE;}
+BOOL WINAPI BridgeGetVolumePathNameA(LPCSTR path, LPSTR output, DWORD length)
+{
+    std::wstring widePath;
+    if (!DecodeGuestAnsiPath(path, widePath)) return FALSE;
+    wchar_t root[4]{};
+    if (!BridgeGetVolumePathNameW(path ? widePath.c_str() : nullptr, root, ARRAYSIZE(root))) return FALSE;
+    if (!output || length < ARRAYSIZE(root))
+    { SetGuestLastError(ERROR_FILENAME_EXCED_RANGE); return FALSE; }
+    const char ansiRoot[]{static_cast<char>(root[0]), ':', '\\', '\0'};
+    if (CopyConsoleBytes(output, ansiRoot, sizeof(ansiRoot))) return TRUE;
+    SetGuestLastError(ERROR_NOACCESS);
+    return FALSE;
+}
+
+namespace
+{
+    template<typename Char>
+    bool CopyGuestVolumeName(Char* output, DWORD capacity)
+    {
+        constexpr size_t count = ARRAYSIZE(GuestVolumeGuidPath);
+        if (!output || capacity < count)
+        {
+            SetGuestLastError(output ? ERROR_FILENAME_EXCED_RANGE : ERROR_INVALID_PARAMETER);
+            return false;
+        }
+        Char volume[count]{};
+        for (size_t index = 0; index < count; ++index)
+            volume[index] = static_cast<Char>(GuestVolumeGuidPath[index]);
+        if (CopyConsoleBytes(output, volume, sizeof(volume))) return true;
+        SetGuestLastError(ERROR_NOACCESS);
+        return false;
+    }
+
+    template<typename Char>
+    HANDLE OpenGuestVolumeSearch(Char* output, DWORD capacity)
+    {
+        const auto storage = CurrentStorageOrFail();
+        if (!storage || !CopyGuestVolumeName(output, capacity)) return INVALID_HANDLE_VALUE;
+        DWORD error = ERROR_SUCCESS;
+        const HANDLE handle = storage->OpenVolumeSearch(&error);
+        if (handle == INVALID_HANDLE_VALUE) SetGuestLastError(error);
+        return handle;
+    }
+
+    template<typename Char>
+    BOOL CopyGuestVolumeMountPaths(LPCWSTR volume, Char* paths, DWORD capacity, DWORD* required)
+    {
+        if (!volume || !required || _wcsicmp(volume, GuestVolumeGuidPath) != 0)
+        {
+            SetGuestLastError(volume && required && _wcsnicmp(volume, L"\\\\?\\Volume{", 11) == 0
+                ? ERROR_FILE_NOT_FOUND : ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        constexpr Char roots[] = {'C', ':', '\\', 0, 0};
+        constexpr DWORD count = ARRAYSIZE(roots);
+        if (!CopyConsoleBytes(required, &count, sizeof(count)))
+        {
+            SetGuestLastError(ERROR_NOACCESS);
+            return FALSE;
+        }
+        if (capacity < count)
+        {
+            SetGuestLastError(ERROR_MORE_DATA);
+            return FALSE;
+        }
+        if (paths && CopyConsoleBytes(paths, roots, sizeof(roots))) return TRUE;
+        SetGuestLastError(paths ? ERROR_NOACCESS : ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+}
+
+HANDLE WINAPI BridgeFindFirstVolumeW(LPWSTR output, DWORD capacity)
+{
+    return OpenGuestVolumeSearch(output, capacity);
+}
+
+HANDLE WINAPI BridgeFindFirstVolumeA(LPSTR output, DWORD capacity)
+{
+    return OpenGuestVolumeSearch(output, capacity);
+}
+
+BOOL WINAPI BridgeFindNextVolumeW(HANDLE handle, LPWSTR, DWORD)
+{
+    const auto storage = CurrentGuestStorageContext();
+    SetGuestLastError(storage ? storage->VolumeSearchStatus(handle) : ERROR_INVALID_HANDLE);
+    return FALSE;
+}
+
+BOOL WINAPI BridgeFindNextVolumeA(HANDLE handle, LPSTR, DWORD)
+{
+    return BridgeFindNextVolumeW(handle, nullptr, 0);
+}
+
+BOOL WINAPI BridgeFindVolumeClose(HANDLE handle)
+{
+    const auto storage = CurrentGuestStorageContext();
+    if (storage && storage->CloseVolumeSearch(handle)) return TRUE;
+    SetGuestLastError(ERROR_INVALID_HANDLE);
+    return FALSE;
+}
+
+BOOL WINAPI BridgeGetVolumeNameForVolumeMountPointW(LPCWSTR root, LPWSTR output, DWORD capacity)
+{
+    if (!root || !*root || root[wcslen(root) - 1] != L'\\' || !IsVirtualDriveRoot(root))
+    {
+        SetGuestLastError(ERROR_PATH_NOT_FOUND);
+        return FALSE;
+    }
+    return CopyGuestVolumeName(output, capacity);
+}
+
+BOOL WINAPI BridgeGetVolumeNameForVolumeMountPointA(LPCSTR root, LPSTR output, DWORD capacity)
+{
+    std::wstring wide;
+    if (!DecodeGuestAnsiPath(root, wide)) return FALSE;
+    wchar_t name[ARRAYSIZE(GuestVolumeGuidPath)]{};
+    return BridgeGetVolumeNameForVolumeMountPointW(root ? wide.c_str() : nullptr, name, ARRAYSIZE(name)) &&
+        CopyGuestVolumeName(output, capacity);
+}
+
+BOOL WINAPI BridgeGetVolumePathNamesForVolumeNameW(LPCWSTR volume, LPWSTR paths, DWORD count, DWORD* required)
+{
+    return CopyGuestVolumeMountPaths(volume, paths, count, required);
+}
+
+BOOL WINAPI BridgeGetVolumePathNamesForVolumeNameA(LPCSTR volume, LPSTR paths, DWORD count, DWORD* required)
+{
+    std::wstring wide;
+    return DecodeGuestAnsiPath(volume, wide) &&
+        CopyGuestVolumeMountPaths(volume ? wide.c_str() : nullptr, paths, count, required);
+}
+
+HANDLE WINAPI BridgeFindFirstChangeNotificationA(LPCSTR path, BOOL watchSubtree, DWORD filter)
+{
+    std::wstring wide;
+    return DecodeGuestAnsiPath(path, wide)
+        ? BridgeFindFirstChangeNotificationW(path ? wide.c_str() : nullptr, watchSubtree, filter)
+        : INVALID_HANDLE_VALUE;
+}
+
+BOOL WINAPI BridgeGetVolumeInformationByHandleW(HANDLE file, LPWSTR name, DWORD nameSize,
+    LPDWORD serial, LPDWORD maxComponent, LPDWORD flags, LPWSTR fileSystem, DWORD fileSystemSize)
+{
+    const auto storage = CurrentGuestStorageContext();
+    DWORD access = 0, error = ERROR_INVALID_HANDLE;
+    if (!storage || !storage->GetFileGrantedAccess(file, &access, &error))
+    {
+        SetGuestLastError(error);
+        return FALSE;
+    }
+    return BridgeGetVolumeInformationW(nullptr, name, nameSize, serial, maxComponent, flags,
+        fileSystem, fileSystemSize);
+}
+
+HANDLE WINAPI BridgeReOpenFile(HANDLE original, DWORD access, DWORD sharing, DWORD flags)
+{
+    const auto storage = CurrentGuestStorageContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    try
+    {
+        if (storage && storage->ReopenFile(original, access, sharing, flags, &file, &error)) return file;
+    }
+    catch (const std::bad_alloc&)
+    {
+        error = ERROR_NOT_ENOUGH_MEMORY;
+    }
+    SetGuestLastError(error);
+    return INVALID_HANDLE_VALUE;
+}
+
+BOOL WINAPI BridgeNeedCurrentDirectoryForExePathW(LPCWSTR name)
+{
+    if (!name) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     const auto loader = CurrentGuestModuleLoader();
-    return !loader || loader->NeedsCurrentDirectoryForExecutable(name);
+    try { return !loader || loader->NeedsCurrentDirectoryForExecutable(name); }
+    catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+}
+
+BOOL WINAPI BridgeNeedCurrentDirectoryForExePathA(LPCSTR name)
+{
+    std::wstring wide;
+    return DecodeGuestAnsiPath(name, wide) && BridgeNeedCurrentDirectoryForExePathW(name ? wide.c_str() : nullptr);
 }
 BOOL WINAPI BridgeSetEnvironmentStringsW(LPWCH block)
 {
@@ -283,21 +462,140 @@ BOOL WINAPI BridgeSetEnvironmentStringsW(LPWCH block)
     }
     catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
 }
-DWORD WINAPI BridgeSearchPathW(LPCWSTR search,LPCWSTR file,LPCWSTR extension,DWORD capacity,LPWSTR output,LPWSTR* part){
-    if(part)*part=nullptr;if(!file||!*file){SetGuestLastError(ERROR_INVALID_PARAMETER);return 0;}
-    std::wstring name=file;if(extension&&*extension&&name.substr(name.find_last_of(L"\\/")+1).find(L'.')==std::wstring::npos)name+=extension;
-    auto storage=CurrentGuestStorageContext();auto loader=CurrentGuestModuleLoader();if(!storage){SetGuestLastError(ERROR_INVALID_HANDLE);return 0;}
-    std::vector<std::wstring> directories;
-    if(wcschr(name.c_str(),L'\\')||wcschr(name.c_str(),L'/')||wcschr(name.c_str(),L':'))directories.push_back(L"");
-    else if(search){std::wstring all=search;size_t pos=0;do{auto end=all.find(L';',pos);directories.push_back(all.substr(pos,end-pos));if(end==std::wstring::npos)break;pos=end+1;}while(pos<=all.size());}
-    else{const auto module=storage->ModulePath();directories.push_back(module.substr(0,module.find_last_of(L'\\')));directories.push_back(storage->CurrentDirectory());directories.push_back(L"C:\\Windows\\System32");directories.push_back(L"C:\\Windows");if(loader){auto path=loader->Environment().SearchDirectories();directories.insert(directories.end(),path.begin(),path.end());}}
-    for(auto directory:directories){if(directory.size()>1&&directory.front()==L'"'&&directory.back()==L'"')directory=directory.substr(1,directory.size()-2);
-        std::wstring candidate=directory.empty()?name:directory+L"\\"+name;std::wstring resolved;DWORD error=0;
-        if(!storage->CanonicalPath(candidate.c_str(),&resolved,&error))continue;
-        DWORD attributes=BridgeGetFileAttributesW(resolved.c_str());if(attributes==INVALID_FILE_ATTRIBUTES||(attributes&FILE_ATTRIBUTE_DIRECTORY))continue;
-        DWORD required=static_cast<DWORD>(resolved.size()+1);if(capacity<required)return required;
-        if(!output){SetGuestLastError(ERROR_INVALID_PARAMETER);return 0;}memcpy(output,resolved.c_str(),required*sizeof(wchar_t));if(part)*part=output+resolved.find_last_of(L'\\')+1;SetGuestLastError(0);return required-1;
-    }SetGuestLastError(ERROR_FILE_NOT_FOUND);return 0;
+BOOL WINAPI BridgeSetSearchPathMode(DWORD flags)
+{
+    const auto loader = CurrentGuestModuleLoader();
+    DWORD error = ERROR_INVALID_FUNCTION;
+    if (loader && loader->SetSearchPathMode(flags, &error)) return TRUE;
+    SetGuestLastError(error);
+    return FALSE;
+}
+
+bool FindGuestSearchPath(LPCWSTR search, LPCWSTR file, LPCWSTR extension, std::wstring& full, size_t& part)
+{
+    if (!file || !*file) { SetGuestLastError(ERROR_INVALID_PARAMETER); return false; }
+    const auto storage = CurrentGuestStorageContext();
+    if (!storage) { SetGuestLastError(ERROR_INVALID_HANDLE); return false; }
+    const auto loader = CurrentGuestModuleLoader();
+    std::wstring name(file);
+    const auto last = name.find_last_not_of(L' ');
+    if (last == std::wstring::npos) { SetGuestLastError(ERROR_INVALID_PARAMETER); return false; }
+    name.resize(last + 1);
+    const auto tryCandidate = [&](const std::wstring& candidate)
+    {
+        if (!BuildGuestFullPath(candidate.c_str(), full, part)) return false;
+        DWORD error = ERROR_SUCCESS;
+        const auto attributes = storage->GetGuestFileAttributes(full.c_str(), &error);
+        return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+    };
+    const bool explicitFile = ClassifyDosPath(name) != GuestDosPathType::Relative ||
+        name.compare(0, 2, L".\\") == 0 || name.compare(0, 2, L"./") == 0 ||
+        name.compare(0, 3, L"..\\") == 0 || name.compare(0, 3, L"../") == 0;
+    if (explicitFile && tryCandidate(name)) return true;
+
+    const size_t leaf = name.find_last_of(L"\\/");
+    const bool append = extension && *extension &&
+        name.find(L'.', leaf == std::wstring::npos ? 0 : leaf + 1) == std::wstring::npos;
+    if (append) name += extension;
+    if (explicitFile)
+    {
+        if (append && tryCandidate(name)) return true;
+    }
+    else
+    {
+        std::vector<std::wstring> directories;
+        if (search)
+        {
+            const std::wstring_view paths(search);
+            size_t offset = 0;
+            do
+            {
+                const auto separator = paths.find(L';', offset);
+                directories.emplace_back(paths.substr(offset, separator - offset));
+                if (separator == std::wstring_view::npos) break;
+                offset = separator + 1;
+            } while (offset <= paths.size());
+        }
+        else
+        {
+            if (name.find_first_of(L"\\/") == std::wstring::npos &&
+                ResolveGuestActivationContextModule(name.c_str(), &full))
+            {
+                const auto separator = full.find_last_of(L"\\/");
+                part = separator == std::wstring::npos ? 0 : separator + 1;
+                return true;
+            }
+            const auto& module = storage->ModulePath();
+            const auto separator = module.find_last_of(L"\\/");
+            if (separator != std::wstring::npos) directories.push_back(module.substr(0, separator + 1));
+            const bool safe = loader && loader->UsesSafeSearchPath();
+            const auto current = storage->CurrentDirectory();
+            if (!safe) directories.push_back(current);
+            directories.insert(directories.end(), {GuestSystemDirectory, L"C:\\Windows\\System", GuestWindowsDirectory});
+            if (safe) directories.push_back(current);
+            if (loader)
+            {
+                const auto path = loader->Environment().SearchDirectories();
+                directories.insert(directories.end(), path.begin(), path.end());
+            }
+        }
+        for (auto& directory : directories)
+        {
+            if (directory.size() > 1 && directory.front() == L'"' && directory.back() == L'"')
+                directory = directory.substr(1, directory.size() - 2);
+            if (!directory.empty() && !IsDosSeparator(directory.back()) && directory.back() != L':')
+                directory += L'\\';
+            if (tryCandidate(directory + name)) return true;
+        }
+    }
+    SetGuestLastError(ERROR_FILE_NOT_FOUND);
+    return false;
+}
+
+DWORD WINAPI BridgeSearchPathW(LPCWSTR search, LPCWSTR file, LPCWSTR extension, DWORD capacity,
+    LPWSTR output, LPWSTR* filePart)
+{
+    if (filePart) *filePart = nullptr;
+    if (capacity && !output) { SetGuestLastError(ERROR_INVALID_PARAMETER); return 0; }
+    try
+    {
+        std::wstring full;
+        size_t part = std::wstring::npos;
+        if (!FindGuestSearchPath(search, file, extension, full, part)) return 0;
+        const auto required = static_cast<DWORD>(full.size() + 1);
+        if (capacity < required) return required;
+        memcpy(output, full.c_str(), required * sizeof(wchar_t));
+        if (filePart && part != std::wstring::npos) *filePart = output + part;
+        SetGuestLastError(ERROR_SUCCESS);
+        return required - 1;
+    }
+    catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+}
+
+DWORD WINAPI BridgeSearchPathA(LPCSTR search, LPCSTR file, LPCSTR extension, DWORD capacity,
+    LPSTR output, LPSTR* filePart)
+{
+    if (filePart) *filePart = nullptr;
+    if (capacity && !output) { SetGuestLastError(ERROR_INVALID_PARAMETER); return 0; }
+    try
+    {
+        std::wstring directories, name, suffix, full;
+        if (!DecodeGuestAnsiPath(search, directories) || !DecodeGuestAnsiPath(file, name) ||
+            !DecodeGuestAnsiPath(extension, suffix)) return 0;
+        size_t part = std::wstring::npos;
+        if (!FindGuestSearchPath(search ? directories.c_str() : nullptr, file ? name.c_str() : nullptr,
+            extension ? suffix.c_str() : nullptr, full, part)) return 0;
+        const DWORD length = CopyGuestAnsiString(full.c_str(), capacity, output);
+        if (filePart && length && length < capacity && part != std::wstring::npos)
+        {
+            const int prefix = part ? BridgeWideCharToMultiByte(CP_ACP, 0, full.c_str(),
+                static_cast<int>(part), nullptr, 0, nullptr, nullptr) : 0;
+            if (part && !prefix) return 0;
+            *filePart = output + prefix;
+        }
+        return length;
+    }
+    catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
 }
 BOOL WINAPI BridgeGetLogicalProcessorInformation(PSYSTEM_LOGICAL_PROCESSOR_INFORMATION buffer, PDWORD length)
 {
@@ -995,7 +1293,8 @@ BOOL WINAPI BridgeSetThreadPriorityBoost(HANDLE thread, BOOL disabled)
 
 ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     ImportResolution result{ImportDisposition::Unsupported,L"No extended kernel adapter.",0};
-#define KERNEL_EXTRA(exportName,function) if(symbol.name==L##exportName)result.targetAddress=reinterpret_cast<ULONGLONG>(&function);else
+    static const struct { const wchar_t* name; ULONGLONG address; } exports[] = {
+#define KERNEL_EXTRA(exportName,function) {L##exportName, reinterpret_cast<ULONGLONG>(&function)},
     KERNEL_EXTRA("ApiSetQueryApiSetPresence",BridgeApiSetQueryApiSetPresence)
     KERNEL_EXTRA("ResolveDelayLoadedAPI",BridgeResolveDelayLoadedAPI)
     KERNEL_EXTRA("GetThreadPriority",BridgeGetThreadPriority)
@@ -1073,6 +1372,58 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("GetModuleFileNameA",BridgeGetModuleFileNameA)
     KERNEL_EXTRA("GetThreadLocale",BridgeGetThreadLocale)
     KERNEL_EXTRA("SetThreadLocale",BridgeSetThreadLocale)
+    KERNEL_EXTRA("CompareStringA",BridgeCompareStringA)
+    KERNEL_EXTRA("ConvertDefaultLocale",BridgeConvertDefaultLocale)
+    KERNEL_EXTRA("GetUserDefaultLocaleName",BridgeGetUserDefaultLocaleName)
+    KERNEL_EXTRA("GetSystemDefaultLocaleName",BridgeGetSystemDefaultLocaleName)
+    KERNEL_EXTRA("GetSystemDefaultLCID",BridgeGetSystemDefaultLCID)
+    KERNEL_EXTRA("LCIDToLocaleName",BridgeLCIDToLocaleName)
+    KERNEL_EXTRA("LocaleNameToLCID",BridgeLocaleNameToLCID)
+    KERNEL_EXTRA("ResolveLocaleName",BridgeResolveLocaleName)
+    KERNEL_EXTRA("IsValidLocaleName",BridgeIsValidLocaleName)
+    KERNEL_EXTRA("FindNLSStringEx",BridgeFindNLSStringEx)
+    KERNEL_EXTRA("FindStringOrdinal",BridgeFindStringOrdinal)
+    KERNEL_EXTRA("FoldStringA",BridgeFoldStringA)
+    KERNEL_EXTRA("NormalizeString",BridgeNormalizeString)
+    KERNEL_EXTRA("IsNormalizedString",BridgeIsNormalizedString)
+    KERNEL_EXTRA("GetNLSVersion",BridgeGetNLSVersion)
+    KERNEL_EXTRA("GetNLSVersionEx",BridgeGetNLSVersionEx)
+    KERNEL_EXTRA("GetCPInfoExA",BridgeGetCPInfoExA)
+    KERNEL_EXTRA("GetCPInfoExW",BridgeGetCPInfoExW)
+    KERNEL_EXTRA("GetDateFormatA",BridgeGetDateFormatA)
+    KERNEL_EXTRA("GetTimeFormatA",BridgeGetTimeFormatA)
+    KERNEL_EXTRA("GetNumberFormatA",BridgeGetNumberFormatA)
+    KERNEL_EXTRA("GetNumberFormatW",BridgeGetNumberFormatW)
+    KERNEL_EXTRA("GetNumberFormatEx",BridgeGetNumberFormatEx)
+    KERNEL_EXTRA("GetCurrencyFormatA",BridgeGetCurrencyFormatA)
+    KERNEL_EXTRA("GetCurrencyFormatW",BridgeGetCurrencyFormatW)
+    KERNEL_EXTRA("GetCurrencyFormatEx",BridgeGetCurrencyFormatEx)
+    KERNEL_EXTRA("GetPrivateProfileIntA",BridgeGetPrivateProfileIntA)
+    KERNEL_EXTRA("GetPrivateProfileIntW",BridgeGetPrivateProfileIntW)
+    KERNEL_EXTRA("GetPrivateProfileStringA",BridgeGetPrivateProfileStringA)
+    KERNEL_EXTRA("GetPrivateProfileStringW",BridgeGetPrivateProfileStringW)
+    KERNEL_EXTRA("GetPrivateProfileSectionA",BridgeGetPrivateProfileSectionA)
+    KERNEL_EXTRA("GetPrivateProfileSectionW",BridgeGetPrivateProfileSectionW)
+    KERNEL_EXTRA("GetPrivateProfileSectionNamesA",BridgeGetPrivateProfileSectionNamesA)
+    KERNEL_EXTRA("GetPrivateProfileSectionNamesW",BridgeGetPrivateProfileSectionNamesW)
+    KERNEL_EXTRA("GetPrivateProfileStructA",BridgeGetPrivateProfileStructA)
+    KERNEL_EXTRA("GetPrivateProfileStructW",BridgeGetPrivateProfileStructW)
+    KERNEL_EXTRA("WritePrivateProfileStringA",BridgeWritePrivateProfileStringA)
+    KERNEL_EXTRA("WritePrivateProfileStringW",BridgeWritePrivateProfileStringW)
+    KERNEL_EXTRA("WritePrivateProfileSectionA",BridgeWritePrivateProfileSectionA)
+    KERNEL_EXTRA("WritePrivateProfileSectionW",BridgeWritePrivateProfileSectionW)
+    KERNEL_EXTRA("WritePrivateProfileStructA",BridgeWritePrivateProfileStructA)
+    KERNEL_EXTRA("WritePrivateProfileStructW",BridgeWritePrivateProfileStructW)
+    KERNEL_EXTRA("GetProfileIntA",BridgeGetProfileIntA)
+    KERNEL_EXTRA("GetProfileIntW",BridgeGetProfileIntW)
+    KERNEL_EXTRA("GetProfileStringA",BridgeGetProfileStringA)
+    KERNEL_EXTRA("GetProfileStringW",BridgeGetProfileStringW)
+    KERNEL_EXTRA("GetProfileSectionA",BridgeGetProfileSectionA)
+    KERNEL_EXTRA("GetProfileSectionW",BridgeGetProfileSectionW)
+    KERNEL_EXTRA("WriteProfileStringA",BridgeWriteProfileStringA)
+    KERNEL_EXTRA("WriteProfileStringW",BridgeWriteProfileStringW)
+    KERNEL_EXTRA("WriteProfileSectionA",BridgeWriteProfileSectionA)
+    KERNEL_EXTRA("WriteProfileSectionW",BridgeWriteProfileSectionW)
     KERNEL_EXTRA("GetSystemTime",BridgeGetSystemTime)
     KERNEL_EXTRA("SystemTimeToFileTime",BridgeSystemTimeToFileTime)
     KERNEL_EXTRA("SetLocalTime",BridgeSetLocalTime)
@@ -1080,9 +1431,25 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("VirtualQuery",BridgeVirtualQuery)
     KERNEL_EXTRA("ReadProcessMemory",BridgeReadProcessMemory)
     KERNEL_EXTRA("GetVolumePathNameW",BridgeGetVolumePathNameW)
+    KERNEL_EXTRA("GetVolumePathNameA",BridgeGetVolumePathNameA)
+    KERNEL_EXTRA("FindFirstVolumeW",BridgeFindFirstVolumeW)
+    KERNEL_EXTRA("FindFirstVolumeA",BridgeFindFirstVolumeA)
+    KERNEL_EXTRA("FindNextVolumeW",BridgeFindNextVolumeW)
+    KERNEL_EXTRA("FindNextVolumeA",BridgeFindNextVolumeA)
+    KERNEL_EXTRA("FindVolumeClose",BridgeFindVolumeClose)
+    KERNEL_EXTRA("GetVolumeNameForVolumeMountPointW",BridgeGetVolumeNameForVolumeMountPointW)
+    KERNEL_EXTRA("GetVolumeNameForVolumeMountPointA",BridgeGetVolumeNameForVolumeMountPointA)
+    KERNEL_EXTRA("GetVolumePathNamesForVolumeNameW",BridgeGetVolumePathNamesForVolumeNameW)
+    KERNEL_EXTRA("GetVolumePathNamesForVolumeNameA",BridgeGetVolumePathNamesForVolumeNameA)
+    KERNEL_EXTRA("FindFirstChangeNotificationA",BridgeFindFirstChangeNotificationA)
+    KERNEL_EXTRA("GetVolumeInformationByHandleW",BridgeGetVolumeInformationByHandleW)
+    KERNEL_EXTRA("ReOpenFile",BridgeReOpenFile)
     KERNEL_EXTRA("NeedCurrentDirectoryForExePathW",BridgeNeedCurrentDirectoryForExePathW)
+    KERNEL_EXTRA("NeedCurrentDirectoryForExePathA",BridgeNeedCurrentDirectoryForExePathA)
+    KERNEL_EXTRA("SetSearchPathMode",BridgeSetSearchPathMode)
     KERNEL_EXTRA("SetEnvironmentStringsW",BridgeSetEnvironmentStringsW)
     KERNEL_EXTRA("SearchPathW",BridgeSearchPathW)
+    KERNEL_EXTRA("SearchPathA",BridgeSearchPathA)
     KERNEL_EXTRA("GetNumaHighestNodeNumber",BridgeGetNumaHighestNodeNumber)
     KERNEL_EXTRA("GetNumaNodeProcessorMaskEx",BridgeGetNumaNodeProcessorMaskEx)
     KERNEL_EXTRA("GetLogicalProcessorInformation",BridgeGetLogicalProcessorInformation)
@@ -1095,8 +1462,14 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("GetCurrentProcessorNumberEx",::GetCurrentProcessorNumberEx)
     KERNEL_EXTRA("GetThreadGroupAffinity",BridgeGetThreadGroupAffinity)
     KERNEL_EXTRA("CreateSymbolicLinkW",BridgeCreateSymbolicLinkW)
-    {}
 #undef KERNEL_EXTRA
+    };
+    for (const auto& entry : exports)
+    {
+        if (symbol.name != entry.name) continue;
+        result.targetAddress = entry.address;
+        break;
+    }
     if(result.targetAddress){result.disposition=ImportDisposition::NeedsBridge;result.note=L"Guest kernel adapter; privileged/unsupported operations report explicit Win32 failure.";}return result;
 }
 } }

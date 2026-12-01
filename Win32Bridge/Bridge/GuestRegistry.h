@@ -42,6 +42,8 @@ namespace Win32Bridge { namespace Bridge {
         bool DeleteKey(HKEY parent, LPCWSTR subKey, DWORD* error);
         bool DeleteOpenKey(HKEY key, DWORD* error);
         bool DeleteTree(HKEY parent, LPCWSTR subKey, DWORD* error);
+        bool CopyTree(HKEY source, LPCWSTR subKey, HKEY destination, DWORD* error);
+        bool RenameKey(HKEY key, LPCWSTR subKey, LPCWSTR newName, DWORD* error);
         struct KeyInfo
         {
             std::wstring name;
@@ -71,6 +73,7 @@ namespace Win32Bridge { namespace Bridge {
     private:
         struct Value { std::wstring name; DWORD type = REG_NONE; std::vector<BYTE> data; };
         struct Key { std::wstring path; std::wstring displayPath; std::unordered_map<std::wstring, Value> values; };
+        using KeyTable = std::unordered_map<std::wstring, Key>;
         struct Handle
         {
             const GuestRegistryContext* owner;
@@ -109,6 +112,8 @@ namespace Win32Bridge { namespace Bridge {
             std::wstring* displayPath, REGSAM* parentAccess, DWORD* error) const;
         bool LoadHiveLocked(const Hive& hive, bool* existed, DWORD* error);
         bool SaveHiveLocked(const Hive& hive, DWORD* error) const;
+        bool CommitTreeLocked(const Hive& hive, KeyTable changes,
+            const std::vector<std::wstring>& removals, DWORD* error);
         bool SavePathLocked(const std::wstring& path, DWORD* error) const;
         bool SaveAllLocked(DWORD* error) const;
         void SeedDefaultsLocked();

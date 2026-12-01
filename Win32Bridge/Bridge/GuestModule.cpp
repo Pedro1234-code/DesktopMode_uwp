@@ -4,6 +4,7 @@
 
 #include "Bridge/ApiSet.h"
 #include "Bridge/ActivationContext.h"
+#include "Bridge/Advapi32Shims.h"
 #include "Bridge/PeImage.h"
 #include "Bridge/PeMapper.h"
 #include "Bridge/GuestResources.h"
@@ -560,6 +561,40 @@ bool GuestModuleLoader::NeedsCurrentDirectoryForExecutable(LPCWSTR name) const
     std::wstring value;
     return name && (std::wcspbrk(name, L"\\/") ||
         !m_environment.Get(L"NoDefaultCurrentDirectoryInExePath", &value));
+}
+
+bool GuestModuleLoader::SetSearchPathMode(DWORD flags, DWORD* win32Error)
+{
+    SearchPathMode requested{};
+    switch (flags)
+    {
+    case 0x00000001: requested = SearchPathMode::Safe; break;
+    case 0x00010000: requested = SearchPathMode::Unsafe; break;
+    case 0x00008001: requested = SearchPathMode::PermanentlySafe; break;
+    default: SetWin32Error(win32Error, ERROR_INVALID_PARAMETER); return false;
+    }
+    auto current = m_searchPathMode.load();
+    do
+    {
+        if (current == SearchPathMode::PermanentlySafe && current != requested)
+        {
+            SetWin32Error(win32Error, ERROR_ACCESS_DENIED);
+            return false;
+        }
+    } while (!m_searchPathMode.compare_exchange_weak(current, requested));
+    SetWin32Error(win32Error, ERROR_SUCCESS);
+    return true;
+}
+
+bool GuestModuleLoader::UsesSafeSearchPath() const
+{
+    const auto mode = m_searchPathMode.load();
+    if (mode != SearchPathMode::SystemDefault) return mode != SearchPathMode::Unsafe;
+    constexpr DWORD readDword = 0x10; // RRF_RT_REG_DWORD
+    DWORD configured = 0;
+    DWORD size = sizeof(configured);
+    return BridgeRegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Session Manager",
+        L"SafeProcessSearchMode", readDword, nullptr, &configured, &size) == ERROR_SUCCESS && configured != 0;
 }
 
 bool GuestModuleLoader::AddDllDirectory(

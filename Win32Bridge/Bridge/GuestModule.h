@@ -9,6 +9,7 @@
 #include "Bridge/ProcessEnvironment.h"
 #include "Bridge/RuntimeImage.h"
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 #include <cstdint>
@@ -110,6 +111,8 @@ namespace Bridge
             std::wstring* logicalPath,
             DWORD* win32Error) const;
         bool NeedsCurrentDirectoryForExecutable(LPCWSTR name) const;
+        bool SetSearchPathMode(DWORD flags, DWORD* win32Error);
+        bool UsesSafeSearchPath() const;
         ProcessEnvironment& Environment() { return m_environment; }
         CrtStdio& Stdio() { return m_stdio; }
         CrtFileDescriptors& CrtFiles() { return m_crtFiles; }
@@ -169,6 +172,8 @@ namespace Bridge
         std::wstring m_legacyDllDirectory;
         bool m_legacyDllDirectorySpecified = false;
         DWORD m_defaultDllDirectoryFlags = 0;
+        enum class SearchPathMode { SystemDefault, Unsafe, Safe, PermanentlySafe };
+        std::atomic<SearchPathMode> m_searchPathMode{SearchPathMode::SystemDefault};
         ULONG_PTR m_nextDllDirectoryCookie = 1;
         std::uint64_t m_nextAttachSequence = 1;
     };

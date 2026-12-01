@@ -539,6 +539,63 @@ namespace
         return 0;
     }
 
+    int VolumeDiscovery(HWND)
+    {
+        struct ScratchFile
+        {
+            wchar_t path[MAX_PATH]{};
+            HANDLE handle = INVALID_HANDLE_VALUE;
+            ~ScratchFile()
+            {
+                if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+                if (path[0]) DeleteFileW(path);
+            }
+        } file;
+        wchar_t temp[MAX_PATH]{}, volume[MAX_PATH]{}, mount[MAX_PATH]{};
+        const auto tempSize = GetTempPathW(ARRAYSIZE(temp), temp);
+        if (!tempSize || tempSize >= ARRAYSIZE(temp) || !GetTempFileNameW(temp, L"vol", 0, file.path))
+            return __LINE__;
+        if (!GetVolumePathNameW(file.path, mount, ARRAYSIZE(mount)) ||
+            !GetVolumeNameForVolumeMountPointW(mount, volume, ARRAYSIZE(volume))) return __LINE__;
+        DWORD required = 0;
+        if (GetVolumePathNamesForVolumeNameW(volume, nullptr, 0, &required) ||
+            GetLastError() != ERROR_MORE_DATA || required < 2 || required > 65536) return __LINE__;
+        std::vector<wchar_t> paths(required, L'\0');
+        if (!GetVolumePathNamesForVolumeNameW(volume, paths.data(), required, &required)) return __LINE__;
+        bool hasMount = false;
+        for (const auto* root = paths.data(); *root; root += std::wcslen(root) + 1)
+            hasMount = hasMount || _wcsicmp(root, mount) == 0;
+        if (!hasMount) return __LINE__;
+
+        wchar_t entry[MAX_PATH]{};
+        const HANDLE search = FindFirstVolumeW(entry, ARRAYSIZE(entry));
+        if (search == INVALID_HANDLE_VALUE) return __LINE__;
+        bool found = false;
+        do { found = found || _wcsicmp(entry, volume) == 0; }
+        while (FindNextVolumeW(search, entry, ARRAYSIZE(entry)));
+        const DWORD end = GetLastError();
+        if (!FindVolumeClose(search) || !found || end != ERROR_NO_MORE_FILES) return __LINE__;
+
+        file.handle = CreateFileW(file.path, GENERIC_READ, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file.handle == INVALID_HANDLE_VALUE) return __LINE__;
+        wchar_t guidPath[2 * MAX_PATH]{};
+        const auto length = GetFinalPathNameByHandleW(file.handle, guidPath, ARRAYSIZE(guidPath), 0x1);
+        if (!length || length >= ARRAYSIZE(guidPath) ||
+            _wcsnicmp(guidPath, volume, std::wcslen(volume)) != 0) return __LINE__;
+        const HANDLE reopened = CreateFileW(guidPath, GENERIC_READ, FILE_SHARE_READ, nullptr,
+            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (reopened == INVALID_HANDLE_VALUE) return __LINE__;
+        BY_HANDLE_FILE_INFORMATION original{}, roundTrip{};
+        const bool same = GetFileInformationByHandle(file.handle, &original) &&
+            GetFileInformationByHandle(reopened, &roundTrip) &&
+            original.dwVolumeSerialNumber == roundTrip.dwVolumeSerialNumber &&
+            original.nFileIndexHigh == roundTrip.nFileIndexHigh &&
+            original.nFileIndexLow == roundTrip.nFileIndexLow;
+        CloseHandle(reopened);
+        return same ? 0 : __LINE__;
+    }
+
     int DosPathResolution(HWND)
     {
         wchar_t original[MAX_PATH]{}, windows[MAX_PATH]{}, path[MAX_PATH]{};
@@ -595,10 +652,34 @@ namespace
             found = leaf && exists(scratch) &&
                 search(temp, leaf + 1, nullptr, sizeof(path), path, &part) == std::wcslen(scratch) * sizeof(wchar_t) &&
                 part && _wcsicmp(path, scratch) == 0;
+            const auto size = SearchPathW(nullptr, scratch, L".exe", 0, nullptr, nullptr);
+            found = found && size == std::wcslen(scratch) + 1 &&
+                SearchPathW(nullptr, scratch, L".exe", ARRAYSIZE(path), path, &part) + 1 == size &&
+                part && _wcsicmp(part, leaf + 1) == 0 && _wcsicmp(path, scratch) == 0;
             DeleteFileW(scratch);
         }
         const BOOL restored = SetCurrentDirectoryW(original);
         return restored && relative && driveRelative && rootRelative && native && extended && devices && found ? 0 : __LINE__;
+    }
+
+    int SearchPathContracts(HWND)
+    {
+        if (SetSearchPathMode(0x00018000) || GetLastError() != ERROR_INVALID_PARAMETER ||
+            !SetSearchPathMode(0x00000001)) return __LINE__;
+
+        char temp[MAX_PATH]{}, scratch[MAX_PATH]{}, path[MAX_PATH]{};
+        const auto tempSize = GetTempPathA(ARRAYSIZE(temp), temp);
+        if (!tempSize || tempSize >= ARRAYSIZE(temp) || !GetTempFileNameA(temp, "spt", 0, scratch))
+            return __LINE__;
+        const auto* leaf = std::strrchr(scratch, '\\');
+        char* part = nullptr;
+        const auto required = leaf ? SearchPathA(temp, leaf + 1, nullptr, 0, nullptr, nullptr) : 0;
+        const bool valid = required == std::strlen(scratch) + 1 &&
+            SearchPathA(temp, leaf + 1, nullptr, ARRAYSIZE(path), path, &part) + 1 == required &&
+            part && _stricmp(part, leaf + 1) == 0 && _stricmp(path, scratch) == 0 &&
+            NeedCurrentDirectoryForExePathA(".\\validation.exe");
+        DeleteFileA(scratch);
+        return valid ? 0 : __LINE__;
     }
 
     struct WaitCallbackState
@@ -962,6 +1043,58 @@ namespace
         return std::wstring_view(text, result->length / sizeof(wchar_t)) == GetCommandLineW() ? 0 : __LINE__;
     }
 
+    int LocaleContracts(HWND)
+    {
+        constexpr LCID portuguese = 0x0416;
+        constexpr LCID english = 0x0409;
+        wchar_t locale[LOCALE_NAME_MAX_LENGTH]{};
+        if (!LCIDToLocaleName(portuguese, locale, ARRAYSIZE(locale), 0) ||
+            std::wcscmp(locale, L"pt-BR") || LocaleNameToLCID(locale, 0) != portuguese) return __LINE__;
+
+        DWORD codePage = 0;
+        if (!GetLocaleInfoW(english, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER,
+            reinterpret_cast<LPWSTR>(&codePage), sizeof(codePage) / sizeof(wchar_t)) || codePage != 1252)
+            return __LINE__;
+
+        const SYSTEMTIME date{2026, 6, 0, 13, 0, 0, 0, 0};
+        wchar_t dateText[48]{};
+        if (!GetDateFormatW(portuguese, 0, &date, L"dd MMMM yyyy", dateText, ARRAYSIZE(dateText)) ||
+            std::wcscmp(dateText, L"13 junho 2026")) return __LINE__;
+
+        char separator[] = ":", grouping[] = "_", number[24]{};
+        const NUMBERFMTA format{1, 1, 3, separator, grouping, 1};
+        if (GetNumberFormatA(english, 0, "1234.5", &format, nullptr, 0) != 8 ||
+            GetNumberFormatA(english, 0, "1234.5", &format, number, ARRAYSIZE(number)) != 8 ||
+            std::strcmp(number, "1_234:5")) return __LINE__;
+        SetLastError(ERROR_SUCCESS);
+        if (GetNumberFormatA(english, 0, "1234.5", &format, number, 3) ||
+            GetLastError() != ERROR_INSUFFICIENT_BUFFER) return __LINE__;
+
+        if (CompareStringA(english, NORM_IGNORECASE, "caf\xe9", -1, "CAF\xc9", -1) != CSTR_EQUAL)
+            return __LINE__;
+        int found = 0;
+        if (FindNLSString(portuguese, FIND_FROMSTART | NORM_IGNORECASE | NORM_IGNORENONSPACE,
+            L"caf\u00e9", -1, L"CAFE", -1, &found) != 0 || found != 4) return __LINE__;
+        const int keySize = LCMapStringW(portuguese, LCMAP_SORTKEY, L"caf\u00e9", -1, nullptr, 0);
+        if (keySize <= 1) return __LINE__;
+        std::vector<wchar_t> sortKey((keySize + sizeof(wchar_t) - 1) / sizeof(wchar_t));
+        if (LCMapStringW(portuguese, LCMAP_SORTKEY, L"caf\u00e9", -1, sortKey.data(), keySize) != keySize)
+            return __LINE__;
+
+        struct Module
+        {
+            HMODULE handle = LoadLibraryW(L"normaliz.dll");
+            ~Module() { if (handle) FreeLibrary(handle); }
+        } normalization;
+        using Normalize = int (WINAPI*)(NORM_FORM, LPCWSTR, int, LPWSTR, int);
+        if (!normalization.handle) return __LINE__;
+        const auto normalize = reinterpret_cast<Normalize>(GetProcAddress(normalization.handle, "NormalizeString"));
+        wchar_t composed[8]{};
+        if (!normalize || normalize(NormalizationC, L"e\u0301", -1, composed, ARRAYSIZE(composed)) <= 0 ||
+            std::wcscmp(composed, L"\u00e9")) return __LINE__;
+        return 0;
+    }
+
     int ProcessDiagnostics(HWND)
     {
         std::vector<DWORD> ids(1024);
@@ -1008,6 +1141,104 @@ namespace
             value != RegistryParentValue) return __LINE__;
         return RegSetKeyValueW(HKEY_CURRENT_USER, path, L"Reply", REG_DWORD,
             &RegistryChildValue, sizeof(RegistryChildValue));
+    }
+
+    int KnownFoldersAndPidls(HWND)
+    {
+        struct ShellLibrary
+        {
+            HMODULE module = LoadLibraryW(L"shell32.dll");
+            ~ShellLibrary() { if (module) FreeLibrary(module); }
+        } shell;
+        if (!shell.module) return GetLastError();
+        using KnownPath = HRESULT (WINAPI*)(REFGUID, DWORD, HANDLE, PWSTR*);
+        using LegacyPath = HRESULT (WINAPI*)(HWND, int, HANDLE, DWORD, LPWSTR);
+        using KnownIdList = HRESULT (WINAPI*)(REFGUID, DWORD, HANDLE, void**);
+        using PathFromIdList = BOOL (WINAPI*)(const void*, LPWSTR, DWORD, DWORD);
+        using IdListFromPath = void* (WINAPI*)(LPCWSTR);
+        const auto known = reinterpret_cast<KnownPath>(GetProcAddress(shell.module, "SHGetKnownFolderPath"));
+        const auto legacy = reinterpret_cast<LegacyPath>(GetProcAddress(shell.module, "SHGetFolderPathW"));
+        const auto knownIdList = reinterpret_cast<KnownIdList>(GetProcAddress(shell.module, "SHGetKnownFolderIDList"));
+        const auto toPath = reinterpret_cast<PathFromIdList>(GetProcAddress(shell.module, "SHGetPathFromIDListEx"));
+        const auto fromPath = reinterpret_cast<IdListFromPath>(GetProcAddress(shell.module, "ILCreateFromPathW"));
+        if (!known || !legacy || !knownIdList || !toPath || !fromPath) return __LINE__;
+
+        constexpr GUID programData{0x62ab5d82, 0xfdc1, 0x4dc3, {0xa9, 0xdd, 0x07, 0x0d, 0x1d, 0x49, 0x5d, 0x97}};
+        PWSTR knownPath = nullptr;
+        wchar_t legacyPath[MAX_PATH]{};
+        const HRESULT status = known(programData, 0, nullptr, &knownPath);
+        const bool agrees = SUCCEEDED(status) && knownPath &&
+            SUCCEEDED(legacy(nullptr, 35, nullptr, 0, legacyPath)) && _wcsicmp(knownPath, legacyPath) == 0;
+        CoTaskMemFree(knownPath);
+        if (!agrees) return __LINE__;
+
+        void* item = nullptr;
+        if (FAILED(knownIdList(programData, 0, nullptr, &item))) return __LINE__;
+        wchar_t decoded[MAX_PATH]{}, shortBuffer[2]{};
+        const bool decodedKnown = toPath(item, decoded, ARRAYSIZE(decoded), 0) &&
+            _wcsicmp(decoded, legacyPath) == 0 && !toPath(item, shortBuffer, ARRAYSIZE(shortBuffer), 0);
+        CoTaskMemFree(item);
+        if (!decodedKnown) return __LINE__;
+        item = fromPath(legacyPath);
+        const bool decodedFileSystem = item && toPath(item, decoded, ARRAYSIZE(decoded), 0) &&
+            _wcsicmp(decoded, legacyPath) == 0;
+        CoTaskMemFree(item);
+        return decodedFileSystem ? 0 : __LINE__;
+    }
+
+    int RegistryTreeMutation(HWND)
+    {
+        const std::wstring path = L"Software\\Win32Bridge-registry-tree-" +
+            std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+        struct Cleanup
+        {
+            const std::wstring& path;
+            HKEY root = nullptr;
+            HKEY source = nullptr;
+            HKEY destination = nullptr;
+            HKEY child = nullptr;
+            ~Cleanup()
+            {
+                if (child) RegCloseKey(child);
+                if (destination) RegCloseKey(destination);
+                if (source) RegCloseKey(source);
+                if (root) RegCloseKey(root);
+                RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str());
+            }
+        } handles{path};
+        constexpr REGSAM access = KEY_READ | KEY_WRITE | DELETE;
+        DWORD expected = 42;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0, access,
+                nullptr, &handles.root, nullptr) ||
+            RegCreateKeyExW(handles.root, L"Source", 0, nullptr, 0, access,
+                nullptr, &handles.source, nullptr) ||
+            RegCreateKeyExW(handles.root, L"Destination", 0, nullptr, 0, access,
+                nullptr, &handles.destination, nullptr) ||
+            RegSetKeyValueW(handles.source, L"Child", nullptr, REG_DWORD, &expected, sizeof(expected)) ||
+            RegSetKeyValueW(handles.destination, nullptr, L"Retained", REG_DWORD, &expected, sizeof(expected)) ||
+            RegCopyTreeW(handles.root, L"Source", handles.destination) ||
+            RegOpenKeyExW(handles.destination, L"Child", 0, access, &handles.child)) return __LINE__;
+
+        struct UnicodeString { USHORT length; USHORT maximumLength; PWSTR buffer; };
+        using Rename = LONG (NTAPI*)(HKEY, const UnicodeString*);
+        const auto rename = reinterpret_cast<Rename>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtRenameKey"));
+        wchar_t newName[] = L"Renamed";
+        const UnicodeString name{sizeof(newName) - sizeof(wchar_t), sizeof(newName), newName};
+        if (!rename || rename(handles.destination, &name) < 0) return __LINE__;
+
+        wchar_t childName[32]{};
+        DWORD value = 0;
+        DWORD size = sizeof(value);
+        if (RegGetValueW(handles.child, nullptr, nullptr, RRF_RT_REG_DWORD, nullptr, &value, &size) ||
+            value != expected ||
+            RegEnumKeyW(handles.destination, 0, childName, ARRAYSIZE(childName)) ||
+            lstrcmpW(childName, L"Child") != 0) return __LINE__;
+        size = sizeof(value);
+        if (RegGetValueW(handles.root, L"Renamed", L"Retained", RRF_RT_REG_DWORD, nullptr, &value, &size) ||
+            value != expected) return __LINE__;
+        size = sizeof(value);
+        return RegGetValueW(handles.root, L"Destination", L"Retained", RRF_RT_REG_DWORD,
+            nullptr, &value, &size) == ERROR_FILE_NOT_FOUND ? 0 : __LINE__;
     }
 
     int RegistryAcrossProcesses(HWND)
@@ -1286,17 +1517,22 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
         {L"Private heap and native RTL", PrivateHeap},
         {L"Environment and expansion", Environment}, {L"ANSI system paths and drives", AnsiSystemPaths},
         {L"ANSI path and volume metadata", AnsiPathMetadata}, {L"Computer identity", ComputerIdentity},
+        {L"Volume discovery and GUID paths", VolumeDiscovery},
         {L"DOS path resolution", DosPathResolution}, {L"SHLWAPI path helpers", ShellPaths},
+        {L"Executable and file search paths", SearchPathContracts},
         {L"SHLWAPI string helpers", ShellStrings}, {L"SHLWAPI registry values", ShellRegistryValues},
         {L"Registry change notifications", RegistryNotifications},
         {L"Legacy registry and default values", LegacyRegistry},
         {L"Native registry and Win32 handle sharing", NativeRegistry},
         {L"Registry across guest processes", RegistryAcrossProcesses},
+        {L"Registry tree copy and rename", RegistryTreeMutation},
+        {L"Known folders and shell PIDLs", KnownFoldersAndPidls},
         {L"Process and thread diagnostics", ProcessDiagnostics},
         {L"Native command line by process handle", ProcessCommandLineInformation},
         {L"Thread pool waits", ThreadpoolWait},
         {L"Thread priority and handle access", ThreadScheduling},
         {L"CPU topology and memory status", ProcessorTopology},
+        {L"Locale, formatting and normalization", LocaleContracts},
         {L"Thread pool work and one-shot callbacks", ThreadpoolWork},
         {L"Thread pool timers and cancellation", ThreadpoolTimer},
         {L"Registered waits and cancellation", RegisteredWait},

@@ -1219,7 +1219,7 @@ LONG NTAPI GuestNtMapViewOfSection(HANDLE section, HANDLE process, void** base, 
     default: return NtNotSupported;
     }
     const auto kernel = CurrentGuestKernelContext();
-    const auto mapping = kernel ? std::static_pointer_cast<GuestFileMapping>(kernel->LookupFileMappingHandle(section))
+    const auto mapping = kernel ? std::static_pointer_cast<GuestFileMapping>(kernel->LookupFileMappingHandle(section, nullptr))
                                 : nullptr;
     if (!mapping) return NtInvalidHandle;
     if (mapping->protection & SEC_RESERVE) return NtNotSupported;
@@ -1698,7 +1698,8 @@ LONG NTAPI GuestNtDuplicateObject(HANDLE sourceProcess, HANDLE source, HANDLE ta
     DWORD flags = (attributes & Inherit) ? GuestKernelContext::HandleInherit : 0;
     if ((options & SameAttributes) && source != BridgeGetCurrentProcess() && source != BridgeGetCurrentThread() &&
         !BridgeGetHandleInformation(source, &flags)) return NativeStatus(BridgeGetLastError());
-    if (!(options & SameAccess) && kernel->LookupFileMappingHandle(source)) access = NativeSectionHandleAccess(access);
+    if (!(options & SameAccess) && kernel->LookupFileMappingHandle(source, nullptr))
+        access = NativeSectionHandleAccess(access);
     HANDLE duplicate = nullptr;
     if (!BridgeDuplicateHandle(sourceProcess, source, targetProcess, &duplicate, access,
         (flags & GuestKernelContext::HandleInherit) != 0, options & (CloseSource | SameAccess)))
@@ -1837,6 +1838,23 @@ LONG NTAPI GuestNtFlushKey(HKEY key)
     {
         DWORD error = ERROR_SUCCESS;
         return registry->FlushKey(key, &error) ? 0 : NativeRegistryStatus(error);
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG NTAPI GuestNtRenameKey(HKEY key, const GuestUnicodeString* newName)
+{
+    const auto registry = CurrentGuestRegistryContext();
+    if (!registry) return NtInvalidHandle;
+    try
+    {
+        std::wstring name;
+        const LONG captured = CaptureRegistryString(newName, name);
+        if (captured) return captured;
+        DWORD error = ERROR_SUCCESS;
+        if (registry->RenameKey(key, nullptr, name.c_str(), &error)) return 0;
+        if (error == ERROR_ALREADY_EXISTS) return NtObjectNameCollision;
+        return NativeRegistryStatus(error);
     }
     catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
 }
@@ -3730,7 +3748,8 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
         return result;
     }
     if(_wcsicmp(symbol.library.c_str(),L"ntdll.dll"))return result;
-#define NATIVE_EXPORT(exportName,function) if(symbol.name==L##exportName)result.targetAddress=reinterpret_cast<ULONGLONG>(&function);else
+    static const struct { const wchar_t* name; ULONGLONG address; } exports[] = {
+#define NATIVE_EXPORT(exportName,function) {L##exportName, reinterpret_cast<ULONGLONG>(&function)},
     NATIVE_EXPORT("RtlDetermineDosPathNameType_U",GuestRtlDetermineDosPathNameTypeU)
     NATIVE_EXPORT("RtlGetFullPathName_U",GuestRtlGetFullPathNameU)
     NATIVE_EXPORT("RtlGetFullPathName_UEx",GuestRtlGetFullPathNameUEx)
@@ -3782,6 +3801,8 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
     NATIVE_EXPORT("ZwCreateKey",GuestNtCreateKey)
     NATIVE_EXPORT("NtDeleteKey",GuestNtDeleteKey)
     NATIVE_EXPORT("ZwDeleteKey",GuestNtDeleteKey)
+    NATIVE_EXPORT("NtRenameKey",GuestNtRenameKey)
+    NATIVE_EXPORT("ZwRenameKey",GuestNtRenameKey)
     NATIVE_EXPORT("NtFlushKey",GuestNtFlushKey)
     NATIVE_EXPORT("ZwFlushKey",GuestNtFlushKey)
     NATIVE_EXPORT("NtQueryValueKey",GuestNtQueryValueKey)
@@ -3969,8 +3990,14 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
     NATIVE_EXPORT("ZwSetInformationProcess",GuestNtSetInformationProcess)
     NATIVE_EXPORT("NtSetInformationThread",GuestNtSetInformationThread)
     NATIVE_EXPORT("ZwSetInformationThread",GuestNtSetInformationThread)
-    {}
 #undef NATIVE_EXPORT
+    };
+    for (const auto& entry : exports)
+    {
+        if (symbol.name != entry.name) continue;
+        result.targetAddress = entry.address;
+        break;
+    }
     if(result.targetAddress){result.disposition=ImportDisposition::NeedsBridge;result.note=L"Guest NT adapter; unsupported classes/operations return explicit NTSTATUS failures.";}return result;
 }
 } }

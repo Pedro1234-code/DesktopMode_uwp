@@ -58,40 +58,320 @@ namespace
         return CopyGuestComputerName(format, L"Win32Bridge", buffer, capacity, ERROR_MORE_DATA);
     }
 
-    int CopyKernelLocaleText(const std::wstring& text, LPWSTR buffer, int characterCount)
+    template<typename Result>
+    Result GuestNlsResult(Result result)
     {
-        const int required = static_cast<int>(text.size() + 1);
-        if (!buffer || characterCount == 0) return required;
-        if (characterCount < required)
-        {
-            SetGuestLastError(ERROR_INSUFFICIENT_BUFFER);
-            return 0;
-        }
-        memcpy(buffer, text.c_str(), static_cast<size_t>(required) * sizeof(wchar_t));
-        SetGuestLastError(ERROR_SUCCESS);
-        return required;
-    }
-
-    std::wstring KernelTwoDigits(WORD value)
-    {
-        wchar_t result[3]{};
-        swprintf_s(result, L"%02u", static_cast<unsigned>(value));
+        if (!result) SetGuestLastError(::GetLastError());
         return result;
     }
 
-    void ReplaceKernelFormatToken(
-        std::wstring* output,
-        const wchar_t* token,
-        const std::wstring& value)
+    LCID WINAPI BridgeConvertDefaultLocale(LCID locale)
     {
-        size_t offset = 0;
-        const size_t tokenLength = wcslen(token);
-        while ((offset = output->find(token, offset)) != std::wstring::npos)
-        {
-            output->replace(offset, tokenLength, value);
-            offset += value.size();
-        }
+        if (locale == LOCALE_SYSTEM_DEFAULT)
+            return MAKELCID(BridgeGetSystemDefaultLangID(), SORT_DEFAULT);
+        if (locale == LOCALE_USER_DEFAULT || locale == LOCALE_NEUTRAL)
+            return MAKELCID(BridgeGetUserDefaultLangID(), SORT_DEFAULT);
+        return locale;
     }
+
+    bool ReadGuestLocaleName(LCID locale, wchar_t (&name)[LOCALE_NAME_MAX_LENGTH])
+    {
+        return GuestNlsResult(::LCIDToLocaleName(BridgeConvertDefaultLocale(locale), name,
+            ARRAYSIZE(name), LOCALE_ALLOW_NEUTRAL_NAMES)) != 0;
+    }
+
+    UINT GuestLocaleCodePage(const wchar_t* locale, DWORD flags)
+    {
+        DWORD codePage = GuestAnsiCodePage;
+        if ((flags & LOCALE_USE_CP_ACP) == 0)
+        {
+            DWORD defaultCodePage = 0;
+            if (::GetLocaleInfoEx(locale, LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER,
+                reinterpret_cast<LPWSTR>(&defaultCodePage), sizeof(defaultCodePage) / sizeof(wchar_t)) &&
+                defaultCodePage) codePage = defaultCodePage;
+        }
+        return codePage;
+    }
+
+    bool DecodeGuestNlsText(UINT codePage, LPCSTR source, int count, std::wstring& wide)
+    {
+        if (!source || !count)
+        {
+            SetGuestLastError(ERROR_INVALID_PARAMETER);
+            return false;
+        }
+        if (count < 0) count = -1;
+        const int required = GuestNlsResult(::MultiByteToWideChar(codePage, 0, source, count, nullptr, 0));
+        if (!required) return false;
+        wide.resize(required);
+        return GuestNlsResult(::MultiByteToWideChar(codePage, 0, source, count, &wide[0], required)) != 0;
+    }
+
+    template<typename Format>
+    int FormatGuestNlsAnsi(UINT codePage, LPSTR output, int capacity, Format format)
+    {
+        if (capacity < 0 || (!output && capacity))
+        { SetGuestLastError(ERROR_INVALID_PARAMETER); return 0; }
+        const int needed = GuestNlsResult(format(nullptr, 0));
+        if (!needed) return 0;
+        std::wstring wide(needed, L'\0');
+        const int written = GuestNlsResult(format(&wide[0], needed));
+        if (!written) return 0;
+        return GuestNlsResult(::WideCharToMultiByte(codePage, 0, wide.c_str(), written,
+            output, capacity, nullptr, nullptr));
+    }
+
+    template<typename Format>
+    int FormatGuestNlsDateTimeA(LCID locale, DWORD flags, LPCSTR pattern, LPSTR output,
+        int capacity, Format format)
+    {
+        wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+        if (!ReadGuestLocaleName(locale, name)) return 0;
+        const UINT codePage = GuestLocaleCodePage(name, flags);
+        try
+        {
+            std::wstring widePattern;
+            if (pattern && !DecodeGuestNlsText(codePage, pattern, -1, widePattern)) return 0;
+            return FormatGuestNlsAnsi(codePage, output, capacity, [&](LPWSTR buffer, int size)
+            {
+                return format(name, flags & ~LOCALE_USE_CP_ACP, pattern ? widePattern.c_str() : nullptr,
+                    buffer, size);
+            });
+        }
+        catch (const std::bad_alloc&)
+        { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    }
+
+    int WINAPI BridgeGetDateFormatA(LCID locale, DWORD flags, const SYSTEMTIME* date,
+        LPCSTR pattern, LPSTR buffer, int count)
+    {
+        return FormatGuestNlsDateTimeA(locale, flags, pattern, buffer, count,
+            [&](LPCWSTR name, DWORD options, LPCWSTR format, LPWSTR output, int size)
+            { return ::GetDateFormatEx(name, options, date, format, output, size, nullptr); });
+    }
+
+    int WINAPI BridgeGetTimeFormatA(LCID locale, DWORD flags, const SYSTEMTIME* time,
+        LPCSTR pattern, LPSTR buffer, int count)
+    {
+        return FormatGuestNlsDateTimeA(locale, flags, pattern, buffer, count,
+            [&](LPCWSTR name, DWORD options, LPCWSTR format, LPWSTR output, int size)
+            { return ::GetTimeFormatEx(name, options, time, format, output, size); });
+    }
+
+    int WINAPI BridgeLCIDToLocaleName(LCID locale, LPWSTR name, int count, DWORD flags)
+    {
+        return GuestNlsResult(::LCIDToLocaleName(BridgeConvertDefaultLocale(locale), name, count, flags));
+    }
+
+    LPCWSTR GuestNlsLocaleName(LPCWSTR name)
+    {
+        return !name || wcscmp(name, LOCALE_NAME_SYSTEM_DEFAULT) == 0 ? L"en-US" : name;
+    }
+
+    LCID WINAPI BridgeLocaleNameToLCID(LPCWSTR name, DWORD flags)
+    {
+        return GuestNlsResult(::LocaleNameToLCID(GuestNlsLocaleName(name), flags));
+    }
+
+    int WINAPI BridgeGetSystemDefaultLocaleName(LPWSTR name, int count)
+    {
+        return BridgeLCIDToLocaleName(LOCALE_SYSTEM_DEFAULT, name, count, 0);
+    }
+
+    LCID WINAPI BridgeGetSystemDefaultLCID()
+    {
+        return BridgeConvertDefaultLocale(LOCALE_SYSTEM_DEFAULT);
+    }
+
+    int WINAPI BridgeGetUserDefaultLocaleName(LPWSTR name, int count)
+    {
+        return BridgeLCIDToLocaleName(LOCALE_USER_DEFAULT, name, count, 0);
+    }
+
+    int WINAPI BridgeResolveLocaleName(LPCWSTR name, LPWSTR output, int count)
+    {
+        return GuestNlsResult(::ResolveLocaleName(GuestNlsLocaleName(name), output, count));
+    }
+
+    BOOL WINAPI BridgeIsValidLocaleName(LPCWSTR name)
+    {
+        return name && ::IsValidLocaleName(GuestNlsLocaleName(name));
+    }
+
+    int WINAPI BridgeFindNLSStringEx(LPCWSTR name, DWORD flags, LPCWSTR source, int sourceCount,
+        LPCWSTR value, int valueCount, LPINT found, LPNLSVERSIONINFO version, LPVOID reserved, LPARAM parameter)
+    {
+        const int result = ::FindNLSStringEx(GuestNlsLocaleName(name), flags, source, sourceCount,
+            value, valueCount, found, version, reserved, parameter);
+        if (result < 0) SetGuestLastError(::GetLastError());
+        return result;
+    }
+
+    int WINAPI BridgeFindStringOrdinal(DWORD flags, LPCWSTR source, int sourceCount,
+        LPCWSTR value, int valueCount, BOOL ignoreCase)
+    {
+        const int result = ::FindStringOrdinal(flags, source, sourceCount, value, valueCount, ignoreCase);
+        if (result < 0) SetGuestLastError(::GetLastError());
+        return result;
+    }
+
+    int WINAPI BridgeNormalizeString(NORM_FORM form, LPCWSTR source, int count, LPWSTR output, int capacity)
+    {
+        const int result = ::NormalizeString(form, source, count, output, capacity);
+        if (result <= 0) SetGuestLastError(::GetLastError());
+        return result;
+    }
+
+    BOOL WINAPI BridgeIsNormalizedString(NORM_FORM form, LPCWSTR source, int count)
+    {
+        ::SetLastError(ERROR_SUCCESS);
+        return GuestNlsResult(::IsNormalizedString(form, source, count));
+    }
+
+    BOOL WINAPI BridgeGetNLSVersion(NLS_FUNCTION function, LCID locale, LPNLSVERSIONINFO version)
+    {
+        return GuestNlsResult(::GetNLSVersion(function, BridgeConvertDefaultLocale(locale), version));
+    }
+
+    BOOL WINAPI BridgeGetNLSVersionEx(NLS_FUNCTION function, LPCWSTR name, LPNLSVERSIONINFOEX version)
+    {
+        return GuestNlsResult(::GetNLSVersionEx(function, GuestNlsLocaleName(name), version));
+    }
+
+    int WINAPI BridgeGetNumberFormatEx(LPCWSTR name, DWORD flags, LPCWSTR value,
+        const NUMBERFMTW* format, LPWSTR output, int count)
+    {
+        return GuestNlsResult(::GetNumberFormatEx(GuestNlsLocaleName(name), flags, value, format, output, count));
+    }
+
+    int WINAPI BridgeGetCurrencyFormatEx(LPCWSTR name, DWORD flags, LPCWSTR value,
+        const CURRENCYFMTW* format, LPWSTR output, int count)
+    {
+        return GuestNlsResult(::GetCurrencyFormatEx(GuestNlsLocaleName(name), flags, value, format, output, count));
+    }
+
+    int WINAPI BridgeGetNumberFormatW(LCID locale, DWORD flags, LPCWSTR value,
+        const NUMBERFMTW* format, LPWSTR output, int count)
+    {
+        wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+        return ReadGuestLocaleName(locale, name)
+            ? BridgeGetNumberFormatEx(name, flags & ~LOCALE_USE_CP_ACP, value, format, output, count) : 0;
+    }
+
+    int WINAPI BridgeGetCurrencyFormatW(LCID locale, DWORD flags, LPCWSTR value,
+        const CURRENCYFMTW* format, LPWSTR output, int count)
+    {
+        wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+        return ReadGuestLocaleName(locale, name)
+            ? BridgeGetCurrencyFormatEx(name, flags & ~LOCALE_USE_CP_ACP, value, format, output, count) : 0;
+    }
+
+    template<typename Ansi, typename Wide>
+    bool WidenGuestNumberFormat(UINT codePage, const Ansi& input, Wide& result,
+        std::wstring& decimal, std::wstring& thousands)
+    {
+        if (!DecodeGuestNlsText(codePage, input.lpDecimalSep, -1, decimal) ||
+            !DecodeGuestNlsText(codePage, input.lpThousandSep, -1, thousands)) return false;
+        result.NumDigits = input.NumDigits;
+        result.LeadingZero = input.LeadingZero;
+        result.Grouping = input.Grouping;
+        result.lpDecimalSep = &decimal[0];
+        result.lpThousandSep = &thousands[0];
+        result.NegativeOrder = input.NegativeOrder;
+        return true;
+    }
+
+    int WINAPI BridgeGetNumberFormatA(LCID locale, DWORD flags, LPCSTR value,
+        const NUMBERFMTA* format, LPSTR output, int count)
+    {
+        wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+        if (!ReadGuestLocaleName(locale, name)) return 0;
+        const UINT codePage = GuestLocaleCodePage(name, flags);
+        try
+        {
+            std::wstring number, decimal, thousands;
+            NUMBERFMTW native{};
+            if (!DecodeGuestNlsText(codePage, value, -1, number) ||
+                (format && !WidenGuestNumberFormat(codePage, *format, native, decimal, thousands))) return 0;
+            return FormatGuestNlsAnsi(codePage, output, count, [&](LPWSTR buffer, int capacity)
+            {
+                return ::GetNumberFormatEx(name, flags & ~LOCALE_USE_CP_ACP, number.c_str(),
+                    format ? &native : nullptr, buffer, capacity);
+            });
+        }
+        catch (const std::bad_alloc&)
+        { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    }
+
+    int WINAPI BridgeGetCurrencyFormatA(LCID locale, DWORD flags, LPCSTR value,
+        const CURRENCYFMTA* format, LPSTR output, int count)
+    {
+        wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+        if (!ReadGuestLocaleName(locale, name)) return 0;
+        const UINT codePage = GuestLocaleCodePage(name, flags);
+        try
+        {
+            std::wstring number, decimal, thousands, symbol;
+            CURRENCYFMTW native{};
+            if (!DecodeGuestNlsText(codePage, value, -1, number)) return 0;
+            if (format)
+            {
+                if (!WidenGuestNumberFormat(codePage, *format, native, decimal, thousands) ||
+                    !DecodeGuestNlsText(codePage, format->lpCurrencySymbol, -1, symbol)) return 0;
+                native.PositiveOrder = format->PositiveOrder;
+                native.lpCurrencySymbol = &symbol[0];
+            }
+            return FormatGuestNlsAnsi(codePage, output, count, [&](LPWSTR buffer, int capacity)
+            {
+                return ::GetCurrencyFormatEx(name, flags & ~LOCALE_USE_CP_ACP, number.c_str(),
+                    format ? &native : nullptr, buffer, capacity);
+            });
+        }
+        catch (const std::bad_alloc&)
+        { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    }
+
+    int WINAPI BridgeFoldStringA(DWORD flags, LPCSTR source, int count, LPSTR output, int capacity)
+    {
+        try
+        {
+            std::wstring text;
+            if (!DecodeGuestNlsText(GuestAnsiCodePage, source, count, text)) return 0;
+            const int characters = count < 0 ? -1 : static_cast<int>(text.size());
+            return FormatGuestNlsAnsi(GuestAnsiCodePage, output, capacity, [&](LPWSTR buffer, int size)
+            { return ::FoldStringW(flags, text.c_str(), characters, buffer, size); });
+        }
+        catch (const std::bad_alloc&)
+        { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    }
+
+    #pragma warning(push)
+    #pragma warning(disable : 4996) // Legacy CPINFOEX is the guest ABI.
+    BOOL WINAPI BridgeGetCPInfoExW(UINT codePage, DWORD flags, LPCPINFOEXW info)
+    {
+        if (codePage == CP_ACP) codePage = GuestAnsiCodePage;
+        if (codePage == CP_OEMCP) codePage = GuestOemCodePage;
+        return GuestNlsResult(::GetCPInfoExW(codePage, flags, info));
+    }
+
+    BOOL WINAPI BridgeGetCPInfoExA(UINT codePage, DWORD flags, LPCPINFOEXA info)
+    {
+        if (!info) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        CPINFOEXW wide{};
+        if (!BridgeGetCPInfoExW(codePage, flags, &wide)) return FALSE;
+        CPINFOEXA result{};
+        result.MaxCharSize = wide.MaxCharSize;
+        memcpy(result.DefaultChar, wide.DefaultChar, sizeof(result.DefaultChar));
+        memcpy(result.LeadByte, wide.LeadByte, sizeof(result.LeadByte));
+        result.UnicodeDefaultChar = wide.UnicodeDefaultChar;
+        result.CodePage = wide.CodePage;
+        if (!GuestNlsResult(::WideCharToMultiByte(GuestAnsiCodePage, 0, wide.CodePageName, -1,
+            result.CodePageName, ARRAYSIZE(result.CodePageName), nullptr, nullptr))) return FALSE;
+        if (CopyConsoleBytes(info, &result, sizeof(result))) return TRUE;
+        SetGuestLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
+    #pragma warning(pop)
 }
 
 void WINAPI Win32Bridge::Bridge::BridgeGetLocalTime(LPSYSTEMTIME systemTime)
@@ -102,74 +382,35 @@ void WINAPI Win32Bridge::Bridge::BridgeGetLocalTime(LPSYSTEMTIME systemTime)
 }
 
 int WINAPI Win32Bridge::Bridge::BridgeGetDateFormatW(
-    LCID, DWORD, const SYSTEMTIME* date, LPCWSTR format, LPWSTR buffer, int characterCount)
+    LCID locale, DWORD flags, const SYSTEMTIME* date, LPCWSTR format, LPWSTR buffer, int characterCount)
 {
-    SYSTEMTIME current = {};
-    if (!date) { BridgeGetLocalTime(&current); date = &current; }
-    std::wstring output = format ? format : L"MM/dd/yyyy";
-    ReplaceKernelFormatToken(&output, L"yyyy", std::to_wstring(date->wYear));
-    ReplaceKernelFormatToken(&output, L"MM", KernelTwoDigits(date->wMonth));
-    ReplaceKernelFormatToken(&output, L"dd", KernelTwoDigits(date->wDay));
-    return CopyKernelLocaleText(output, buffer, characterCount);
+    wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+    return ReadGuestLocaleName(locale, name) ? GuestNlsResult(::GetDateFormatEx(name,
+        flags & ~LOCALE_USE_CP_ACP, date, format, buffer, characterCount, nullptr)) : 0;
 }
 
 int WINAPI Win32Bridge::Bridge::BridgeGetTimeFormatW(
-    LCID, DWORD, const SYSTEMTIME* time, LPCWSTR format, LPWSTR buffer, int characterCount)
+    LCID locale, DWORD flags, const SYSTEMTIME* time, LPCWSTR format, LPWSTR buffer, int characterCount)
 {
-    SYSTEMTIME current = {};
-    if (!time) { BridgeGetLocalTime(&current); time = &current; }
-    std::wstring output = format ? format : L"HH:mm:ss";
-    ReplaceKernelFormatToken(&output, L"HH", KernelTwoDigits(time->wHour));
-    ReplaceKernelFormatToken(&output, L"mm", KernelTwoDigits(time->wMinute));
-    ReplaceKernelFormatToken(&output, L"ss", KernelTwoDigits(time->wSecond));
-    return CopyKernelLocaleText(output, buffer, characterCount);
+    wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+    return ReadGuestLocaleName(locale, name) ? GuestNlsResult(::GetTimeFormatEx(name,
+        flags & ~LOCALE_USE_CP_ACP, time, format, buffer, characterCount)) : 0;
 }
-
 LANGID WINAPI Win32Bridge::Bridge::BridgeGetUserDefaultUILanguage()
 {
     return BridgeGetUserDefaultLangID();
 }
 
 int WINAPI Win32Bridge::Bridge::BridgeFindNLSString(
-    LCID, DWORD flags, LPCWSTR source, int sourceCount, LPCWSTR value,
+    LCID locale, DWORD flags, LPCWSTR source, int sourceCount, LPCWSTR value,
     int valueCount, LPINT foundCount)
 {
-    if (!source || !value) { SetGuestLastError(ERROR_INVALID_PARAMETER); return -1; }
-    const size_t sourceLength = sourceCount < 0 ? wcslen(source) : static_cast<size_t>(sourceCount);
-    const size_t valueLength = valueCount < 0 ? wcslen(value) : static_cast<size_t>(valueCount);
-    if (valueLength == 0 || valueLength > sourceLength)
-    {
-        if (foundCount) *foundCount = 0;
-        return -1;
-    }
-    const bool ignoreCase = (flags & NORM_IGNORECASE) != 0;
-    const auto equalAt = [&](size_t offset)
-    {
-        for (size_t index = 0; index < valueLength; ++index)
-        {
-            wchar_t left = source[offset + index];
-            wchar_t right = value[index];
-            if (ignoreCase)
-            {
-                left = static_cast<wchar_t>(towlower(left));
-                right = static_cast<wchar_t>(towlower(right));
-            }
-            if (left != right) return false;
-        }
-        return true;
-    };
-    if ((flags & FIND_FROMEND) != 0)
-    {
-        for (size_t offset = sourceLength - valueLength + 1; offset-- > 0;)
-            if (equalAt(offset)) { if (foundCount) *foundCount = static_cast<int>(valueLength); return static_cast<int>(offset); }
-    }
-    else
-    {
-        for (size_t offset = 0; offset + valueLength <= sourceLength; ++offset)
-            if (equalAt(offset)) { if (foundCount) *foundCount = static_cast<int>(valueLength); return static_cast<int>(offset); }
-    }
-    if (foundCount) *foundCount = 0;
-    return -1;
+    wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+    if (!ReadGuestLocaleName(locale, name)) return -1;
+    const int result = ::FindNLSStringEx(name, flags, source, sourceCount, value, valueCount,
+        foundCount, nullptr, nullptr, 0);
+    if (result < 0) SetGuestLastError(::GetLastError());
+    return result;
 }
 
 int WINAPI Win32Bridge::Bridge::BridgeLstrcmpW(LPCWSTR left, LPCWSTR right)
@@ -420,6 +661,7 @@ namespace
     }
 }
 
+
 DWORD WINAPI Win32Bridge::Bridge::BridgeGetFullPathNameW(
     LPCWSTR fileName, DWORD bufferLength, LPWSTR buffer, LPWSTR* filePart)
 {
@@ -440,17 +682,10 @@ DWORD WINAPI Win32Bridge::Bridge::BridgeGetFullPathNameW(
 }
 
 int WINAPI Win32Bridge::Bridge::BridgeFoldStringW(
-    DWORD, LPCWSTR source, int sourceCount, LPWSTR destination, int destinationCount)
+    DWORD flags, LPCWSTR source, int sourceCount, LPWSTR destination, int destinationCount)
 {
-    if (!source || sourceCount == 0) { SetGuestLastError(ERROR_INVALID_PARAMETER); return 0; }
-    const int count = sourceCount < 0 ? static_cast<int>(wcslen(source) + 1) : sourceCount;
-    if (!destination || destinationCount == 0) return count;
-    if (destinationCount < count) { SetGuestLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
-    memcpy(destination, source, static_cast<size_t>(count) * sizeof(wchar_t));
-    SetGuestLastError(ERROR_SUCCESS);
-    return count;
+    return GuestNlsResult(::FoldStringW(flags, source, sourceCount, destination, destinationCount));
 }
-
 int WINAPI Win32Bridge::Bridge::BridgeMulDiv(int number, int numerator, int denominator)
 {
     if (denominator == 0) return -1;
@@ -461,29 +696,10 @@ int WINAPI Win32Bridge::Bridge::BridgeMulDiv(int number, int numerator, int deno
 }
 
 int WINAPI Win32Bridge::Bridge::BridgeGetLocaleInfoW(
-    LCID, LCTYPE type, LPWSTR data, int characterCount)
+    LCID locale, LCTYPE type, LPWSTR data, int characterCount)
 {
-    std::wstring value;
-    switch (type & 0xffff)
-    {
-    case LOCALE_ILANGUAGE: value = L"0409"; break;
-    case LOCALE_SLANGUAGE: value = L"English (United States)"; break;
-    case LOCALE_SENGLANGUAGE: value = L"English"; break;
-    case LOCALE_SCOUNTRY: value = L"United States"; break;
-    case LOCALE_SDECIMAL: value = L"."; break;
-    case LOCALE_STHOUSAND: value = L","; break;
-    case LOCALE_SLIST: value = L","; break;
-    case LOCALE_SDATE: value = L"/"; break;
-    case LOCALE_STIME: value = L":"; break;
-    case LOCALE_SSHORTDATE: value = L"M/d/yyyy"; break;
-    case LOCALE_SLONGDATE: value = L"dddd, MMMM d, yyyy"; break;
-    case LOCALE_STIMEFORMAT: value = L"h:mm:ss tt"; break;
-    case LOCALE_IDEFAULTANSICODEPAGE: value = L"1252"; break;
-    default: value.clear(); break;
-    }
-    return CopyKernelLocaleText(value, data, characterCount);
+    return GuestNlsResult(::GetLocaleInfoW(BridgeConvertDefaultLocale(locale), type, data, characterCount));
 }
-
 UINT WINAPI Win32Bridge::Bridge::BridgeSetErrorMode(UINT mode)
 {
     static std::atomic<UINT> current{ 0 };

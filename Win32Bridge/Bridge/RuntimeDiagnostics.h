@@ -72,8 +72,9 @@ namespace Bridge
             {
                 if (!Enabled()) return;
                 if (!ordinal) ordinal = FindStubOrdinal(library, name);
+                const std::wstring symbol = *name ? std::wstring(name) : L"#" + std::to_wstring(ordinal);
                 const std::wstring key = L"pid=" + std::to_wstring(processId) +
-                    L" " + library + L"!" + name;
+                    L" " + library + L"!" + symbol;
                 const auto line = L"STUB CALL: " + key +
                     (ordinal ? L" ordinal=" + std::to_wstring(ordinal) : std::wstring());
                 RecordChanged(L"stub " + key, line);

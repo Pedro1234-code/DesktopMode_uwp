@@ -75,13 +75,23 @@ def extract_bindings(include_generated=True):
 
     for libraries, (file, name) in SINGLE.items():
         scan(libraries, resolver(file, name))
+    for name in ("SHGetFolderPathA", "SHGetFolderPathW"):
+        add("shfolder.dll", name, "limited", insensitive=True)
+    for name in ("SHGetFolderPathA", "SHGetFolderPathW", "SHGetFolderPathAndSubDirA",
+                 "SHGetFolderPathAndSubDirW", "SHGetFolderPathEx", "SHGetKnownFolderPath",
+                 "SHGetKnownFolderIDList", "SHGetKnownFolderItem", "SHGetFolderLocation",
+                 "SHGetSpecialFolderPathA", "SHGetSpecialFolderPathW", "SHGetSpecialFolderLocation",
+                 "SHGetPathFromIDList", "SHGetPathFromIDListA", "SHGetPathFromIDListW",
+                 "SHGetPathFromIDListEx", "SHILCreateFromPath", "ILCreateFromPathA", "ILCreateFromPathW"):
+        add("shell32.dll", name, "limited", insensitive=True)
     for name in ("CreateBitmap", "CreateBitmapIndirect", "CreateBrushIndirect", "CreatePenIndirect",
                  "GetObjectA", "GetObjectW", "GetCurrentObject", "SetArcDirection", "AngleArc", "RoundRect",
                  "WidenPath", "CreateHatchBrush", "ExtCreatePen", "CreatePatternBrush",
                  "GetBitmapBits", "SetBitmapBits", "CreateCompatibleBitmap", "CreateDiscardableBitmap",
                  "GetObjectType", "FillRgn", "PaintRgn", "FrameRgn", "InvertRgn",
                  "CreateDIBPatternBrush", "CreateDIBPatternBrushPt", "GetNearestColor", "RealizePalette",
-                 "UpdateColors", "CreateDIBitmap", "GetDIBits", "SetDIBits", "StretchDIBits", "SetDIBitsToDevice"):
+                 "UpdateColors", "CreateDIBitmap", "GetDIBits", "SetDIBits", "StretchDIBits", "SetDIBitsToDevice",
+                 "AnimatePalette"):
         add("gdi32.dll", name, "limited", insensitive=True)
     registry = resolver("Advapi32Shims.cpp", "ResolveAdvapi32Import")
     kernel_registry = registry.split("kernelRegistryExports[] =", 1)[1].split("};", 1)[0]
@@ -92,6 +102,8 @@ def extract_bindings(include_generated=True):
              "sensapi.dll", "dbghelp.dll", "wintrust.dll", "wininet.dll"}, "#include")
     branches("DirectX/GraphicsShims.cpp", "ResolveGraphicsImport", {"dxgi.dll", "d3d11.dll", "d3dcompiler_47.dll"})
     scan("user32.dll", resolver("Win32Shims.cpp", "ResolveRuntimeImportDirect").split("ImportResolution ResolveRuntimeImport(", 1)[0].replace("canonical.name", "symbol.name"))
+    for name in ("CallWindowProcA", "CallWindowProcW", "GetGUIThreadInfo", "SetCaretBlinkTime"):
+        add("user32.dll", name, "limited", insensitive=True)
     for name in ("PrintDlgW", "PrintDlgExW"):
         add("comdlg32.dll", name, "limited", insensitive=True)
     for library, names in {"winspool.drv": ("OpenPrinterW", "GetPrinterDriverW", "ClosePrinter"),
@@ -105,12 +117,27 @@ def extract_bindings(include_generated=True):
         add("kernel32.dll kernelbase.dll ntdll.dll", "K32" + name)
     scan("kernel32.dll kernelbase.dll ntdll.dll", kernel)
     for name in ("GetCompressedFileSizeA", "GetCompressedFileSizeW", "SetFileTime", "HeapSetInformation",
-                 "CreateThreadpoolWork", "SuspendThread", "TerminateThread"):
+                 "CreateThreadpoolWork", "SuspendThread", "TerminateThread",
+                 "MoveFileWithProgressA", "MoveFileWithProgressW"):
         add("kernel32.dll kernelbase.dll", name, "limited", insensitive=True)
     scan("kernel32.dll kernelbase.dll", resolver("ExtendedKernelShims.inl", "ResolveExtendedKernelImport"))
+    add("kernel32.dll kernelbase.dll", "SearchPathA", "limited")
+    for name in ("FindFirstVolumeA", "FindFirstVolumeW", "FindNextVolumeA", "FindNextVolumeW",
+                 "GetVolumeNameForVolumeMountPointA", "GetVolumeNameForVolumeMountPointW",
+                 "GetVolumePathNamesForVolumeNameA", "GetVolumePathNamesForVolumeNameW",
+                 "FindFirstChangeNotificationA"):
+        add("kernel32.dll kernelbase.dll", name, "limited")
+    for name in ("NormalizeString", "IsNormalizedString"):
+        add("normaliz.dll", name)
+    for operation in ("GetPrivateProfileInt", "GetPrivateProfileString", "GetPrivateProfileSection",
+                      "GetPrivateProfileSectionNames", "GetPrivateProfileStruct", "WritePrivateProfileString",
+                      "WritePrivateProfileSection", "WritePrivateProfileStruct", "GetProfileInt",
+                      "GetProfileString", "GetProfileSection", "WriteProfileString", "WriteProfileSection"):
+        for suffix in ("A", "W"):
+            add("kernel32.dll kernelbase.dll", operation + suffix, "limited")
     for name in ("CreateThreadpoolWait", "RegisterWaitForSingleObject", "RegisterWaitForSingleObjectEx",
                  "TrySubmitThreadpoolCallback", "QueueUserWorkItem", "CreateThreadpoolTimer",
-                 "GetThreadGroupAffinity"):
+                 "GetThreadGroupAffinity", "ReOpenFile"):
         add("kernel32.dll kernelbase.dll", name, "limited")
     native = resolver("NativeGuestShims.inl", "ResolveNativeGuestImport")
     advapi, ntdll = native.split("#define NATIVE_EXPORT", 1)
@@ -118,7 +145,7 @@ def extract_bindings(include_generated=True):
     scan("ntdll.dll", ntdll)
     add("ntdll.dll", "RtlCreateHeap", "limited")
     for prefix in ("Nt", "Zw"):
-        for name in ("OpenKeyEx", "CreateKey", "QueryKey", "EnumerateKey", "CreateFile",
+        for name in ("OpenKeyEx", "CreateKey", "QueryKey", "EnumerateKey", "RenameKey", "CreateFile",
                      "QueryAttributesFile", "QueryFullAttributesFile", "QueryDirectoryFile",
                      "DeleteFile", "FlushBuffersFile", "CreateSection", "OpenSection",
                      "MapViewOfSection", "UnmapViewOfSection", "QuerySection",
@@ -135,6 +162,8 @@ def extract_bindings(include_generated=True):
                  "RtlDosPathNameToRelativeNtPathName_U_WithStatus"):
         add("ntdll.dll", name, "limited")
     add("advapi32.dll", "LookupAccountSidW", "limited")
+    for name in ("RegCopyTreeA", "RegCopyTreeW", "RegRenameKey"):
+        add("advapi32.dll", name, "limited", insensitive=True)
 
     ole, automation = resolver("OleShims.cpp", "ResolveOleImport").split('else if (Name(symbol.library, L"oleaut32.dll"))', 1)
     scan("ole32.dll combase.dll", ole)
@@ -187,15 +216,36 @@ def classify_export(library, name, bindings, aliases):
     return "unknown"
 
 
-def count_exports(reference, bindings, aliases):
-    forwarders = read_aliases("GeneratedReferenceForwarders.inl")
+def read_reference_modules(reference, supplement=None):
+    modules = {path.stem.lower(): json.loads(path.read_text(encoding="utf-8-sig"))
+               for path in sorted(reference.glob("*.json"))}
+    if not modules:
+        raise ValueError(f"No export reference JSON found in {reference}")
+    if supplement is None and reference.resolve() == (ROOT / "exports_ref/exports/nt61_x64").resolve():
+        default_supplement = ROOT / "Tools/nt61-w7pe-exports.json"
+        if default_supplement.is_file():
+            supplement = default_supplement
+    if supplement is not None:
+        extra = json.loads(supplement.read_text(encoding="utf-8-sig"))
+        for library, metadata in extra.items():
+            modules.setdefault(library.lower(), metadata)
+    return dict(sorted(modules.items()))
+
+
+def read_diagnostic_stubs():
     literal = r'L("(?:\\.|[^"\\])*")'
-    diagnostic = {
+    row_pattern = re.compile(rf'^X\(\d+, {literal}, {literal}, (\d+)\)$', re.M)
+    paths = (ROOT / "Bridge/Generated/DiagnosticStubs").glob("DiagnosticStubShard*.cpp")
+    return {
         (json.loads(library), json.loads(name), int(ordinal))
-        for library, name, ordinal in re.findall(
-            rf'^X\(\d+, {literal}, {literal}, (\d+)\)$',
-            source("GeneratedDiagnosticApiStubs.inl"), re.M)
+        for path in paths
+        for library, name, ordinal in row_pattern.findall(path.read_text(encoding="utf-8-sig"))
     }
+
+
+def count_exports(reference, bindings, aliases, supplement=None):
+    forwarders = read_aliases("GeneratedReferenceForwarders.inl")
+    diagnostic = read_diagnostic_stubs()
 
     def classify(library, name, ordinal):
         key = (library, name or f"#{ordinal}")
@@ -209,9 +259,7 @@ def count_exports(reference, bindings, aliases):
         return state
 
     rows = {}
-    for path in sorted(reference.glob("*.json")):
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-        library = path.stem.lower()
+    for library, data in read_reference_modules(reference, supplement).items():
         entries = {(entry["ordinal"], entry["name"]) for entry in data["exports"]}
         rows[library] = Counter(classify(library, name, ordinal)
                                 for ordinal, name in entries)
@@ -229,9 +277,9 @@ def report(rows, total):
 
     return "\n".join([
         "# Win32Bridge export map", "", "![Export map by library](export-map.svg)", "",
-        "The baseline is the Windows 7 x64 export index at `exports_ref/exports/nt61_x64`. Each unique name and ordinal pair counts once. Named exports are checked by name and entries without a name are checked by ordinal. DLLs and other PE libraries in the index are included.", "",
+        "The catalog combines the Windows 7 x64 baseline at `exports_ref/exports/nt61_x64` with additional AMD64 modules inventoried from the full Windows 7 image in `Tools/nt61-w7pe-exports.json`. Each unique name and ordinal pair counts once. Named exports are checked by name and entries without a name are checked by ordinal.", "",
         "The generator scans explicit resolver branches and tables in source. Direct bindings include bridge adapters and explicit host bindings. Aliases include ReactOS redirects and NT 6.1 forwarders to identified bindings. Binding % counts only these two categories. Release x64 resolution % also includes generated typed stubs, existing stubs or conditional entries, and diagnostic stubs. These estimates describe import binding coverage. Diagnostic stubs apply to static imports and log the call before raising `STATUS_NOT_IMPLEMENTED`. Runtime resolution can differ, and entries without a static match may resolve through guest DLLs. See the [generated stub inventory](GENERATED-STUBS.md) for pending forwarders, data exports, and unclassified entries.", "",
-        "After regenerating stubs and reference forwarders with `python Win32Bridge/Tools/Generate-ApiStubs.py`, regenerate this map with the command below.", "",
+        "After regenerating stubs and reference aliases with `python Win32Bridge/Tools/Generate-ApiStubs.py`, regenerate this map with the command below.", "",
         "Regenerate with Python 3.10 or later from the repository root. `python Win32Bridge/Tools/Generate-ExportMap.py`", "",
         "| Library | Direct | Alias / forwarder | Generated typed stub | Existing stub / conditional | Diagnostic stub | No binding identified | Total | Binding % | Release x64 resolution % |",
         "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
@@ -265,7 +313,7 @@ def svg(rows, total):
                     key=lambda item: (-item[1].total(), item[0]))
     active = [(name, counts) for name, counts in ranked if counts.total() > counts["unknown"] + counts["diagnostic"]]
     remaining = [(name, counts) for name, counts in ranked if counts.total() == counts["unknown"] + counts["diagnostic"]]
-    slots = max(0, 44 - len(active))
+    slots = max(12, 44 - len(active))
     main = active + remaining[:slots]
     if remaining[slots:]:
         main.append((f'{len(remaining[slots:])} other libraries',
@@ -309,8 +357,9 @@ def svg(rows, total):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reference", type=Path, default=ROOT / "exports_ref/exports/nt61_x64")
+    parser.add_argument("--supplement", type=Path, help="Use a different supplemental Windows 7 image catalog")
     args = parser.parse_args()
-    rows = count_exports(args.reference, extract_bindings(), read_aliases())
+    rows = count_exports(args.reference, extract_bindings(), read_aliases(), args.supplement)
     total = sum(rows.values(), Counter())
     (ROOT / "EXPORT-MAP.md").write_text(report(rows, total), encoding="utf-8")
     (ROOT / "export-map.svg").write_text(svg(rows, total), encoding="utf-8")

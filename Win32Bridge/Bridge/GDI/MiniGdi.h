@@ -113,7 +113,7 @@ namespace MiniGdi
 
         // Leaves this Surface untouched when dimensions overflow or allocation
         // fails.  A zero-sized Surface is valid and has no backing pixels.
-        bool Resize(int width, int height, Color clearColor = Transparent);
+        bool Resize(int width, int height, Color clearColor = Transparent, bool bottomUp = false);
         void Clear(Color color);
 
         int Width() const { return m_width; }
@@ -121,6 +121,8 @@ namespace MiniGdi
         Rect Bounds() const { return Rect{ 0, 0, m_width, m_height }; }
         bool Empty() const { return m_width <= 0 || m_height <= 0; }
 
+        // Raw storage follows the DIB scanline order. PixelAt uses logical
+        // coordinates with the origin at the top left for either orientation.
         Color* Data() { return m_pixels.empty() ? nullptr : m_pixels.data(); }
         const Color* Data() const { return m_pixels.empty() ? nullptr : m_pixels.data(); }
         std::size_t PixelCount() const { return m_pixels.size(); }
@@ -134,6 +136,7 @@ namespace MiniGdi
     private:
         int m_width = 0;
         int m_height = 0;
+        bool m_bottomUp = false;
         std::vector<Color> m_pixels;
     };
 

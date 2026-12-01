@@ -21,6 +21,9 @@
 #include "Bridge/MemoryStreams.h"
 #include "Bridge/WindowsCodecs.h"
 #include "Bridge/DirectX/GraphicsShims.h"
+#if defined(WIN32BRIDGE_DIAGNOSTIC_STUBS) && defined(_M_X64)
+#include "Bridge/Generated/DiagnosticStubs/DiagnosticStubShards.h"
+#endif
 
 #include <climits>
 #include <cstdint>
@@ -1155,41 +1158,37 @@ ImportResolution ResolveAuxiliaryImport(const ImportedSymbol& symbol)
 #include "Bridge/OptionalContracts.inl"
 #include "Bridge/OptionalApiStubs.inl"
 
+#if defined(WIN32BRIDGE_DIAGNOSTIC_STUBS) && defined(_M_X64)
+[[noreturn]] void InvokeDiagnosticApiStub(unsigned index)
+{
+    const auto& shard = DiagnosticStubShards[index / DiagnosticStubShardSize];
+    const auto& entry = shard.entries[index % DiagnosticStubShardSize];
+    RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), entry.library, entry.name, entry.ordinal);
+    ::RaiseException(0xc0000002u, EXCEPTION_NONCONTINUABLE, 0, nullptr); // STATUS_NOT_IMPLEMENTED
+    __assume(0);
+}
+#endif
+
 ImportResolution ResolveDiagnosticApiStub(const ImportedSymbol& symbol)
 {
 #if defined(WIN32BRIDGE_DIAGNOSTIC_STUBS) && defined(_M_X64)
-    struct Entry
+    const auto* library = symbol.library.c_str();
+    for (const auto& shard : DiagnosticStubShards)
     {
-        const wchar_t* library;
-        const wchar_t* name;
-        WORD ordinal;
-        void (WINAPI* invoke)();
-    };
-    static const Entry entries[] = {
-#define X(index, library, label, name, ordinal) \
-        {library, name, ordinal, +[]() \
-        { \
-            RuntimeDiagnostics::RecordStubCall(BridgeGetCurrentProcessId(), library, label, ordinal); \
-            ::RaiseException(0xc0000002u, EXCEPTION_NONCONTINUABLE, 0, nullptr); /* STATUS_NOT_IMPLEMENTED */ \
-        }},
-#include "Bridge/GeneratedDiagnosticApiStubs.inl"
-#undef X
-        {nullptr, nullptr, 0, nullptr}
-    };
-    const auto end = entries + (sizeof(entries) / sizeof(entries[0])) - 1;
-    const auto start = std::lower_bound(entries, end, symbol.library.c_str(),
-        [](const Entry& entry, const wchar_t* library)
+        if (!shard.count) continue;
+        const auto end = shard.entries + shard.count;
+        if (_wcsicmp((end - 1)->library, library) < 0) continue;
+        if (_wcsicmp(shard.entries->library, library) > 0) break;
+        const auto start = std::lower_bound(shard.entries, end, library,
+            [](const DiagnosticApiEntry& entry, const wchar_t* key)
+            {
+                return _wcsicmp(entry.library, key) < 0;
+            });
+        for (auto entry = start; entry != end && _wcsicmp(entry->library, library) == 0; ++entry)
         {
-            return _wcsicmp(entry.library, library) < 0;
-        });
-    for (auto entry = start; entry != end && _wcsicmp(entry->library, symbol.library.c_str()) == 0; ++entry)
-    {
-        if (symbol.importedByOrdinal
-            ? !entry->name[0] && entry->ordinal == symbol.ordinal
-            : symbol.name == entry->name)
-        {
-            return {ImportDisposition::NeedsBridge, L"Diagnostic stub; invocation raises STATUS_NOT_IMPLEMENTED.",
-                reinterpret_cast<ULONGLONG>(entry->invoke), true};
+            if (symbol.importedByOrdinal ? entry->ordinal == symbol.ordinal : symbol.name == entry->name)
+                return {ImportDisposition::NeedsBridge, L"Diagnostic stub; invocation raises STATUS_NOT_IMPLEMENTED.",
+                    reinterpret_cast<ULONGLONG>(entry->invoke), true};
         }
     }
 #else
@@ -1213,6 +1212,7 @@ static ImportResolution ResolveRuntimeImportDirect(const ImportedSymbol& symbol)
     if (registryResolution.targetAddress != 0) return registryResolution;
     if (_wcsicmp(canonical.library.c_str(), L"kernel32.dll") == 0 ||
         _wcsicmp(canonical.library.c_str(), L"kernelbase.dll") == 0 ||
+        _wcsicmp(canonical.library.c_str(), L"normaliz.dll") == 0 ||
         _wcsicmp(canonical.library.c_str(), L"psapi.dll") == 0 ||
         _wcsicmp(canonical.library.c_str(), L"ntdll.dll") == 0)
     {
@@ -1316,7 +1316,7 @@ ImportResolution ResolveRuntimeImport(const ImportedSymbol& symbol)
         auto resolved = ResolveRuntimeImportDirect(redirected);
         if (resolved.targetAddress)
         {
-            resolved.note = L"NT 6.1 reference forwarder -> " + redirected.library + L"!" +
+            resolved.note = L"NT 6.1 reference alias -> " + redirected.library + L"!" +
                 (redirected.importedByOrdinal ? L"#" + std::to_wstring(redirected.ordinal) : redirected.name) + L".";
             resolved.preferGuestExport = true;
             return resolved;
