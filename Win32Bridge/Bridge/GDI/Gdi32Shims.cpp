@@ -56,11 +56,6 @@ namespace
         return reinterpret_cast<HDC>(static_cast<ULONG_PTR>(dc));
     }
 
-    HGDIOBJ InvalidGuestGdiObject()
-    {
-        return reinterpret_cast<HGDIOBJ>(static_cast<ULONG_PTR>(-1));
-    }
-
     MiniGdi::ObjectHandle FromGuestObject(HGDIOBJ object)
     {
         const ULONG_PTR value = reinterpret_cast<ULONG_PTR>(object);
@@ -178,28 +173,6 @@ namespace
         case GuestAbi::FontDeviceDefault:
         case GuestAbi::FontDefaultGui:
             return gdi.CreateFont(MakeStockFont(false));
-        default:
-            return MiniGdi::InvalidObject;
-        }
-    }
-
-    MiniGdi::ObjectHandle CreateDefaultObjectForKind(
-        GuestWindowManager* manager,
-        MiniGdi::ObjectKind kind)
-    {
-        switch (kind)
-        {
-        case MiniGdi::ObjectKind::Pen:
-            return manager->Gdi().CreatePen(MiniGdi::OpaqueBlack);
-        case MiniGdi::ObjectKind::Brush:
-            return manager->Gdi().CreateSolidBrush(MiniGdi::OpaqueWhite);
-        case MiniGdi::ObjectKind::Font:
-            return manager->Gdi().CreateFont(MakeDefaultMiniGdiFont());
-        case MiniGdi::ObjectKind::Bitmap:
-            // Windows memory DCs have a stock monochrome bitmap selected by
-            // default.  A tiny transparent surface preserves the opaque-handle
-            // contract without exposing a host bitmap.
-            return manager->Gdi().CreateBitmap(1, 1, MiniGdi::Transparent);
         default:
             return MiniGdi::InvalidObject;
         }
@@ -436,7 +409,8 @@ HPEN WINAPI Win32Bridge::Bridge::BridgeCreatePen(int style, int width, COLORREF 
     const int effectiveWidth = width == 0 ? 1 : (width > 2048 ? 2048 : width);
     const MiniGdi::ObjectHandle pen = nullPen
         ? manager->Gdi().CreateNullPen()
-        : manager->Gdi().CreatePen(ColorFromColorRef(color), effectiveWidth);
+        : manager->Gdi().CreatePen(ColorFromColorRef(color), effectiveWidth, width,
+            static_cast<unsigned>(style & GuestAbi::PenStyleMask));
     if (pen == MiniGdi::InvalidObject)
     {
         BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -626,71 +600,267 @@ int WINAPI Win32Bridge::Bridge::BridgeGetTextFaceW(
     return static_cast<int>(copyCount);
 }
 
-int WINAPI Win32Bridge::Bridge::BridgeGetObjectW(
-    HGDIOBJ object,
-    int bufferBytes,
-    LPVOID buffer)
+namespace
 {
-    if (bufferBytes < 0)
+    struct GuestLogPen { UINT style; POINT width; COLORREF color; };
+    struct GuestLogFontA
     {
-        BridgeSetLastError(ERROR_INVALID_PARAMETER);
-        return 0;
+        BYTE attributes[offsetof(GuestAbi::LogFontW, lfFaceName)];
+        char faceName[GuestAbi::LfFaceSize];
+    };
+    struct GuestDibSection
+    {
+        GuestBitmapObject bitmap;
+        BITMAPINFOHEADER header;
+        DWORD masks[3];
+        HANDLE section;
+        DWORD offset;
+    };
+    static_assert(sizeof(GuestLogPen) == 16 && sizeof(GuestLogFontA) == 60 &&
+        sizeof(GuestDibSection) == 104, "GDI object x64 ABI");
+
+    template<class T>
+    int ReturnGdiObject(const T& object, int capacity, void* output)
+    {
+        constexpr int Size = sizeof(T);
+        if (!output) return Size;
+        if (capacity < Size) { BridgeSetLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
+        if (!CopyGuestGdiBytes(output, &object, Size)) { BridgeSetLastError(ERROR_NOACCESS); return 0; }
+        return Size;
     }
 
-    GuestWindowManager* manager = CurrentManagerOrFail();
-    const MiniGdi::ObjectHandle resolvedObject = FromGuestObject(object);
-    if (!manager || resolvedObject == MiniGdi::InvalidObject)
+    int QueryGdiObject(HGDIOBJ object, int capacity, void* output, bool ansi)
     {
-        if (manager)
+        if (capacity < 0) { BridgeSetLastError(ERROR_INVALID_PARAMETER); return 0; }
+        const auto manager = CurrentManagerOrFail();
+        if (!manager) return 0;
+        auto& gdi = manager->Gdi();
+        const auto handle = FromGuestObject(object);
+        MiniGdi::ObjectKind kind{};
+        if (!gdi.ObjectType(handle, &kind))
         {
+            const auto entries = GetGuestPaletteEntries(reinterpret_cast<ULONG_PTR>(object));
+            if (entries) return ReturnGdiObject(static_cast<WORD>(entries->size()), capacity, output);
             BridgeSetLastError(ERROR_INVALID_HANDLE);
+            return 0;
+        }
+        switch (kind)
+        {
+        case MiniGdi::ObjectKind::Pen:
+        {
+            MiniGdi::Pen pen{};
+            if (!gdi.GetPen(handle, &pen)) return 0;
+            const GuestLogPen result{pen.isNull ? 5u : pen.style, {pen.isNull ? 0 : pen.logicalWidth, 0},
+                ColorRefFromColor(pen.color)};
+            return ReturnGdiObject(result, capacity, output);
+        }
+        case MiniGdi::ObjectKind::Brush:
+        {
+            MiniGdi::Brush brush{};
+            if (!gdi.GetBrush(handle, &brush)) return 0;
+            const UINT style = brush.isNull ? 1u : brush.pattern ? (brush.dibPattern ? 5u : 3u) : brush.hatch >= 0 ? 2u : 0u;
+            const auto hatch = brush.pattern ? static_cast<ULONG_PTR>(brush.patternSource) :
+                brush.hatch >= 0 ? static_cast<ULONG_PTR>(brush.hatch) : 0;
+            const GuestLogBrush result{style, brush.pattern ? static_cast<COLORREF>(brush.paletteIndexed) :
+                ColorRefFromColor(brush.color), hatch};
+            return ReturnGdiObject(result, capacity, output);
+        }
+        case MiniGdi::ObjectKind::Bitmap:
+        {
+            MiniGdi::BitmapFormat format{};
+            auto* surface = gdi.GetBitmapSurface(handle);
+            if (!surface || !gdi.GetBitmapFormat(handle, &format)) return 0;
+            const auto pitch = static_cast<LONG>(BitmapWordStride(surface->Width(), format.bitsPerPixel));
+            const GuestBitmapObject result{0, surface->Width(), surface->Height(), pitch, 1,
+                static_cast<WORD>(format.bitsPerPixel), format.dibHeight ? surface->Data() : nullptr};
+            if (!format.dibHeight || capacity < static_cast<int>(sizeof(GuestDibSection)) || !output)
+                return ReturnGdiObject(result, capacity, output);
+            GuestDibSection section{};
+            section.bitmap = result;
+            section.header.biSize = sizeof(BITMAPINFOHEADER);
+            section.header.biWidth = result.width;
+            section.header.biHeight = format.dibHeight;
+            section.header.biPlanes = 1;
+            section.header.biBitCount = result.bitsPerPixel;
+            section.header.biCompression = format.dibCompression;
+            section.header.biSizeImage = static_cast<DWORD>(pitch) * surface->Height();
+            section.masks[0] = format.redMask;
+            section.masks[1] = format.greenMask;
+            section.masks[2] = format.blueMask;
+            return ReturnGdiObject(section, capacity, output);
+        }
+        case MiniGdi::ObjectKind::Font:
+        {
+            MiniGdi::Font font{};
+            if (!gdi.GetFont(handle, &font)) return 0;
+            const auto wide = ToGuestLogFont(font);
+            if (!ansi) return ReturnGdiObject(wide, capacity, output);
+            GuestLogFontA narrow{};
+            memcpy(narrow.attributes, &wide, sizeof(narrow.attributes));
+            int length = static_cast<int>(BoundedFaceNameLength(font));
+            while (length > 0 && !BridgeWideCharToMultiByte(CP_ACP, 0, wide.lfFaceName, length,
+                narrow.faceName, static_cast<int>(sizeof(narrow.faceName) - 1), nullptr, nullptr)) --length;
+            return ReturnGdiObject(narrow, capacity, output);
+        }
         }
         return 0;
     }
 
-    MiniGdi::ObjectKind kind;
-    if (!manager->Gdi().ObjectType(resolvedObject, &kind))
+    int WINAPI BridgeGetObjectA(HGDIOBJ object, int capacity, void* output)
     {
-        BridgeSetLastError(ERROR_INVALID_HANDLE);
-        return 0;
+        return QueryGdiObject(object, capacity, output, true);
     }
-    if (kind != MiniGdi::ObjectKind::Font)
+
+    HFONT WINAPI BridgeCreateFontIndirectA(const GuestLogFontA* input)
     {
-        // Keep this entry deliberately narrow.  Returning misleading LOGFONT
-        // bytes for a pen, brush, or bitmap would be worse than letting the
-        // guest see a clear unsupported-object result.
+        GuestLogFontA captured{};
+        if (!CopyGuestGdiBytes(&captured, input, sizeof(captured)))
+        { BridgeSetLastError(input ? ERROR_NOACCESS : ERROR_INVALID_PARAMETER); return nullptr; }
+        GuestAbi::LogFontW wide{};
+        memcpy(&wide, captured.attributes, sizeof(captured.attributes));
+        int count = 0;
+        while (count < static_cast<int>(sizeof(captured.faceName)) && captured.faceName[count]) ++count;
+        if (count)
+        {
+            const int converted = BridgeMultiByteToWideChar(CP_ACP, 0, captured.faceName, count,
+                wide.lfFaceName, GuestAbi::LfFaceSize);
+            if (converted <= 0) return nullptr;
+            wide.lfFaceName[(std::min)(converted, GuestAbi::LfFaceSize - 1)] = 0;
+        }
+        return BridgeCreateFontIndirectW(&wide);
+    }
+
+    HBRUSH WINAPI BridgeCreateBrushIndirect(const GuestLogBrush* input)
+    {
+        GuestLogBrush captured{};
+        if (!CopyGuestGdiBytes(&captured, input, sizeof(captured)))
+        { BridgeSetLastError(input ? ERROR_NOACCESS : ERROR_INVALID_PARAMETER); return nullptr; }
+        if (!captured.style) return BridgeCreateSolidBrush(captured.color);
+        if (captured.style == 2 && captured.hatch <= 5)
+            return BridgeCreateHatchBrush(static_cast<int>(captured.hatch), captured.color);
+        if (captured.style == 3)
+            return BridgeCreatePatternBrush(reinterpret_cast<HBITMAP>(captured.hatch));
+        if (captured.style == 5)
+            return BridgeCreateDIBPatternBrush(reinterpret_cast<HGLOBAL>(captured.hatch), captured.color);
+        if (captured.style == 6)
+            return BridgeCreateDIBPatternBrushPt(reinterpret_cast<const void*>(captured.hatch), captured.color);
+        if (captured.style == 1)
+        {
+            const auto manager = CurrentManagerOrFail();
+            return manager ? reinterpret_cast<HBRUSH>(ToGuestObject(manager->Gdi().CreateNullBrush())) : nullptr;
+        }
         BridgeSetLastError(ERROR_NOT_SUPPORTED);
-        return 0;
+        return nullptr;
     }
 
-    MiniGdi::Font font;
-    if (!manager->Gdi().GetFont(resolvedObject, &font))
+    HPEN WINAPI BridgeCreatePenIndirect(const GuestLogPen* input)
     {
+        GuestLogPen captured{};
+        if (!CopyGuestGdiBytes(&captured, input, sizeof(captured)))
+        { BridgeSetLastError(input ? ERROR_NOACCESS : ERROR_INVALID_PARAMETER); return nullptr; }
+        return BridgeCreatePen(static_cast<int>(captured.style), captured.width.x, captured.color);
+    }
+
+    HGDIOBJ WINAPI BridgeGetCurrentObject(HDC dc, UINT requested)
+    {
+        const auto manager = CurrentManagerOrFail();
+        if (!manager) return nullptr;
+        MiniGdi::ObjectKind kind{};
+        switch (requested)
+        {
+        case 1: kind = MiniGdi::ObjectKind::Pen; break;
+        case 2: kind = MiniGdi::ObjectKind::Brush; break;
+        case OBJ_PAL:
+        {
+            const auto* palette = manager->Gdi().GetPalette(FromGuestDc(dc));
+            return palette ? reinterpret_cast<HGDIOBJ>(palette->handle) : nullptr;
+        }
+        case 6: kind = MiniGdi::ObjectKind::Font; break;
+        case 7: kind = MiniGdi::ObjectKind::Bitmap; break;
+        default: BridgeSetLastError(ERROR_NOT_SUPPORTED); return nullptr;
+        }
+        return ToGuestObject(manager->Gdi().GetCurrentObject(FromGuestDc(dc), kind));
+    }
+
+    DWORD WINAPI BridgeGetObjectType(HGDIOBJ object)
+    {
+        const auto manager = CurrentManagerOrFail();
+        if (!manager) return 0;
+        const auto token = reinterpret_cast<ULONG_PTR>(object);
+        {
+            std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
+            if (g_regions.find(token) != g_regions.end()) return OBJ_REGION;
+            if (token == MiniGdi::DefaultPaletteHandle || g_palettes.find(token) != g_palettes.end()) return OBJ_PAL;
+            if (g_metafiles.find(token) != g_metafiles.end()) return OBJ_ENHMETAFILE;
+            if (g_metafileRecordings.find(token) != g_metafileRecordings.end()) return OBJ_ENHMETADC;
+        }
+        const auto& gdi = manager->Gdi();
+        const auto dc = FromGuestDc(reinterpret_cast<HDC>(object));
+        if (gdi.HasDc(dc)) return gdi.IsMemoryDc(dc) ? OBJ_MEMDC : OBJ_DC;
+        MiniGdi::ObjectKind kind{};
+        if (gdi.ObjectType(FromGuestObject(object), &kind))
+        {
+            switch (kind)
+            {
+            case MiniGdi::ObjectKind::Pen: return OBJ_PEN;
+            case MiniGdi::ObjectKind::Brush: return OBJ_BRUSH;
+            case MiniGdi::ObjectKind::Font: return OBJ_FONT;
+            case MiniGdi::ObjectKind::Bitmap: return OBJ_BITMAP;
+            }
+        }
         BridgeSetLastError(ERROR_INVALID_HANDLE);
         return 0;
     }
 
-    constexpr int RequiredBytes = static_cast<int>(sizeof(GuestAbi::LogFontW));
-    if (bufferBytes == 0)
+    COLORREF WINAPI BridgeGetBkColor(HDC dc)
     {
-        BridgeSetLastError(ERROR_SUCCESS);
-        return RequiredBytes;
-    }
-    if (buffer == nullptr)
-    {
-        BridgeSetLastError(ERROR_INVALID_PARAMETER);
-        return 0;
-    }
-    if (bufferBytes < RequiredBytes)
-    {
-        BridgeSetLastError(ERROR_INSUFFICIENT_BUFFER);
-        return 0;
+        const auto manager = CurrentManagerOrFail();
+        MiniGdi::Color color{};
+        return manager && manager->Gdi().GetBackgroundColor(FromGuestDc(dc), &color)
+            ? ColorRefFromColor(color) : GuestAbi::ColorInvalid;
     }
 
-    const GuestAbi::LogFontW result = ToGuestLogFont(font);
-    std::memcpy(buffer, &result, sizeof(result));
-    BridgeSetLastError(ERROR_SUCCESS);
-    return RequiredBytes;
+    COLORREF WINAPI BridgeGetTextColor(HDC dc)
+    {
+        const auto manager = CurrentManagerOrFail();
+        MiniGdi::Color color{};
+        return manager && manager->Gdi().GetTextColor(FromGuestDc(dc), &color)
+            ? ColorRefFromColor(color) : GuestAbi::ColorInvalid;
+    }
+
+    int WINAPI BridgeGetBkMode(HDC dc)
+    {
+        const auto manager = CurrentManagerOrFail();
+        MiniGdi::BackgroundMode mode{};
+        return manager && manager->Gdi().GetBackgroundMode(FromGuestDc(dc), &mode) ? Win32BackgroundMode(mode) : 0;
+    }
+
+    BOOL WINAPI BridgeGetBitmapDimensionEx(HBITMAP bitmap, LPSIZE size)
+    {
+        const auto manager = CurrentManagerOrFail();
+        MiniGdi::BitmapFormat format{};
+        if (!manager || !manager->Gdi().GetBitmapFormat(FromGuestObject(bitmap), &format)) return FALSE;
+        const SIZE result{format.logicalDimensions.width, format.logicalDimensions.height};
+        return CopyGuestGdiBytes(size, &result, sizeof(result));
+    }
+
+    BOOL WINAPI BridgeSetBitmapDimensionEx(HBITMAP bitmap, int width, int height, LPSIZE previous)
+    {
+        const auto manager = CurrentManagerOrFail();
+        if (!manager) return FALSE;
+        MiniGdi::BitmapFormat format{};
+        auto& gdi = manager->Gdi();
+        const auto handle = FromGuestObject(bitmap);
+        if (!gdi.GetBitmapFormat(handle, &format)) return FALSE;
+        const SIZE old{format.logicalDimensions.width, format.logicalDimensions.height};
+        if (previous && !CopyGuestGdiBytes(previous, &old, sizeof(old))) return FALSE;
+        return gdi.SetBitmapDimensions(handle, {width, height}, nullptr);
+    }
+}
+
+int WINAPI Win32Bridge::Bridge::BridgeGetObjectW(HGDIOBJ object, int capacity, void* output)
+{
+    return QueryGdiObject(object, capacity, output, false);
 }
 
 HGDIOBJ WINAPI Win32Bridge::Bridge::BridgeGetStockObject(int object)
@@ -701,10 +871,16 @@ HGDIOBJ WINAPI Win32Bridge::Bridge::BridgeGetStockObject(int object)
         return nullptr;
     }
 
-    // MiniGdi has no host GDI handles.  Return a fresh, ordinary object with
-    // stock-equivalent attributes so it can be selected and safely deleted by
-    // the guest without sharing state across guest processes.
-    const MiniGdi::ObjectHandle stock = CreateStockObject(manager, object);
+    constexpr int DefaultBitmap = 21;
+    constexpr int DefaultPalette = 15;
+    if (object == DefaultPalette)
+    {
+        BridgeSetLastError(ERROR_SUCCESS);
+        return reinterpret_cast<HGDIOBJ>(MiniGdi::DefaultPaletteHandle);
+    }
+    const auto stock = object == DefaultBitmap
+        ? manager->Gdi().GetDefaultObject(MiniGdi::ObjectKind::Bitmap)
+        : CreateStockObject(manager, object);
     if (stock == MiniGdi::InvalidObject)
     {
         BridgeSetLastError(ERROR_NOT_SUPPORTED);
@@ -755,55 +931,48 @@ HGDIOBJ WINAPI Win32Bridge::Bridge::BridgeSelectObject(HDC dc, HGDIOBJ object)
         {
             BridgeSetLastError(ERROR_INVALID_HANDLE);
         }
-        return InvalidGuestGdiObject();
+        return nullptr;
     }
 
     MiniGdi::ObjectKind kind;
     if (!manager->Gdi().ObjectType(resolvedObject, &kind))
     {
         BridgeSetLastError(ERROR_INVALID_HANDLE);
-        return InvalidGuestGdiObject();
+        return nullptr;
     }
 
-    MiniGdi::ObjectHandle previous = MiniGdi::InvalidObject;
+    const auto current = manager->Gdi().GetCurrentObject(resolvedDc, kind);
+    if (current == MiniGdi::InvalidObject)
+    {
+        BridgeSetLastError(kind == MiniGdi::ObjectKind::Bitmap && !manager->Gdi().IsMemoryDc(resolvedDc)
+            ? ERROR_INVALID_HANDLE : ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
     bool selected = false;
     if (kind == MiniGdi::ObjectKind::Pen)
     {
-        selected = manager->Gdi().SelectPen(resolvedDc, resolvedObject, &previous);
+        selected = manager->Gdi().SelectPen(resolvedDc, resolvedObject);
     }
     else if (kind == MiniGdi::ObjectKind::Brush)
     {
-        selected = manager->Gdi().SelectBrush(resolvedDc, resolvedObject, &previous);
+        selected = manager->Gdi().SelectBrush(resolvedDc, resolvedObject);
     }
     else if (kind == MiniGdi::ObjectKind::Font)
     {
-        selected = manager->Gdi().SelectFont(resolvedDc, resolvedObject, &previous);
+        selected = manager->Gdi().SelectFont(resolvedDc, resolvedObject);
     }
     else if (kind == MiniGdi::ObjectKind::Bitmap)
     {
-        selected = manager->Gdi().SelectBitmap(resolvedDc, resolvedObject, &previous);
+        selected = manager->Gdi().SelectBitmap(resolvedDc, resolvedObject);
     }
     if (!selected)
     {
         BridgeSetLastError(ERROR_INVALID_HANDLE);
-        return InvalidGuestGdiObject();
-    }
-
-    if (previous == MiniGdi::InvalidObject)
-    {
-        // Selection initially uses an internal default.  Materialize a
-        // disposable equivalent so SelectObject keeps the Win32 contract of
-        // returning a usable object instead of a null failure value.
-        previous = CreateDefaultObjectForKind(manager, kind);
-        if (previous == MiniGdi::InvalidObject)
-        {
-            BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
-            return InvalidGuestGdiObject();
-        }
+        return nullptr;
     }
 
     BridgeSetLastError(ERROR_SUCCESS);
-    return ToGuestObject(previous);
+    return ToGuestObject(current);
 }
 
 COLORREF WINAPI Win32Bridge::Bridge::BridgeSetTextColor(HDC dc, COLORREF color)
@@ -883,6 +1052,12 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeRectangle(HDC dc, int left, int top, int 
     }
 
     const auto state = DcState(dc);
+    if (state.pathOpen)
+    {
+        POINT points[] = {{left, top}, {right, top}, {right, bottom}, {left, bottom}};
+        if (state.arcDirection == AD_COUNTERCLOCKWISE) std::swap(points[1], points[3]);
+        return BridgePolygon(dc, points, ARRAYSIZE(points));
+    }
     const POINT first = LogicalToDevicePoint(state, left, top);
     const POINT second = LogicalToDevicePoint(state, right, bottom);
     manager->Gdi().Rectangle(resolvedDc, MiniGdi::Rect{
@@ -910,6 +1085,18 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeEllipse(HDC dc, int left, int top, int ri
     // is a valid GDI no-op.  The only bridge-level failure here is an invalid
     // or targetless guest DC.
     const auto state = DcState(dc);
+    if (state.pathOpen)
+    {
+        const double cx = (static_cast<double>(left) + right) / 2.0;
+        const double cy = (static_cast<double>(top) + bottom) / 2.0;
+        const double rx = std::abs(static_cast<double>(right) - left) / 2.0;
+        const double ry = std::abs(static_cast<double>(bottom) - top) / 2.0;
+        const double sweep = state.arcDirection == AD_CLOCKWISE ? 2.0 * ArcPi : -2.0 * ArcPi;
+        std::vector<POINT> points;
+        AppendEllipseArc(points, cx, cy, rx, ry, 0.0, sweep);
+        points.pop_back();
+        return BridgePolygon(dc, points.data(), static_cast<int>(points.size()));
+    }
     const POINT first = LogicalToDevicePoint(state, left, top);
     const POINT second = LogicalToDevicePoint(state, right, bottom);
     manager->Gdi().Ellipse(resolvedDc, MiniGdi::Rect{
@@ -928,9 +1115,10 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeMoveToEx(HDC dc, int x, int y, LPPOINT pr
         return FALSE;
     }
 
-    const auto state = DcState(dc);
+    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
+    auto& state = g_dcCompatibility[reinterpret_cast<ULONG_PTR>(dc)];
     const POINT target = LogicalToDevicePoint(state, x, y);
-    RecordPathPoint(dc, target, PT_MOVETO);
+    RecordPathPoint(state, target, PT_MOVETO);
     MiniGdi::Point oldPosition;
     if (!manager->Gdi().MoveTo(resolvedDc, MiniGdi::Point{ target.x, target.y }, previous ? &oldPosition : nullptr))
     {
@@ -957,9 +1145,22 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeLineTo(HDC dc, int x, int y)
 
     // A NULL_PEN or a completely clipped line performs no raster write, but
     // it is still a successful GDI state transition (the current point moves).
-    const POINT target = LogicalToDevicePoint(DcState(dc), x, y);
-    RecordPathPoint(dc, target, PT_LINETO);
-    if (DcState(dc).pathOpen)
+    POINT target{};
+    bool pathOpen;
+    {
+        std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
+        auto& state = g_dcCompatibility[reinterpret_cast<ULONG_PTR>(dc)];
+        target = LogicalToDevicePoint(state, x, y);
+        pathOpen = state.pathOpen;
+        if (pathOpen && (state.pathTypes.empty() || (state.pathTypes.back() & PT_CLOSEFIGURE)))
+        {
+            MiniGdi::Point current{};
+            if (manager->Gdi().GetCurrentPosition(resolvedDc, &current))
+                RecordPathPoint(state, {current.x, current.y}, PT_MOVETO);
+        }
+        RecordPathPoint(state, target, PT_LINETO);
+    }
+    if (pathOpen)
         manager->Gdi().MoveTo(resolvedDc, MiniGdi::Point{ target.x, target.y }, nullptr);
     else
         manager->Gdi().LineTo(resolvedDc, MiniGdi::Point{ target.x, target.y });
@@ -1173,15 +1374,34 @@ HBITMAP WINAPI Win32Bridge::Bridge::BridgeCreateCompatibleBitmap(HDC dc, int wid
     {
         return nullptr;
     }
-    // Bound a single guest bitmap to the same dimensions used for virtual
-    // top-level windows, keeping a hostile guest from exhausting app memory.
-    if (width <= 0 || height <= 0 || width > 2048 || height > 2048)
+    auto& gdi = manager->Gdi();
+    if (!width || !height)
     {
-        BridgeSetLastError(width <= 0 || height <= 0 ? ERROR_INVALID_PARAMETER : ERROR_NOT_ENOUGH_MEMORY);
-        return nullptr;
+        const auto stock = gdi.GetDefaultObject(MiniGdi::ObjectKind::Bitmap);
+        BridgeSetLastError(stock == MiniGdi::InvalidObject ? ERROR_NOT_ENOUGH_MEMORY : ERROR_SUCCESS);
+        return reinterpret_cast<HBITMAP>(ToGuestObject(stock));
     }
+    MiniGdi::BitmapFormat format;
+    if (gdi.IsMemoryDc(resolvedDc))
+    {
+        const auto selected = gdi.GetCurrentObject(resolvedDc, MiniGdi::ObjectKind::Bitmap);
+        if (!gdi.GetBitmapFormat(selected, &format))
+        { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+        if (format.dibHeight)
+        {
+            if (width < 0) { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+            format.dibHeight = height;
+        }
+        format.logicalDimensions = {};
+    }
+    const auto pixelWidth = std::abs(static_cast<long long>(width));
+    const auto pixelHeight = std::abs(static_cast<long long>(height));
+    constexpr long long MaximumPixels = 256ll * 1024 * 1024 / sizeof(MiniGdi::Color);
+    if (pixelWidth > MaximumPixels / pixelHeight)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
 
-    const MiniGdi::BitmapHandle bitmap = manager->Gdi().CreateBitmap(width, height, MiniGdi::Transparent);
+    const auto bitmap = gdi.CreateBitmap(static_cast<int>(pixelWidth), static_cast<int>(pixelHeight),
+        MiniGdi::Transparent, format);
     if (bitmap == MiniGdi::InvalidObject)
     {
         BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -1296,6 +1516,8 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDeleteDC);
     else if (_wcsicmp(symbol.name.c_str(), L"createcompatiblebitmap") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateCompatibleBitmap);
+    else if (_wcsicmp(symbol.name.c_str(), L"creatediscardablebitmap") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateCompatibleBitmap);
     else if (_wcsicmp(symbol.name.c_str(), L"bitblt") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeBitBlt);
     else if (_wcsicmp(symbol.name.c_str(), L"startpage") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeStartPage);
@@ -1335,8 +1557,26 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
     else if (_wcsicmp(symbol.name.c_str(), L"gettextalign") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetTextAlign);
     else if (_wcsicmp(symbol.name.c_str(), L"getcurrentpositionex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetCurrentPositionEx);
     else if (_wcsicmp(symbol.name.c_str(), L"createbitmap") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateBitmap);
+    else if (_wcsicmp(symbol.name.c_str(), L"createbitmapindirect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateBitmapIndirect);
+    else if (_wcsicmp(symbol.name.c_str(), L"createbrushindirect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateBrushIndirect);
+    else if (_wcsicmp(symbol.name.c_str(), L"createpenindirect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreatePenIndirect);
+    else if (_wcsicmp(symbol.name.c_str(), L"createfontindirecta") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateFontIndirectA);
+    else if (_wcsicmp(symbol.name.c_str(), L"getobjecta") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetObjectA);
+    else if (_wcsicmp(symbol.name.c_str(), L"getcurrentobject") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetCurrentObject);
+    else if (_wcsicmp(symbol.name.c_str(), L"getobjecttype") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetObjectType);
+    else if (_wcsicmp(symbol.name.c_str(), L"getbkcolor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetBkColor);
+    else if (_wcsicmp(symbol.name.c_str(), L"getbkmode") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetBkMode);
+    else if (_wcsicmp(symbol.name.c_str(), L"gettextcolor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetTextColor);
+    else if (_wcsicmp(symbol.name.c_str(), L"getbitmapdimensionex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetBitmapDimensionEx);
+    else if (_wcsicmp(symbol.name.c_str(), L"setbitmapdimensionex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetBitmapDimensionEx);
     else if (_wcsicmp(symbol.name.c_str(), L"createpatternbrush") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreatePatternBrush);
+    else if (_wcsicmp(symbol.name.c_str(), L"createdibpatternbrush") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateDIBPatternBrush);
+    else if (_wcsicmp(symbol.name.c_str(), L"createdibpatternbrushpt") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateDIBPatternBrushPt);
     else if (_wcsicmp(symbol.name.c_str(), L"patblt") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePatBlt);
+    else if (_wcsicmp(symbol.name.c_str(), L"fillrgn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFillRgn);
+    else if (_wcsicmp(symbol.name.c_str(), L"paintrgn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePaintRgn);
+    else if (_wcsicmp(symbol.name.c_str(), L"invertrgn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeInvertRgn);
+    else if (_wcsicmp(symbol.name.c_str(), L"framergn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFrameRgn);
     else if (_wcsicmp(symbol.name.c_str(), L"createrectrgn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateRectRgn);
     else if (_wcsicmp(symbol.name.c_str(), L"createrectrgnindirect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateRectRgnIndirect);
     else if (_wcsicmp(symbol.name.c_str(), L"createellipticrgn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateEllipticRgn);
@@ -1371,6 +1611,9 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
     else if (_wcsicmp(symbol.name.c_str(), L"polybezierto") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePolyBezierTo);
     else if (_wcsicmp(symbol.name.c_str(), L"arc") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeArc);
     else if (_wcsicmp(symbol.name.c_str(), L"arcto") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeArcTo);
+    else if (_wcsicmp(symbol.name.c_str(), L"anglearc") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeAngleArc);
+    else if (_wcsicmp(symbol.name.c_str(), L"getarcdirection") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetArcDirection);
+    else if (_wcsicmp(symbol.name.c_str(), L"setarcdirection") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetArcDirection);
     else if (_wcsicmp(symbol.name.c_str(), L"pie") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePie);
     else if (_wcsicmp(symbol.name.c_str(), L"chord") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeChord);
     else if (_wcsicmp(symbol.name.c_str(), L"beginpath") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeBeginPath);
@@ -1384,6 +1627,9 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
     else if (_wcsicmp(symbol.name.c_str(), L"widenpath") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeWidenPath);
     else if (_wcsicmp(symbol.name.c_str(), L"getpath") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetPath);
     else if (_wcsicmp(symbol.name.c_str(), L"selectclippath") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSelectClipPath);
+    else if (_wcsicmp(symbol.name.c_str(), L"pathtoregion") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgePathToRegion);
+    else if (_wcsicmp(symbol.name.c_str(), L"getpolyfillmode") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetPolyFillMode);
+    else if (_wcsicmp(symbol.name.c_str(), L"setpolyfillmode") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetPolyFillMode);
     // Start a new chain periodically: MSVC models a long else-if sequence as
     // nested blocks and C++/CX otherwise reaches C1061.
     if (_wcsicmp(symbol.name.c_str(), L"createpalette") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreatePalette);
@@ -1393,6 +1639,7 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
     else if (_wcsicmp(symbol.name.c_str(), L"setpaletteentries") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetPaletteEntries);
     else if (_wcsicmp(symbol.name.c_str(), L"resizepalette") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeResizePalette);
     else if (_wcsicmp(symbol.name.c_str(), L"getnearestpaletteindex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetNearestPaletteIndex);
+    else if (_wcsicmp(symbol.name.c_str(), L"getnearestcolor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetNearestColor);
     else if (_wcsicmp(symbol.name.c_str(), L"updatecolors") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeUpdateColors);
     else if (_wcsicmp(symbol.name.c_str(), L"seticmmode") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetICMMode);
     else if (_wcsicmp(symbol.name.c_str(), L"seticmprofilew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetICMProfileW);
@@ -1422,8 +1669,12 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
         _wcsicmp(symbol.name.c_str(), L"gditransparentblt") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeTransparentBlt);
     else if (_wcsicmp(symbol.name.c_str(), L"enumfontfamiliesexw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEnumFontFamiliesExW);
     else if (_wcsicmp(symbol.name.c_str(), L"createdibsection") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateDIBSection);
+    else if (_wcsicmp(symbol.name.c_str(), L"createdibitmap") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateDIBitmap);
     else if (_wcsicmp(symbol.name.c_str(), L"setdibits") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetDIBits);
     else if (_wcsicmp(symbol.name.c_str(), L"getdibits") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetDIBits);
+    else if (_wcsicmp(symbol.name.c_str(), L"getbitmapbits") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetBitmapBits);
+    else if (_wcsicmp(symbol.name.c_str(), L"setbitmapbits") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetBitmapBits);
+    else if (_wcsicmp(symbol.name.c_str(), L"gdigetbitmapbitssize") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGdiGetBitmapBitsSize);
     else if (_wcsicmp(symbol.name.c_str(), L"stretchdibits") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeStretchDIBits);
     else if (_wcsicmp(symbol.name.c_str(), L"setdibitstodevice") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetDIBitsToDevice);
 

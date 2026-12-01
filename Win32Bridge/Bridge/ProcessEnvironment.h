@@ -1,11 +1,13 @@
 #pragma once
 #include <windows.h>
 #include <map>
+#include <cstring>
 #include <cwchar>
 #include <mutex>
 #include <string>
 #include <vector>
 #include <utility>
+#include <unordered_set>
 
 namespace Win32Bridge { namespace Bridge {
 
@@ -20,6 +22,11 @@ class ProcessEnvironment final
     };
     using Variables = std::map<std::wstring, std::wstring, NameLess>;
 public:
+    ~ProcessEnvironment()
+    {
+        for (auto* block : m_nativeBlocks) ::HeapFree(::GetProcessHeap(), 0, block);
+    }
+
     void Initialize(const std::vector<std::wstring>& entries)
     {
         Variables variables;
@@ -40,15 +47,20 @@ public:
         if (found == m_variables.end()) return false;
         *value = found->second; return true;
     }
-    DWORD Set(const wchar_t* name, const wchar_t* value)
+    DWORD Set(const wchar_t* name, const wchar_t* value, bool native = false)
     {
-        if (!name || !*name || wcschr(name, L'=')) return ERROR_INVALID_PARAMETER;
+        if (!name || !*name || wcschr(name + (native && *name == L'=' ? 1 : 0), L'='))
+            return ERROR_INVALID_PARAMETER;
         if (wcslen(name) > 32767 || (value && wcslen(value) > 32767)) return ERROR_INVALID_PARAMETER;
         const std::wstring variableName(name);
         std::wstring replacement = value ? value : L"";
         std::lock_guard<std::mutex> guard(m_lock);
         const auto found = m_variables.find(variableName);
-        if (!value) { if (found != m_variables.end()) m_variables.erase(found); }
+        if (!value)
+        {
+            if (found != m_variables.end()) m_variables.erase(found);
+            else if (native) return ERROR_ENVVAR_NOT_FOUND;
+        }
         else if (found == m_variables.end()) m_variables.emplace(variableName, std::move(replacement));
         else found->second.swap(replacement);
         return ERROR_SUCCESS;
@@ -110,9 +122,42 @@ public:
         if (block.empty()) block.push_back(0);
         block.push_back(0); return block;
     }
+
+    wchar_t* AllocateNativeBlock(const std::vector<wchar_t>& contents)
+    {
+        const size_t bytes = contents.size() * sizeof(wchar_t);
+        auto* block = static_cast<wchar_t*>(::HeapAlloc(::GetProcessHeap(), 0, bytes));
+        if (!block) return nullptr;
+        try
+        {
+            std::lock_guard<std::mutex> guard(m_lock);
+            m_nativeBlocks.insert(block);
+        }
+        catch (...)
+        {
+            ::HeapFree(::GetProcessHeap(), 0, block);
+            throw;
+        }
+        memcpy(block, contents.data(), bytes);
+        return block;
+    }
+
+    bool OwnsNativeBlock(const wchar_t* block) const
+    {
+        std::lock_guard<std::mutex> guard(m_lock);
+        return m_nativeBlocks.count(const_cast<wchar_t*>(block)) != 0;
+    }
+
+    bool FreeNativeBlock(wchar_t* block)
+    {
+        std::lock_guard<std::mutex> guard(m_lock);
+        if (!m_nativeBlocks.erase(block)) return false;
+        return ::HeapFree(::GetProcessHeap(), 0, block) != FALSE;
+    }
 private:
     mutable std::mutex m_lock;
     Variables m_variables;
+    std::unordered_set<wchar_t*> m_nativeBlocks;
 };
 
 } }

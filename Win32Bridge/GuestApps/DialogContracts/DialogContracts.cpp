@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <prsht.h>
+#include <initializer_list>
 
 namespace
 {
@@ -22,6 +23,441 @@ namespace
     int failure = 0;
     void Check(bool result, int line) { if (!result && !failure) failure = line; }
 #define CHECK(expression) Check(!!(expression), __LINE__)
+
+    void CheckGdiObjectContracts()
+    {
+        const auto dc = CreateCompatibleDC(nullptr);
+        CHECK(dc != nullptr);
+        if (!dc) return;
+
+        const auto stock = GetCurrentObject(dc, OBJ_BITMAP);
+        const auto bitmap = CreateBitmap(3, 2, 1, 1, nullptr);
+        CHECK(stock && bitmap);
+        if (stock && bitmap)
+        {
+            BITMAP info{};
+            CHECK(GetObjectW(bitmap, sizeof(info), &info) == sizeof(info));
+            CHECK(info.bmWidth == 3 && info.bmHeight == 2 && info.bmBitsPixel == 1);
+            CHECK(info.bmWidthBytes == 2 && info.bmBits == nullptr);
+            alignas(WORD) const BYTE initial[] = {0xa0, 0, 0x40, 0};
+            alignas(WORD) const BYTE newFirstRow[] = {0x60, 0};
+            BYTE readback[6] = {0, 0, 0, 0, 0xff, 0xff};
+            CHECK(GetBitmapBits(bitmap, 0, nullptr) == 4);
+            CHECK(SetBitmapBits(bitmap, sizeof(initial), initial) == 4);
+            CHECK(SetBitmapBits(bitmap, sizeof(newFirstRow), newFirstRow) == 2);
+            CHECK(GetBitmapBits(bitmap, sizeof(readback), readback) == 4);
+            CHECK(readback[0] == 0x60 && readback[2] == 0x40);
+            CHECK(readback[4] == 0xff && readback[5] == 0xff);
+            CHECK(SelectObject(dc, bitmap) == stock);
+            CHECK(GetCurrentObject(dc, OBJ_BITMAP) == bitmap);
+            SIZE logicalSize{};
+            CHECK(SetBitmapDimensionEx(bitmap, 25, 30, nullptr));
+            CHECK(GetBitmapDimensionEx(bitmap, &logicalSize));
+            CHECK(logicalSize.cx == 25 && logicalSize.cy == 30);
+            CHECK(SelectObject(dc, stock) == bitmap);
+        }
+        DeleteDC(dc);
+        if (bitmap) DeleteObject(bitmap);
+    }
+
+    void CheckPathContracts()
+    {
+        const auto dc = CreateCompatibleDC(nullptr);
+        CHECK(dc != nullptr);
+        if (!dc) return;
+
+        CHECK(GetArcDirection(dc) == AD_COUNTERCLOCKWISE);
+        CHECK(GetPolyFillMode(dc) == ALTERNATE);
+        const int saved = SaveDC(dc);
+        CHECK(saved != 0);
+        CHECK(SetArcDirection(dc, AD_CLOCKWISE) == AD_COUNTERCLOCKWISE);
+        CHECK(SetPolyFillMode(dc, WINDING) == ALTERNATE);
+        CHECK(GetArcDirection(dc) == AD_CLOCKWISE && GetPolyFillMode(dc) == WINDING);
+        if (saved) CHECK(RestoreDC(dc, saved));
+        CHECK(GetArcDirection(dc) == AD_COUNTERCLOCKWISE && GetPolyFillMode(dc) == ALTERNATE);
+
+        CHECK(BeginPath(dc));
+        CHECK(MoveToEx(dc, 20, 20, nullptr));
+        CHECK(AngleArc(dc, 20, 20, 10, 0, 90));
+        POINT endpoint{};
+        CHECK(GetCurrentPositionEx(dc, &endpoint));
+        CHECK(endpoint.x == 20 && endpoint.y == 10);
+        CHECK(AbortPath(dc));
+
+        for (const int mode : {ALTERNATE, WINDING})
+        {
+            CHECK(SetPolyFillMode(dc, mode) != 0);
+            CHECK(BeginPath(dc));
+            CHECK(Rectangle(dc, 0, 0, 40, 40));
+            CHECK(Rectangle(dc, 10, 10, 30, 30));
+            CHECK(EndPath(dc));
+            const auto region = PathToRegion(dc);
+            CHECK(region != nullptr);
+            if (region)
+            {
+                CHECK(PtInRegion(region, 5, 5));
+                CHECK(!!PtInRegion(region, 20, 20) == (mode == WINDING));
+                CHECK(!PtInRegion(region, 45, 45));
+                DeleteObject(region);
+            }
+            CHECK(GetPath(dc, nullptr, nullptr, 0) == -1);
+        }
+
+        CHECK(BeginPath(dc));
+        CHECK(RoundRect(dc, 0, 0, 40, 40, 20, 20));
+        CHECK(EndPath(dc));
+        const auto rounded = PathToRegion(dc);
+        CHECK(rounded != nullptr);
+        if (rounded)
+        {
+            CHECK(PtInRegion(rounded, 20, 20));
+            CHECK(!PtInRegion(rounded, 1, 1));
+            DeleteObject(rounded);
+        }
+        DeleteDC(dc);
+    }
+
+    void CheckCompatibleBitmapContracts()
+    {
+        const auto monoDc = CreateCompatibleDC(nullptr);
+        const auto colorDc = CreateCompatibleDC(nullptr);
+        CHECK(monoDc && colorDc);
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(info.bmiHeader);
+        info.bmiHeader.biWidth = 2;
+        info.bmiHeader.biHeight = -1;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* dibBits = nullptr;
+        const auto dib = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &dibBits, nullptr, 0);
+        const auto mono = monoDc ? CreateCompatibleBitmap(monoDc, 2, 1) : nullptr;
+        CHECK(dib && mono);
+        if (monoDc && colorDc && mono && dib)
+        {
+            const auto stock = GetCurrentObject(monoDc, OBJ_BITMAP);
+            CHECK(GetObjectType(monoDc) == OBJ_MEMDC && GetObjectType(mono) == OBJ_BITMAP);
+            BITMAP bitmap{};
+            CHECK(GetObjectW(mono, sizeof(bitmap), &bitmap) == sizeof(bitmap));
+            CHECK(bitmap.bmBitsPixel == 1 && bitmap.bmWidth == 2);
+            const auto empty = CreateCompatibleBitmap(monoDc, 0, 10);
+            CHECK(empty && GetObjectW(empty, sizeof(bitmap), &bitmap) == sizeof(bitmap));
+            CHECK(bitmap.bmWidth == 1 && bitmap.bmHeight == 1 && bitmap.bmBitsPixel == 1);
+            if (empty && empty != stock) DeleteObject(empty);
+
+            CHECK(SelectObject(monoDc, mono) == stock);
+            CHECK(!SelectObject(colorDc, mono));
+            const int saved = SaveDC(monoDc);
+            CHECK(saved != 0);
+            CHECK(SelectObject(monoDc, stock) == mono);
+            CHECK(!SelectObject(colorDc, mono));
+            if (saved) CHECK(RestoreDC(monoDc, saved));
+            CHECK(GetCurrentObject(monoDc, OBJ_BITMAP) == mono);
+            CHECK(SelectObject(colorDc, dib) != nullptr);
+
+            const auto compatible = CreateCompatibleBitmap(colorDc, 3, -2);
+            CHECK(compatible != nullptr);
+            if (compatible)
+            {
+                DIBSECTION section{};
+                CHECK(GetObjectW(compatible, sizeof(section), &section) == sizeof(section));
+                CHECK(section.dsBm.bmWidth == 3 && section.dsBm.bmHeight == 2);
+                CHECK(section.dsBm.bmBitsPixel == 32 && section.dsBm.bmBits != nullptr);
+                DeleteObject(compatible);
+            }
+
+            alignas(WORD) const BYTE pattern[] = {0x80, 0};
+            CHECK(SetBitmapBits(mono, sizeof(pattern), pattern) == 2);
+            const COLORREF background = RGB(12, 84, 210);
+            const COLORREF foreground = RGB(230, 32, 16);
+            SetBkColor(colorDc, background);
+            SetTextColor(colorDc, foreground);
+            CHECK(BitBlt(colorDc, 0, 0, 2, 1, monoDc, 0, 0, SRCCOPY));
+            CHECK(GetPixel(colorDc, 0, 0) == background && GetPixel(colorDc, 1, 0) == foreground);
+            CHECK(BitBlt(monoDc, 0, 0, 2, 1, colorDc, 0, 0, SRCCOPY));
+            BYTE readback[2]{};
+            CHECK(GetBitmapBits(mono, sizeof(readback), readback) == 2);
+            CHECK((readback[0] & 0xc0) == 0x80);
+        }
+        if (monoDc) DeleteDC(monoDc);
+        if (colorDc) DeleteDC(colorDc);
+        if (mono) DeleteObject(mono);
+        if (dib) DeleteObject(dib);
+    }
+
+    void CheckBrushContracts()
+    {
+        const auto dc = CreateCompatibleDC(nullptr);
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(info.bmiHeader);
+        info.bmiHeader.biWidth = 12;
+        info.bmiHeader.biHeight = -12;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        void* pixels = nullptr;
+        const auto target = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        alignas(WORD) const BYTE bits[] = {0x80, 0};
+        const auto source = CreateBitmap(2, 1, 1, 1, bits);
+        const auto pattern = source ? CreatePatternBrush(source) : nullptr;
+        if (source) DeleteObject(source);
+        const auto hatch = CreateHatchBrush(HS_HORIZONTAL, RGB(255, 0, 0));
+        const auto region = CreateRectRgn(1, 1, 11, 11);
+        const auto clip = CreateRectRgn(2, 2, 10, 10);
+        CHECK(dc && target && pattern && hatch && region && clip);
+        if (dc && target && pattern && hatch && region && clip)
+        {
+            CHECK(SelectObject(dc, target) != nullptr);
+            CHECK(SelectObject(dc, pattern) != nullptr);
+            SetTextColor(dc, RGB(255, 0, 0));
+            SetBkColor(dc, RGB(0, 0, 255));
+            CHECK(SetBrushOrgEx(dc, 1, 0, nullptr));
+            CHECK(PatBlt(dc, 0, 0, 12, 12, PATCOPY));
+            CHECK(GetPixel(dc, 0, 0) == RGB(255, 0, 0));
+            CHECK(GetPixel(dc, 1, 0) == RGB(0, 0, 255));
+            CHECK(GetPixel(dc, 2, 0) == RGB(255, 0, 0));
+
+            CHECK(PatBlt(dc, 0, 0, 12, 12, BLACKNESS));
+            SetBkMode(dc, TRANSPARENT);
+            CHECK(SelectClipRgn(dc, clip) == SIMPLEREGION);
+            CHECK(FillRgn(dc, region, hatch));
+            CHECK(GetPixel(dc, 3, 4) == RGB(255, 0, 0));
+            CHECK(GetPixel(dc, 3, 5) == RGB(0, 0, 0));
+            CHECK(SelectClipRgn(dc, nullptr) == SIMPLEREGION);
+            CHECK(GetPixel(dc, 1, 4) == RGB(0, 0, 0));
+            CHECK(InvertRgn(dc, region));
+            CHECK(GetPixel(dc, 3, 5) == RGB(255, 255, 255));
+            CHECK(PatBlt(dc, 0, 0, 12, 12, BLACKNESS));
+            CHECK(FrameRgn(dc, region, pattern, 1, 1));
+            CHECK(GetPixel(dc, 1, 5) == RGB(0, 0, 255));
+            CHECK(GetPixel(dc, 3, 5) == RGB(0, 0, 0));
+            CHECK(PaintRgn(dc, region));
+            CHECK(GetPixel(dc, 3, 5) == RGB(0, 0, 255));
+        }
+        if (dc) DeleteDC(dc);
+        if (target) DeleteObject(target);
+        if (pattern) DeleteObject(pattern);
+        if (hatch) DeleteObject(hatch);
+        if (region) DeleteObject(region);
+        if (clip) DeleteObject(clip);
+    }
+
+    void CheckPackedDibBrushContracts()
+    {
+        struct PackedRgb
+        {
+            BITMAPINFOHEADER header;
+            BYTE rows[16];
+        } rgb{{sizeof(BITMAPINFOHEADER), 2, 2, 1, 24, BI_RGB},
+            {255, 0, 0, 255, 255, 255, 0, 0, 0, 0, 255, 0, 255, 0, 0, 0}};
+        const auto direct = CreateDIBPatternBrushPt(&rgb, DIB_RGB_COLORS);
+        ZeroMemory(rgb.rows, sizeof(rgb.rows));
+        LOGBRUSH indirect{BS_DIBPATTERNPT, DIB_RGB_COLORS, reinterpret_cast<ULONG_PTR>(&rgb)};
+        const auto fromLogBrush = CreateBrushIndirect(&indirect);
+
+        struct PackedIndexed
+        {
+            BITMAPINFOHEADER header;
+            RGBQUAD colors[2];
+            BYTE row[4];
+        } indexed{{sizeof(BITMAPINFOHEADER), 2, -1, 1, 8, BI_RGB, 0, 0, 0, 2},
+            {{0, 0, 255, 0}, {0, 255, 0, 0}}, {1, 0, 0, 0}};
+        const auto memory = GlobalAlloc(GMEM_MOVEABLE, sizeof(indexed));
+        HBRUSH fromGlobal = nullptr;
+        if (memory)
+        {
+            if (const auto data = GlobalLock(memory))
+            {
+                CopyMemory(data, &indexed, sizeof(indexed));
+                GlobalUnlock(memory);
+                fromGlobal = CreateDIBPatternBrush(memory, DIB_RGB_COLORS);
+            }
+            GlobalFree(memory);
+        }
+
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof(BITMAPINFOHEADER), 4, -4, 1, 32, BI_RGB};
+        void* pixels = nullptr;
+        const auto target = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        const auto dc = CreateCompatibleDC(nullptr);
+        CHECK(dc && target && direct && fromLogBrush && fromGlobal);
+        if (dc && target && direct && fromLogBrush && fromGlobal)
+        {
+            CHECK(SelectObject(dc, target) != nullptr);
+            CHECK(SelectObject(dc, direct) != nullptr);
+            CHECK(PatBlt(dc, 0, 0, 4, 4, PATCOPY));
+            CHECK(GetPixel(dc, 0, 0) == RGB(255, 0, 0));
+            CHECK(GetPixel(dc, 1, 0) == RGB(0, 255, 0));
+            CHECK(GetPixel(dc, 0, 1) == RGB(0, 0, 255));
+            CHECK(GetPixel(dc, 2, 2) == RGB(255, 0, 0));
+            CHECK(SelectObject(dc, fromGlobal) == direct);
+            CHECK(PatBlt(dc, 0, 0, 4, 4, PATCOPY));
+            CHECK(GetPixel(dc, 0, 0) == RGB(0, 255, 0));
+            CHECK(GetPixel(dc, 1, 1) == RGB(255, 0, 0));
+            CHECK(SelectObject(dc, fromLogBrush) == fromGlobal);
+            CHECK(PatBlt(dc, 0, 0, 4, 4, PATCOPY));
+            CHECK(GetPixel(dc, 0, 0) == RGB(0, 0, 0));
+        }
+        if (dc) DeleteDC(dc);
+        if (target) DeleteObject(target);
+        if (direct) DeleteObject(direct);
+        if (fromLogBrush) DeleteObject(fromLogBrush);
+        if (fromGlobal) DeleteObject(fromGlobal);
+    }
+
+    void CheckLogicalPaletteBrushContracts()
+    {
+        struct PackedDib
+        {
+            BITMAPINFOHEADER header;
+            WORD indices[2];
+            BYTE row[4];
+        } dib{{sizeof(BITMAPINFOHEADER), 2, 1, 1, 8, BI_RGB, 0, 0, 0, 2},
+            {1, 0}, {0, 1, 0, 0}};
+        struct TwoColors
+        {
+            WORD version, count;
+            PALETTEENTRY entries[2];
+        } first{0x300, 2, {{250, 0, 0, 0}, {0, 250, 0, 0}}},
+            second{0x300, 2, {{0, 0, 250, 0}, {250, 250, 0, 0}}};
+        const auto brush = CreateDIBPatternBrushPt(&dib, DIB_PAL_COLORS);
+        const auto firstPalette = CreatePalette(reinterpret_cast<const LOGPALETTE*>(&first));
+        const auto secondPalette = CreatePalette(reinterpret_cast<const LOGPALETTE*>(&second));
+        const auto dc = CreateCompatibleDC(nullptr);
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof(BITMAPINFOHEADER), 2, -1, 1, 32, BI_RGB};
+        void* pixels = nullptr;
+        const auto target = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        CHECK(brush && firstPalette && secondPalette && dc && target);
+        if (brush && firstPalette && secondPalette && dc && target)
+        {
+            CHECK(SelectObject(dc, target) != nullptr);
+            CHECK(SelectObject(dc, brush) != nullptr);
+            const auto stock = GetStockObject(DEFAULT_PALETTE);
+            CHECK(GetObjectType(stock) == OBJ_PAL);
+            CHECK(GetCurrentObject(dc, OBJ_PAL) == stock);
+            CHECK(SelectPalette(dc, firstPalette, FALSE) == stock);
+            CHECK(GetNearestColor(dc, RGB(11, 22, 33)) == RGB(11, 22, 33));
+            RealizePalette(dc);
+            const int saved = SaveDC(dc);
+            CHECK(saved != 0);
+            CHECK(PatBlt(dc, 0, 0, 2, 1, PATCOPY));
+            CHECK(GetPixel(dc, 0, 0) == RGB(0, 250, 0));
+            CHECK(GetPixel(dc, 1, 0) == RGB(250, 0, 0));
+            CHECK(SelectPalette(dc, secondPalette, FALSE) == firstPalette);
+            RealizePalette(dc);
+            CHECK(PatBlt(dc, 0, 0, 2, 1, PATCOPY));
+            CHECK(GetPixel(dc, 0, 0) == RGB(250, 250, 0));
+            CHECK(GetPixel(dc, 1, 0) == RGB(0, 0, 250));
+            if (saved) CHECK(RestoreDC(dc, saved));
+            CHECK(GetCurrentObject(dc, OBJ_PAL) == firstPalette);
+            const PALETTEENTRY updated{120, 80, 150, 0};
+            CHECK(SetPaletteEntries(firstPalette, 1, 1, &updated) == 1);
+            RealizePalette(dc);
+            CHECK(PatBlt(dc, 0, 0, 2, 1, PATCOPY));
+            CHECK(GetPixel(dc, 0, 0) == RGB(120, 80, 150));
+            CHECK(GetPixel(dc, 1, 0) == RGB(250, 0, 0));
+        }
+        if (dc) DeleteDC(dc);
+        if (target) DeleteObject(target);
+        if (brush) DeleteObject(brush);
+        if (firstPalette) DeleteObject(firstPalette);
+        if (secondPalette) DeleteObject(secondPalette);
+    }
+
+    void CheckCompressedDibContracts()
+    {
+        struct PackedDib
+        {
+            BITMAPINFOHEADER header;
+            RGBQUAD colors[3];
+            BYTE bits[16];
+        } rle8{{sizeof(BITMAPINFOHEADER), 6, 2, 1, 8, BI_RLE8, 16, 0, 0, 3},
+            {{0, 0, 0, 0}, {0, 0, 255, 0}, {0, 255, 0, 0}},
+            {6, 2, 0, 0, 0, 5, 1, 2, 1, 2, 1, 0, 1, 2, 0, 1}},
+            rle4{{sizeof(BITMAPINFOHEADER), 6, 2, 1, 4, BI_RLE4, 16, 0, 0, 3},
+                {{0, 0, 0, 0}, {0, 0, 255, 0}, {0, 255, 0, 0}},
+                {6, 0x12, 0, 0, 0, 5, 0x21, 0x21, 0x20, 0, 1, 0x10, 0, 1, 0, 0}};
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof(BITMAPINFOHEADER), 6, -2, 1, 32, BI_RGB};
+        void* pixels = nullptr;
+        const auto target = CreateDIBSection(nullptr, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        const auto dc = CreateCompatibleDC(nullptr);
+        const auto source = CreateCompatibleDC(nullptr);
+        HBITMAP bitmap = nullptr;
+        HBRUSH brush = nullptr;
+        CHECK(dc && source && target);
+        if (dc && source && target)
+        {
+            CHECK(SelectObject(dc, target) != nullptr);
+            const auto description = reinterpret_cast<const BITMAPINFO*>(&rle8);
+            CHECK(StretchDIBits(dc, 0, 0, 6, 2, 0, 0, 6, 2, rle8.bits, description, DIB_RGB_COLORS, SRCCOPY) == 2);
+            CHECK(GetPixel(dc, 0, 0) == RGB(255, 0, 0));
+            CHECK(GetPixel(dc, 5, 0) == RGB(0, 255, 0));
+            CHECK(GetPixel(dc, 0, 1) == RGB(0, 255, 0));
+
+            BITMAPINFOHEADER bitmapHeader = info.bmiHeader;
+            bitmap = CreateDIBitmap(dc, &bitmapHeader, CBM_INIT, rle8.bits, description, DIB_RGB_COLORS);
+            CHECK(bitmap != nullptr);
+            if (bitmap)
+            {
+                CHECK(SelectObject(source, bitmap) != nullptr);
+                CHECK(GetPixel(source, 0, 0) == RGB(255, 0, 0));
+                CHECK(GetPixel(source, 0, 1) == RGB(0, 255, 0));
+            }
+
+            brush = CreateDIBPatternBrushPt(&rle4, DIB_RGB_COLORS);
+            CHECK(brush != nullptr);
+            if (brush)
+            {
+                CHECK(SelectObject(dc, brush) != nullptr);
+                CHECK(PatBlt(dc, 0, 0, 6, 2, PATCOPY));
+                CHECK(GetPixel(dc, 0, 0) == RGB(0, 255, 0));
+                CHECK(GetPixel(dc, 5, 0) == RGB(255, 0, 0));
+                CHECK(GetPixel(dc, 0, 1) == RGB(255, 0, 0));
+            }
+        }
+        if (source) DeleteDC(source);
+        if (dc) DeleteDC(dc);
+        if (target) DeleteObject(target);
+        if (bitmap) DeleteObject(bitmap);
+        if (brush) DeleteObject(brush);
+    }
+
+    void CheckDibReadbackContracts()
+    {
+        const auto dc = CreateCompatibleDC(nullptr);
+        BITMAPINFO source{};
+        source.bmiHeader = {sizeof(BITMAPINFOHEADER), 3, -3, 1, 32, BI_RGB};
+        void* pixels = nullptr;
+        const auto bitmap = CreateDIBSection(nullptr, &source, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        CHECK(dc && bitmap && pixels);
+        if (dc && bitmap && pixels)
+        {
+            const DWORD input[] = {0x00ff0000, 0, 0, 0x0000ff00, 0x000000ff, 0, 0x00ffffff, 0, 0};
+            CopyMemory(pixels, input, sizeof(input));
+            BITMAPINFO query{};
+            query.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            CHECK(GetDIBits(dc, bitmap, 0, 0, nullptr, &query, DIB_RGB_COLORS) != 0);
+            CHECK(query.bmiHeader.biWidth == 3 && query.bmiHeader.biBitCount == 32);
+            CHECK(query.bmiHeader.biSizeImage == sizeof(input));
+
+            BITMAPINFO requested{};
+            requested.bmiHeader = {sizeof(BITMAPINFOHEADER), 2, 3, 1, 24, BI_RGB};
+            BYTE band[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0xfe, 0xfe, 0xfe, 0xfe};
+            CHECK(GetDIBits(dc, bitmap, 1, 1, band, &requested, DIB_RGB_COLORS) == 1);
+            CHECK(requested.bmiHeader.biSizeImage == 24);
+            CHECK(band[0] == 0 && band[1] == 255 && band[2] == 0);
+            CHECK(band[3] == 255 && band[4] == 0 && band[5] == 0);
+            CHECK(band[8] == 0xfe && band[11] == 0xfe);
+
+            requested.bmiHeader.biHeight = -3;
+            BYTE topDown[24]{};
+            CHECK(GetDIBits(dc, bitmap, 0, 3, topDown, &requested, DIB_RGB_COLORS) == 3);
+            CHECK(topDown[0] == 0 && topDown[1] == 0 && topDown[2] == 255);
+            CHECK(topDown[16] == 255 && topDown[17] == 255 && topDown[18] == 255);
+        }
+        if (bitmap) DeleteObject(bitmap);
+        if (dc) DeleteDC(dc);
+    }
 
     const RECT PaintArea{ 6, 8, 26, 30 };
     unsigned paints = 0, erases = 0;
@@ -312,6 +748,14 @@ int RunGalleryPaintAssertions(HINSTANCE instance)
     failure = 0;
     paints = erases = 0;
     CheckPaintContracts(instance);
+    CheckGdiObjectContracts();
+    CheckCompatibleBitmapContracts();
+    CheckBrushContracts();
+    CheckPackedDibBrushContracts();
+    CheckLogicalPaletteBrushContracts();
+    CheckCompressedDibContracts();
+    CheckDibReadbackContracts();
+    CheckPathContracts();
     return failure;
 }
 #else
@@ -319,6 +763,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 {
     failure = 0;
     CheckPaintContracts(instance);
+    CheckGdiObjectContracts();
+    CheckCompatibleBitmapContracts();
+    CheckBrushContracts();
+    CheckPackedDibBrushContracts();
+    CheckLogicalPaletteBrushContracts();
+    CheckCompressedDibContracts();
+    CheckDibReadbackContracts();
+    CheckPathContracts();
     return failure ? failure : CheckPropertySheet(instance, nullptr, true);
 }
 #endif

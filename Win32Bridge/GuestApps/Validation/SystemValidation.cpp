@@ -4,6 +4,7 @@
 #include <psapi.h>
 #include <shlwapi.h>
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <cstdlib>
 #include <cwchar>
@@ -305,7 +306,107 @@ namespace
             VirtualQuery(bytes + 4096, &info, sizeof(info)) == sizeof(info) &&
             prior == PAGE_READWRITE && info.Protect == PAGE_READONLY && bytes[4096] == 19;
         const bool released = VirtualFree(bytes, 0, MEM_RELEASE);
-        return correct && released ? 0 : __LINE__;
+        if (!correct || !released) return __LINE__;
+
+        using Allocate = LONG (NTAPI*)(HANDLE, void**, ULONG_PTR, SIZE_T*, ULONG, ULONG);
+        using Free = LONG (NTAPI*)(HANDLE, void**, SIZE_T*, ULONG);
+        using Protect = LONG (NTAPI*)(HANDLE, void**, SIZE_T*, ULONG, ULONG*);
+        using Query = LONG (NTAPI*)(HANDLE, void*, ULONG, void*, SIZE_T, SIZE_T*);
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        const auto allocate = reinterpret_cast<Allocate>(GetProcAddress(ntdll, "NtAllocateVirtualMemory"));
+        const auto free = reinterpret_cast<Free>(GetProcAddress(ntdll, "ZwFreeVirtualMemory"));
+        const auto protect = reinterpret_cast<Protect>(GetProcAddress(ntdll, "NtProtectVirtualMemory"));
+        const auto query = reinterpret_cast<Query>(GetProcAddress(ntdll, "NtQueryVirtualMemory"));
+        if (!allocate || !free || !protect || !query) return ERROR_PROC_NOT_FOUND;
+
+        SYSTEM_INFO system{};
+        GetSystemInfo(&system);
+        struct Cleanup
+        {
+            void* base = nullptr;
+            ~Cleanup() { if (base) VirtualFree(base, 0, MEM_RELEASE); }
+        } region;
+        const HANDLE process = GetCurrentProcess();
+        SIZE_T extent = system.dwPageSize + 1;
+        if (allocate(process, &region.base, 0, &extent, MEM_RESERVE, PAGE_NOACCESS) ||
+            !region.base || extent != 2 * system.dwPageSize) return __LINE__;
+        auto* page = static_cast<BYTE*>(region.base) + system.dwPageSize;
+        void* address = page + 1;
+        extent = 1;
+        if (allocate(process, &address, 0, &extent, MEM_COMMIT, PAGE_READWRITE) ||
+            address != page || extent != system.dwPageSize) return __LINE__;
+        page[1] = 4;
+        address = page + 1;
+        extent = 1;
+        ULONG previous = 0;
+        if (protect(process, &address, &extent, PAGE_READONLY, &previous) ||
+            address != page || extent != system.dwPageSize || previous != PAGE_READWRITE) return __LINE__;
+        SIZE_T returned = 0;
+        if (query(process, page, 0, &info, sizeof(info), &returned) || returned != sizeof(info) ||
+            info.AllocationBase != region.base || info.Protect != PAGE_READONLY || page[1] != 4) return __LINE__;
+        if (free(process, &address, &extent, MEM_DECOMMIT) ||
+            query(process, page, 0, &info, sizeof(info), &returned) || info.State != MEM_RESERVE) return __LINE__;
+        if (!VirtualFree(region.base, 0, MEM_RELEASE)) return GetLastError();
+        region.base = nullptr;
+        return 0;
+    }
+
+    int NativeHandles(HWND)
+    {
+        using Duplicate = LONG (NTAPI*)(HANDLE, HANDLE, HANDLE, HANDLE*, DWORD, ULONG, ULONG);
+        using Query = LONG (NTAPI*)(HANDLE, ULONG, void*, ULONG, ULONG*);
+        using Set = LONG (NTAPI*)(HANDLE, ULONG, const void*, ULONG);
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        const auto duplicate = reinterpret_cast<Duplicate>(GetProcAddress(ntdll, "NtDuplicateObject"));
+        const auto query = reinterpret_cast<Query>(GetProcAddress(ntdll, "NtQueryObject"));
+        const auto set = reinterpret_cast<Set>(GetProcAddress(ntdll, "NtSetInformationObject"));
+        if (!duplicate || !query || !set) return ERROR_PROC_NOT_FOUND;
+
+        struct Cleanup
+        {
+            HANDLE handle = nullptr;
+            ~Cleanup()
+            {
+                if (!handle) return;
+                SetHandleInformation(handle, HANDLE_FLAG_PROTECT_FROM_CLOSE, 0);
+                CloseHandle(handle);
+            }
+        } event, copy;
+        event.handle = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!event.handle) return GetLastError();
+
+        struct Flags { BOOLEAN inherit, protect; } flags{TRUE, TRUE};
+        constexpr ULONG HandleFlagInformation = 4;
+        if (set(event.handle, HandleFlagInformation, &flags, sizeof(flags))) return __LINE__;
+        DWORD win32Flags = 0;
+        if (!GetHandleInformation(event.handle, &win32Flags) ||
+            (win32Flags & (HANDLE_FLAG_INHERIT | HANDLE_FLAG_PROTECT_FROM_CLOSE)) !=
+                (HANDLE_FLAG_INHERIT | HANDLE_FLAG_PROTECT_FROM_CLOSE)) return __LINE__;
+
+        constexpr ULONG SameAttributes = 4;
+        const auto process = GetCurrentProcess();
+        if (duplicate(process, event.handle, process, &copy.handle, SYNCHRONIZE, 0, SameAttributes) ||
+            !copy.handle) return __LINE__;
+        flags = {};
+        ULONG returned = 0;
+        if (query(copy.handle, HandleFlagInformation, &flags, sizeof(flags), &returned) ||
+            !flags.inherit || !flags.protect) return __LINE__;
+        if (!SetEvent(event.handle) || WaitForSingleObject(copy.handle, 5000) != WAIT_OBJECT_0 ||
+            SetEvent(copy.handle) || GetLastError() != ERROR_ACCESS_DENIED) return __LINE__;
+
+        struct BasicObject { ULONG attributes, access, handles, references, reserved[10]; } basic{};
+        if (query(copy.handle, 0, &basic, sizeof(basic), &returned) ||
+            basic.access != SYNCHRONIZE || basic.handles < 2) return __LINE__;
+        alignas(8) BYTE type[256]{};
+        if (query(copy.handle, 2, type, sizeof(type), &returned)) return __LINE__;
+        struct TypeName { USHORT length, maximum; const wchar_t* buffer; } name{};
+        memcpy(&name, type, sizeof(name));
+        const auto location = reinterpret_cast<ULONG_PTR>(name.buffer);
+        const auto start = reinterpret_cast<ULONG_PTR>(type);
+        if (name.length != 5 * sizeof(wchar_t) || location < start ||
+            location - start > sizeof(type) - name.length ||
+            std::wstring_view(name.buffer, 5) != L"Event") return __LINE__;
+        return 0;
     }
 
     int Environment(HWND)
@@ -319,7 +420,45 @@ namespace
         if (!SetEnvironmentVariableW(name, L"ok")) return GetLastError();
         const DWORD size = ExpandEnvironmentStringsW(L"test:%WIN32BRIDGE_VALIDATION_SESSION%", expanded, ARRAYSIZE(expanded));
         const BOOL restored = SetEnvironmentVariableW(name, exists ? before : nullptr);
-        return restored && size == 8 && std::wcscmp(expanded, L"test:ok") == 0 ? 0 : __LINE__;
+        if (!restored || size != 8 || std::wcscmp(expanded, L"test:ok") != 0) return __LINE__;
+
+        using Create = LONG (NTAPI*)(BOOLEAN, wchar_t**);
+        using Destroy = LONG (NTAPI*)(wchar_t*);
+        using Set = LONG (NTAPI*)(wchar_t**, const wchar_t*, SIZE_T, const wchar_t*, SIZE_T);
+        using Expand = LONG (NTAPI*)(const wchar_t*, const wchar_t*, SIZE_T, wchar_t*, SIZE_T, SIZE_T*);
+        using GetDirectory = ULONG (NTAPI*)(ULONG, wchar_t*);
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        const auto create = reinterpret_cast<Create>(GetProcAddress(ntdll, "RtlCreateEnvironment"));
+        const auto destroy = reinterpret_cast<Destroy>(GetProcAddress(ntdll, "RtlDestroyEnvironment"));
+        const auto set = reinterpret_cast<Set>(GetProcAddress(ntdll, "RtlSetEnvironmentVar"));
+        const auto expand = reinterpret_cast<Expand>(GetProcAddress(ntdll, "RtlExpandEnvironmentStrings"));
+        const auto directory = reinterpret_cast<GetDirectory>(GetProcAddress(ntdll, "RtlGetCurrentDirectory_U"));
+        if (!create || !destroy || !set || !expand || !directory) return ERROR_PROC_NOT_FOUND;
+
+        struct EnvironmentBlock
+        {
+            Destroy destroy;
+            wchar_t* value = nullptr;
+            ~EnvironmentBlock() { if (value) destroy(value); }
+        } block{destroy};
+        if (create(FALSE, &block.value) || !block.value) return __LINE__;
+        if (set(&block.value, name, ARRAYSIZE(name) - 1, L"private", 7)) return __LINE__;
+        constexpr wchar_t expression[] = L"%WIN32BRIDGE_VALIDATION_SESSION%";
+        SIZE_T needed = 0;
+        if (expand(block.value, expression, ARRAYSIZE(expression) - 1, nullptr, 0, &needed) !=
+            static_cast<LONG>(0xc0000023u) || needed != 8) return __LINE__;
+        if (expand(block.value, expression, ARRAYSIZE(expression) - 1, expanded, ARRAYSIZE(expanded), &needed) ||
+            std::wcscmp(expanded, L"private") != 0) return __LINE__;
+        wchar_t after[512]{};
+        const DWORD current = GetEnvironmentVariableW(name, after, ARRAYSIZE(after));
+        if (exists ? (current != count || std::wcscmp(before, after) != 0) :
+            (current || GetLastError() != ERROR_ENVVAR_NOT_FOUND)) return __LINE__;
+
+        wchar_t nativeDirectory[MAX_PATH]{}, win32Directory[MAX_PATH]{};
+        const DWORD characters = GetCurrentDirectoryW(ARRAYSIZE(win32Directory), win32Directory);
+        if (!characters || characters >= ARRAYSIZE(win32Directory)) return Validation::Skip;
+        return directory(sizeof(nativeDirectory), nativeDirectory) == characters * sizeof(wchar_t) &&
+            std::wcscmp(nativeDirectory, win32Directory) == 0 ? 0 : __LINE__;
     }
 
     int AnsiSystemPaths(HWND)
@@ -431,8 +570,35 @@ namespace
             pathType(L"\\\\server\\share") == 1 && pathType(L"\\\\?\\C:\\file") == 6 &&
             fullPath(relativeToDrive.c_str(), sizeof(path), path, nullptr) == expected.size() * sizeof(wchar_t) &&
             path == expected;
+        using RtlFullPathEx = LONG (NTAPI*)(PCWSTR, ULONG, PWSTR, PWSTR*, ULONG*);
+        using RtlSearch = ULONG (NTAPI*)(PCWSTR, PCWSTR, PCWSTR, ULONG, PWSTR, PWSTR*);
+        using RtlExists = BOOLEAN (NTAPI*)(PCWSTR);
+        const auto fullPathEx = reinterpret_cast<RtlFullPathEx>(GetProcAddress(ntdll, "RtlGetFullPathName_UEx"));
+        const auto search = reinterpret_cast<RtlSearch>(GetProcAddress(ntdll, "RtlDosSearchPath_U"));
+        const auto exists = reinterpret_cast<RtlExists>(GetProcAddress(ntdll, "RtlDoesFileExists_U"));
+        const auto device = reinterpret_cast<RtlPathType>(GetProcAddress(ntdll, "RtlIsDosDeviceName_U"));
+        ULONG bytes = 0;
+        const bool extended = fullPathEx && fullPathEx(relativeToDrive.c_str(), 0, nullptr, nullptr, &bytes) == 0 &&
+            bytes >= (expected.size() + 1) * sizeof(wchar_t) &&
+            fullPathEx(relativeToDrive.c_str(), sizeof(path), path, &part, &bytes) == 0 &&
+            bytes == expected.size() * sizeof(wchar_t) && path == expected &&
+            part && std::wcscmp(part, L"validation.txt") == 0;
+        constexpr wchar_t devicePath[] = L"C:\\temp\\NUL.txt";
+        const bool devices = device && device(devicePath) == ((16u << 16) | 6u) && !device(L"ordinary.txt");
+
+        wchar_t temp[MAX_PATH]{}, scratch[MAX_PATH]{};
+        const DWORD tempSize = GetTempPathW(ARRAYSIZE(temp), temp);
+        bool found = false;
+        if (search && exists && tempSize && tempSize < ARRAYSIZE(temp) && GetTempFileNameW(temp, L"rds", 0, scratch))
+        {
+            const wchar_t* leaf = std::wcsrchr(scratch, L'\\');
+            found = leaf && exists(scratch) &&
+                search(temp, leaf + 1, nullptr, sizeof(path), path, &part) == std::wcslen(scratch) * sizeof(wchar_t) &&
+                part && _wcsicmp(path, scratch) == 0;
+            DeleteFileW(scratch);
+        }
         const BOOL restored = SetCurrentDirectoryW(original);
-        return restored && relative && driveRelative && rootRelative && native ? 0 : __LINE__;
+        return restored && relative && driveRelative && rootRelative && native && extended && devices && found ? 0 : __LINE__;
     }
 
     struct WaitCallbackState
@@ -654,6 +820,146 @@ namespace
             !SetEvent(handles.target) || WaitForSingleObject(handles.called, 25) != WAIT_TIMEOUT)
             return __LINE__;
         return 0;
+    }
+
+    DWORD WINAPI CheckWorkerPriority(void*)
+    {
+        BOOL boostDisabled = FALSE;
+        return GetThreadPriority(GetCurrentThread()) == THREAD_PRIORITY_BELOW_NORMAL &&
+            GetThreadPriorityBoost(GetCurrentThread(), &boostDisabled) && boostDisabled ? 0 : 1;
+    }
+
+    int ThreadScheduling(HWND)
+    {
+        using QueryThread = LONG (NTAPI*)(HANDLE, ULONG, void*, ULONG, ULONG*);
+        using SetThread = LONG (NTAPI*)(HANDLE, ULONG, const void*, ULONG);
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        const auto queryThread = reinterpret_cast<QueryThread>(GetProcAddress(ntdll, "NtQueryInformationThread"));
+        const auto setThread = reinterpret_cast<SetThread>(GetProcAddress(ntdll, "ZwSetInformationThread"));
+        if (!queryThread || !setThread) return __LINE__;
+        constexpr ULONG startAddressClass = 9;
+        constexpr ULONG priorityBoostClass = 14;
+        constexpr ULONG terminatedClass = 20;
+        constexpr ULONG suspendCountClass = 35;
+        constexpr ULONG disableBoost = 1;
+        HANDLE worker = CreateThread(nullptr, 0, &CheckWorkerPriority, nullptr, CREATE_SUSPENDED, nullptr);
+        if (!worker) return __LINE__;
+        HANDLE query = nullptr;
+        BOOL disabled = FALSE;
+        const BOOL duplicated = DuplicateHandle(GetCurrentProcess(), worker, GetCurrentProcess(),
+            &query, THREAD_QUERY_INFORMATION, FALSE, 0);
+        ULONG_PTR startAddress = 0;
+        ULONG suspendCount = 0, terminated = 0, boost = 0;
+        const bool configured = SetThreadPriority(worker, THREAD_PRIORITY_BELOW_NORMAL) &&
+            setThread(worker, priorityBoostClass, &disableBoost, sizeof(disableBoost)) >= 0 && duplicated &&
+            GetThreadPriority(query) == THREAD_PRIORITY_BELOW_NORMAL &&
+            GetThreadPriorityBoost(query, &disabled) && disabled &&
+            queryThread(query, priorityBoostClass, &boost, sizeof(boost), nullptr) >= 0 && boost == 1 &&
+            queryThread(query, startAddressClass, &startAddress, sizeof(startAddress), nullptr) >= 0 &&
+            startAddress == reinterpret_cast<ULONG_PTR>(&CheckWorkerPriority) &&
+            queryThread(worker, suspendCountClass, &suspendCount, sizeof(suspendCount), nullptr) >= 0 &&
+            suspendCount == 1;
+        const bool denied = query && !SetThreadPriority(query, THREAD_PRIORITY_NORMAL) &&
+            GetLastError() == ERROR_ACCESS_DENIED;
+        if (query) CloseHandle(query);
+        SwitchToThread();
+        DWORD exitCode = STILL_ACTIVE;
+        const bool completed = ResumeThread(worker) != static_cast<DWORD>(-1) &&
+            WaitForSingleObject(worker, 5000) == WAIT_OBJECT_0 &&
+            GetExitCodeThread(worker, &exitCode) && exitCode == 0 &&
+            queryThread(worker, terminatedClass, &terminated, sizeof(terminated), nullptr) >= 0 && terminated != 0;
+        CloseHandle(worker);
+        return configured && denied && completed ? 0 : __LINE__;
+    }
+
+    int ProcessorTopology(HWND)
+    {
+        SYSTEM_INFO system{}, native{};
+        GetSystemInfo(&system);
+        GetNativeSystemInfo(&native);
+        if (!system.dwPageSize || system.dwPageSize != native.dwPageSize ||
+            !system.dwNumberOfProcessors || !system.dwActiveProcessorMask) return __LINE__;
+
+        const WORD activeGroups = GetActiveProcessorGroupCount();
+        if (!activeGroups || GetMaximumProcessorGroupCount() < activeGroups) return __LINE__;
+        DWORD activeProcessors = 0;
+        for (WORD group = 0; group < activeGroups; ++group)
+        {
+            const DWORD active = GetActiveProcessorCount(group);
+            if (!active || GetMaximumProcessorCount(group) < active) return __LINE__;
+            activeProcessors += active;
+        }
+        if (GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) != activeProcessors ||
+            GetMaximumProcessorCount(ALL_PROCESSOR_GROUPS) < activeProcessors) return __LINE__;
+
+        PROCESSOR_NUMBER processor{};
+        GetCurrentProcessorNumberEx(&processor);
+        if (processor.Group >= activeGroups || processor.Number >= 64) return __LINE__;
+        DWORD legacyBytes = 0, groupBytes = 0;
+        if (GetLogicalProcessorInformation(nullptr, &legacyBytes) ||
+            GetLastError() != ERROR_INSUFFICIENT_BUFFER || !legacyBytes ||
+            GetLogicalProcessorInformationEx(RelationGroup, nullptr, &groupBytes) ||
+            GetLastError() != ERROR_INSUFFICIENT_BUFFER || !groupBytes) return __LINE__;
+
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        using Query = LONG (NTAPI*)(ULONG, void*, ULONG, ULONG*);
+        using QueryEx = LONG (NTAPI*)(ULONG, const void*, ULONG, void*, ULONG, ULONG*);
+        const auto query = reinterpret_cast<Query>(GetProcAddress(ntdll, "NtQuerySystemInformation"));
+        const auto queryEx = reinterpret_cast<QueryEx>(GetProcAddress(ntdll, "NtQuerySystemInformationEx"));
+        if (!query || !queryEx) return __LINE__;
+        constexpr ULONG logicalProcessors = 73;
+        constexpr ULONG logicalProcessorsAndGroups = 107;
+        constexpr auto relation = RelationGroup;
+        if (legacyBytes % sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION) ||
+            groupBytes < offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Group) +
+                sizeof(GROUP_RELATIONSHIP)) return __LINE__;
+        std::vector<SYSTEM_LOGICAL_PROCESSOR_INFORMATION> legacy(
+            legacyBytes / sizeof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION));
+        if (query(logicalProcessors, legacy.data(), legacyBytes, &legacyBytes) < 0)
+            return __LINE__;
+        std::vector<ULONG_PTR> groups((groupBytes + sizeof(ULONG_PTR) - 1) / sizeof(ULONG_PTR));
+        if (queryEx(logicalProcessorsAndGroups, &relation, sizeof(relation),
+            groups.data(), groupBytes, &groupBytes) < 0) return __LINE__;
+        const auto* groupInfo = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(groups.data());
+        if (groupInfo->Relationship != RelationGroup || groupInfo->Group.ActiveGroupCount != activeGroups)
+            return __LINE__;
+
+        MEMORYSTATUSEX memory{};
+        memory.dwLength = sizeof(memory);
+        if (!GlobalMemoryStatusEx(&memory) || !memory.ullTotalPhys ||
+            memory.ullAvailPhys > memory.ullTotalPhys || memory.dwMemoryLoad > 100) return __LINE__;
+        return 0;
+    }
+
+    int ProcessCommandLineInformation(HWND)
+    {
+        using QueryProcess = LONG (NTAPI*)(HANDLE, ULONG, void*, ULONG, ULONG*);
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        const auto queryProcess = reinterpret_cast<QueryProcess>(GetProcAddress(ntdll, "ZwQueryInformationProcess"));
+        if (!queryProcess) return __LINE__;
+        constexpr ULONG commandLineClass = 60;
+        HANDLE query = nullptr;
+        if (!DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(),
+            &query, PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 0)) return __LINE__;
+        struct CloseQuery
+        {
+            HANDLE handle;
+            ~CloseQuery() { CloseHandle(handle); }
+        } closeQuery{query};
+
+        struct NativeString { USHORT length; USHORT capacity; wchar_t* text; };
+        ULONG bytes = 0;
+        if (queryProcess(query, commandLineClass, nullptr, 0, &bytes) >= 0 ||
+            bytes < sizeof(NativeString)) return __LINE__;
+        std::vector<ULONG_PTR> buffer((bytes + sizeof(ULONG_PTR) - 1) / sizeof(ULONG_PTR));
+        if (queryProcess(query, commandLineClass, buffer.data(), bytes, &bytes) < 0 ||
+            bytes < sizeof(NativeString) || bytes > buffer.size() * sizeof(ULONG_PTR)) return __LINE__;
+        const auto* result = reinterpret_cast<const NativeString*>(buffer.data());
+        const auto* text = reinterpret_cast<const wchar_t*>(
+            reinterpret_cast<const BYTE*>(buffer.data()) + sizeof(NativeString));
+        if (result->text != text || result->length % sizeof(wchar_t) ||
+            result->length > bytes - sizeof(NativeString)) return __LINE__;
+        return std::wstring_view(text, result->length / sizeof(wchar_t)) == GetCommandLineW() ? 0 : __LINE__;
     }
 
     int ProcessDiagnostics(HWND)
@@ -976,6 +1282,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
     registryLog = &log;
     const Validation::Button choices[] = {{L"Registry create / reopen / remove", Registry}, {L"COM memory stream", Stream},
         {L"OLE Automation and BSTR", Automation}, {L"Virtual memory and protection", VirtualMemory},
+        {L"Native handle attributes and access", NativeHandles},
         {L"Private heap and native RTL", PrivateHeap},
         {L"Environment and expansion", Environment}, {L"ANSI system paths and drives", AnsiSystemPaths},
         {L"ANSI path and volume metadata", AnsiPathMetadata}, {L"Computer identity", ComputerIdentity},
@@ -986,7 +1293,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
         {L"Native registry and Win32 handle sharing", NativeRegistry},
         {L"Registry across guest processes", RegistryAcrossProcesses},
         {L"Process and thread diagnostics", ProcessDiagnostics},
+        {L"Native command line by process handle", ProcessCommandLineInformation},
         {L"Thread pool waits", ThreadpoolWait},
+        {L"Thread priority and handle access", ThreadScheduling},
+        {L"CPU topology and memory status", ProcessorTopology},
         {L"Thread pool work and one-shot callbacks", ThreadpoolWork},
         {L"Thread pool timers and cancellation", ThreadpoolTimer},
         {L"Registered waits and cancellation", RegisteredWait},

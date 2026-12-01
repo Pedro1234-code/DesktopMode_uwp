@@ -942,6 +942,9 @@ namespace
     constexpr UINT ComboBoxExInsertItemW = 0x040b;
     constexpr UINT ComboBoxExSetItemW = 0x040c;
     constexpr UINT ComboBoxExGetItemW = 0x040d;
+    constexpr UINT ComboBoxExInsertItemA = 0x0401;
+    constexpr UINT ComboBoxExGetItemA = 0x0404;
+    constexpr UINT ComboBoxExSetItemA = 0x0405;
     constexpr UINT ScrollBarSetPosition = 0x00e0;
     constexpr UINT ScrollBarGetPosition = 0x00e1;
     constexpr UINT EditGetSelection = 0x00b0;
@@ -962,9 +965,24 @@ namespace
     constexpr UINT EditGetLimitText = 0x00d5;
     constexpr UINT CommonControlSetUnicodeFormat = 0x2005;
     constexpr UINT CommonControlGetUnicodeFormat = 0x2006;
+    constexpr UINT CommonControlNotifyFormat = 0x0055;
+    constexpr LPARAM NotifyFormatQuery = 3;
+    constexpr LPARAM NotifyFormatRequery = 4;
+    constexpr LRESULT NotifyFormatAnsi = 1;
+    constexpr LRESULT NotifyFormatUnicode = 2;
     constexpr UINT ListViewGetBackgroundColor = 0x1000;
     constexpr UINT ListViewGetImageList = 0x1002;
     constexpr UINT ListViewGetItemCount = 0x1004;
+    constexpr UINT ListViewGetItemA = 0x1005;
+    constexpr UINT ListViewSetItemA = 0x1006;
+    constexpr UINT ListViewInsertItemA = 0x1007;
+    constexpr UINT ListViewGetStringWidthA = 0x1011;
+    constexpr UINT ListViewEditLabelA = 0x1017;
+    constexpr UINT ListViewGetColumnA = 0x1019;
+    constexpr UINT ListViewSetColumnA = 0x101a;
+    constexpr UINT ListViewInsertColumnA = 0x101b;
+    constexpr UINT ListViewGetItemTextA = 0x102d;
+    constexpr UINT ListViewSetItemTextA = 0x102e;
     constexpr UINT ListViewGetCallbackMask = 0x100a;
     constexpr UINT ListViewSetBackgroundColor = 0x1001;
     constexpr UINT ListViewSetImageList = 0x1003;
@@ -977,6 +995,7 @@ namespace
     constexpr UINT ListViewHitTest = 0x1012;
     constexpr UINT ListViewRedrawItems = 0x1015;
     constexpr UINT ListViewSetColumnWidth = 0x101e;
+    constexpr UINT ListViewGetHeader = 0x101f;
     constexpr UINT ListViewGetColumnWidth = 0x101d;
     constexpr UINT ListViewGetTextColor = 0x1023;
     constexpr UINT ListViewSetTextColor = 0x1024;
@@ -1004,6 +1023,7 @@ namespace
     constexpr UINT ListViewSetItemW = 0x104c;
     constexpr UINT ListViewSetItemTextW = 0x1074;
     constexpr UINT ListViewEditLabelW = 0x1076;
+    constexpr UINT ListViewCancelEditLabel = 0x10b3;
     constexpr UINT ListViewGetEditControl = 0x1018;
     constexpr UINT ListViewGetItemTextW = 0x1073;
     constexpr UINT ListViewGetItemW = 0x104b;
@@ -1125,6 +1145,9 @@ namespace
     constexpr UINT HeaderInsertItemW = 0x120a;
     constexpr UINT HeaderGetItemW = 0x120b;
     constexpr UINT HeaderSetItemW = 0x120c;
+    constexpr UINT HeaderInsertItemA = 0x1201;
+    constexpr UINT HeaderGetItemA = 0x1203;
+    constexpr UINT HeaderSetItemA = 0x1204;
     constexpr UINT HeaderOrderToIndex = 0x120f;
     constexpr UINT HeaderGetOrderArray = 0x1211;
     constexpr UINT HeaderSetOrderArray = 0x1212;
@@ -1213,15 +1236,34 @@ namespace
     // LVS_OWNERDATA. LVM_SETITEMCOUNT is defined only for this virtual
     // ListView style; applying it to a retained-item view invents blank rows.
     constexpr DWORD ListViewStyleOwnerData = 0x00001000u;
+    constexpr DWORD ListViewStyleReport = 0x0001u;
+    constexpr DWORD ListViewStyleNoColumnHeader = 0x4000u;
+    constexpr DWORD ListViewStyleNoSortHeader = 0x8000u;
+    constexpr int ListViewAutosize = -1;
+    constexpr int ListViewAutosizeUseHeader = -2;
+    constexpr int ListViewLabelPadding = 12;
+    constexpr int ListViewHeaderPadding = 11;
+    constexpr int ListViewHeaderAdornmentWidth = 10;
+
+    int ListViewCheckBoxSize(int rowHeight)
+    {
+        return (std::max)(8, (std::min)(13, rowHeight - 4));
+    }
     constexpr UINT ListViewExtendedGridLines = 0x00000001;
     constexpr UINT ListViewExtendedCheckBoxes = 0x00000004;
     constexpr UINT ListViewStateImageMask = 0x0000f000;
     constexpr UINT ListViewNextItemSelected = 0x0002;
     constexpr UINT ListViewNotifyGetDisplayInfoW = static_cast<UINT>(-177); // LVN_GETDISPINFOW
+    constexpr UINT ListViewNotifyGetDisplayInfoA = static_cast<UINT>(-150);
     constexpr UINT ListViewNotifyItemChanged = static_cast<UINT>(-101); // LVN_ITEMCHANGED
     constexpr UINT ListViewNotifyItemActivate = static_cast<UINT>(-114); // LVN_ITEMACTIVATE
+    constexpr UINT ListViewNotifyColumnClick = static_cast<UINT>(-108);
     constexpr UINT ListViewNotifyBeginLabelEditW = static_cast<UINT>(-175); // LVN_BEGINLABELEDITW
     constexpr UINT ListViewNotifyEndLabelEditW = static_cast<UINT>(-176); // LVN_ENDLABELEDITW
+    constexpr UINT ListViewNotifyBeginLabelEditA = static_cast<UINT>(-105);
+    constexpr UINT ListViewNotifyEndLabelEditA = static_cast<UINT>(-106);
+    constexpr UINT ListViewStoreDisplayInfo = 0x1000; // LVIF_DI_SETITEM
+    constexpr UINT ListViewNoRecompute = 0x0800;
     constexpr UINT NotifyClick = static_cast<UINT>(-2); // NM_CLICK
     constexpr UINT NotifyDoubleClick = static_cast<UINT>(-3); // NM_DBLCLK
     constexpr UINT NotifyRightDoubleClick = static_cast<UINT>(-6); // NM_RDBLCLK
@@ -1270,6 +1312,24 @@ namespace
         int image;
         LPARAM itemData;
     };
+
+    struct ListViewCell
+    {
+        std::wstring text;
+        std::uint64_t callbackId = 0;
+    };
+    using ListViewRows = std::vector<std::vector<ListViewCell>>;
+
+    void MoveListViewColumn(std::vector<int>& orders, size_t column, int position)
+    {
+        const int old = orders[column];
+        for (auto& order : orders)
+        {
+            if (old < position && order > old && order <= position) --order;
+            else if (old > position && order >= position && order < old) ++order;
+        }
+        orders[column] = position;
+    }
 
     // COMBOBOXEXITEMW through lParam. ComboBoxEx clients use the text field
     // to publish each item's current caption.
@@ -1353,7 +1413,14 @@ namespace
     {
         GuestNotifyHeader header;
         GuestListViewItemW item;
+        int indent;
+        int groupId;
+        UINT columnCount;
+        UINT* columns;
+        int* columnFormats;
+        int group;
     };
+    static_assert(sizeof(GuestListViewDisplayInfoW) == 112, "NMLVDISPINFO x64 ABI");
 
     struct GuestListViewHitTestInfo final
     {
@@ -1833,6 +1900,155 @@ namespace
             return false;
         }
         return true;
+    }
+
+    bool TryMeasureBuiltinAnsiString(LPCSTR source, int* length)
+    {
+        const auto address = reinterpret_cast<ULONG_PTR>(source);
+        if (address <= 0xffff || address == (std::numeric_limits<ULONG_PTR>::max)()) return false;
+        __try
+        {
+            for (size_t i = 0; i < MaximumBuiltinControlTextLength; ++i)
+            {
+                if (!source[i]) { *length = static_cast<int>(i); return true; }
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+        return false;
+    }
+
+    bool TryCopyBuiltinAnsiString(LPSTR destination, const char* encoded, size_t count)
+    {
+        const auto address = reinterpret_cast<ULONG_PTR>(destination);
+        if (address <= 0xffff || address == (std::numeric_limits<ULONG_PTR>::max)()) return false;
+        __try
+        {
+            memcpy(destination, encoded, count);
+            destination[count] = '\0';
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    bool TryReadBuiltinAnsiString(LPCSTR source, std::wstring& caption)
+    {
+        int length = 0;
+        if (!TryMeasureBuiltinAnsiString(source, &length)) return false;
+        if (!length) { caption.clear(); return true; }
+        try
+        {
+            std::string captured(static_cast<size_t>(length) + 1, '\0');
+            if (!TryCopyBuiltinAnsiString(&captured[0], source, length)) return false;
+            const int required = ::MultiByteToWideChar(GuestAnsiCodePage, 0, captured.data(), length, nullptr, 0);
+            if (required <= 0) return false;
+            caption.resize(required);
+            return ::MultiByteToWideChar(GuestAnsiCodePage, 0, captured.data(), length, &caption[0], required) == required;
+        }
+        catch (const std::bad_alloc&) { return false; }
+    }
+
+    enum class AnsiControlText { Input, Output, OutputLength };
+
+    template <typename TDispatch>
+    LRESULT NotifyListViewDisplayInfo(bool unicode, GuestListViewDisplayInfoW& info,
+        std::wstring* output, const TDispatch& dispatch)
+    {
+        wchar_t wideBuffer[260]{};
+        char ansiBuffer[260]{};
+        std::string ansiLabel;
+        if (output && !(info.item.mask & ListViewItemText)) output = nullptr;
+        if (!unicode)
+        {
+            switch (info.header.code)
+            {
+            case ListViewNotifyGetDisplayInfoW: info.header.code = ListViewNotifyGetDisplayInfoA; break;
+            case ListViewNotifyBeginLabelEditW: info.header.code = ListViewNotifyBeginLabelEditA; break;
+            case ListViewNotifyEndLabelEditW: info.header.code = ListViewNotifyEndLabelEditA; break;
+            }
+        }
+        if (output)
+        {
+            info.item.text = unicode ? wideBuffer : reinterpret_cast<LPWSTR>(ansiBuffer);
+            info.item.textCapacity = unicode ? static_cast<int>(_countof(wideBuffer)) : static_cast<int>(sizeof(ansiBuffer));
+        }
+        else if (!unicode && info.item.text)
+        {
+            const int bytes = ::WideCharToMultiByte(GuestAnsiCodePage, 0, info.item.text, -1, nullptr, 0, nullptr, nullptr);
+            if (bytes > 0)
+            {
+                ansiLabel.resize(bytes);
+                if (::WideCharToMultiByte(GuestAnsiCodePage, 0, info.item.text, -1, &ansiLabel[0], bytes,
+                    nullptr, nullptr) != bytes) ansiLabel.clear();
+            }
+            info.item.text = ansiLabel.empty() ? nullptr : reinterpret_cast<LPWSTR>(&ansiLabel[0]);
+            info.item.textCapacity = static_cast<int>(ansiLabel.size());
+        }
+        const auto result = dispatch(reinterpret_cast<LPARAM>(&info));
+        if (output)
+        {
+            // A parent can either fill the supplied buffer or replace pszText.
+            wideBuffer[_countof(wideBuffer) - 1] = L'\0';
+            ansiBuffer[sizeof(ansiBuffer) - 1] = '\0';
+            if (unicode) TryReadGuestWideString(info.item.text, output);
+            else TryReadBuiltinAnsiString(reinterpret_cast<LPCSTR>(info.item.text), *output);
+        }
+        return result;
+    }
+
+    template <typename TItem, typename TDispatch>
+    LRESULT DispatchAnsiControlItem(LPARAM parameter, UINT textMask, AnsiControlText direction,
+        LRESULT failure, const TDispatch& dispatch)
+    {
+        auto* guest = reinterpret_cast<TItem*>(parameter);
+        TItem item{};
+        if (!TryReadGuestValue(guest, &item)) return failure;
+        const bool textOnly = direction == AnsiControlText::OutputLength;
+        const bool hasText = textOnly || !textMask || (item.mask & textMask) != 0;
+        const bool output = direction != AnsiControlText::Input;
+        const auto oldPointer = item.text;
+        const int oldCapacity = item.textCapacity;
+        try
+        {
+            std::wstring text;
+            if (hasText)
+            {
+                if (output)
+                {
+                    if (oldPointer && oldCapacity > 0)
+                    {
+                        const auto capacity = (std::min)(static_cast<size_t>(oldCapacity), MaximumBuiltinControlTextLength + 1);
+                        text.resize(capacity, L'\0');
+                        item.textCapacity = static_cast<int>(capacity);
+                        item.text = &text[0];
+                    }
+                }
+                else if (oldPointer && reinterpret_cast<ULONG_PTR>(oldPointer) != (std::numeric_limits<ULONG_PTR>::max)())
+                {
+                    if (!TryReadBuiltinAnsiString(reinterpret_cast<LPCSTR>(oldPointer), text)) return failure;
+                    item.text = const_cast<LPWSTR>(text.c_str());
+                }
+            }
+            const auto result = dispatch(reinterpret_cast<LPARAM>(&item));
+            if (!output || (!textOnly && !result)) return result;
+            size_t copied = 0;
+            const bool callbackPointer = reinterpret_cast<ULONG_PTR>(item.text) == (std::numeric_limits<ULONG_PTR>::max)();
+            if (hasText && !callbackPointer)
+            {
+                if (text.empty()) return failure;
+                const int bytes = ::WideCharToMultiByte(GuestAnsiCodePage, 0, text.c_str(), -1, nullptr, 0, nullptr, nullptr);
+                if (bytes <= 0) return failure;
+                std::string encoded(static_cast<size_t>(bytes), '\0');
+                if (::WideCharToMultiByte(GuestAnsiCodePage, 0, text.c_str(), -1, &encoded[0], bytes,
+                    nullptr, nullptr) != bytes) return failure;
+                copied = (std::min)(static_cast<size_t>(oldCapacity - 1), static_cast<size_t>(bytes - 1));
+                if (!TryCopyBuiltinAnsiString(reinterpret_cast<LPSTR>(oldPointer), encoded.data(), copied)) return failure;
+            }
+            if (textOnly) return static_cast<LRESULT>(copied);
+            if (!callbackPointer) item.text = oldPointer;
+            item.textCapacity = oldCapacity;
+            return TryWriteGuestValue(guest, item) ? result : failure;
+        }
+        catch (const std::bad_alloc&) { return failure; }
     }
 
     bool IsValidWindowExtraOffset(int index, size_t available, size_t valueSize)
@@ -2803,10 +3019,16 @@ struct GuestWindowManager::WindowRecord final
     std::vector<int> listViewColumnSubItems;
     std::vector<int> listViewColumnImages;
     std::vector<int> listViewColumnOrders;
+    std::uint64_t listViewColumnRevision = 0;
+    std::vector<int> listViewHeaderExtraFormats;
+    std::vector<LPARAM> listViewHeaderItemData;
+    HWND listViewHeader = nullptr;
+    bool listViewHeaderCreating = false;
     // Each inner element is one report-view row.  Keeping subitems here is
     // important: file managers populate the name first and then fill size,
     // type and timestamp through LVM_SETITEMTEXTW.
-    std::vector<std::vector<std::wstring>> listViewItems;
+    ListViewRows listViewItems;
+    std::uint64_t listViewNextCallbackId = 0;
     std::vector<LPARAM> listViewItemData;
     std::vector<UINT> listViewItemStates;
     std::vector<int> listViewItemImages;
@@ -2869,6 +3091,7 @@ struct GuestWindowManager::WindowRecord final
     int tabVerticalPadding = 3;
     std::vector<std::wstring> headerItems;
     std::vector<int> headerItemWidths;
+    HWND headerListView = nullptr;
     std::vector<int> headerItemFormats;
     std::vector<LPARAM> headerItemData;
     std::vector<int> headerItemImages;
@@ -3669,6 +3892,8 @@ HWND GuestWindowManager::CreateGuestWindow(
         window->title.resize(MaximumBuiltinControlTextLength);
     }
     window->style = style;
+    if (registered->builtinKind == BuiltinControlKind::ListView && (style & ListViewStyleNoColumnHeader))
+        window->listViewHeaderHeight = 0;
     window->extendedStyle = extendedStyle;
     window->instance = instance;
     window->parent = parent;
@@ -3830,6 +4055,9 @@ HWND GuestWindowManager::CreateGuestWindow(
             (className ? std::wstring(className) : L"<null>") + L".");
         return nullptr;
     }
+
+    if (registered->builtinKind == BuiltinControlKind::ListView && (style & 3u) == ListViewStyleReport)
+        EnsureListViewHeader(window);
 
     // Native comctl32 (and ReactOS comboex.c) creates a real ComboBox child and
     // an Edit child for editable ComboBoxEx controls.  A bridge-provided class
@@ -8413,6 +8641,274 @@ LRESULT GuestWindowManager::DefaultNonClientProcedure(
     return GuestAbi::HtClient;
 }
 
+HWND GuestWindowManager::EnsureListViewHeader(const std::shared_ptr<WindowRecord>& window)
+{
+    HWND previous = nullptr;
+    {
+        std::lock_guard<std::mutex> guard(window->lock);
+        previous = window->listViewHeader;
+    }
+    if (previous && IsGuestWindow(previous)) return previous;
+    HWND parent = nullptr;
+    HINSTANCE instance = nullptr;
+    DWORD style = 0;
+    {
+        std::lock_guard<std::mutex> guard(window->lock);
+        if (window->destroyed || (window->style & 3u) != ListViewStyleReport) return nullptr;
+        if (window->listViewHeader != previous || window->listViewHeaderCreating) return window->listViewHeader;
+        window->listViewHeader = nullptr;
+        window->listViewHeaderCreating = true;
+        parent = window->handle;
+        instance = window->instance;
+        style = window->style;
+    }
+    constexpr DWORD HeaderButtons = 0x0002;
+    const DWORD headerStyle = GuestWsChild | ((style & ListViewStyleNoSortHeader) ? 0 : HeaderButtons);
+    const auto handle = CreateGuestWindow(0, L"SysHeader32", L"", headerStyle,
+        0, 0, 1, 1, parent, nullptr, instance, nullptr, nullptr);
+    {
+        std::lock_guard<std::mutex> guard(window->lock);
+        window->listViewHeaderCreating = false;
+        if (!window->destroyed) window->listViewHeader = handle;
+    }
+    if (const auto header = FindWindow(handle))
+    {
+        std::lock_guard<std::mutex> guard(header->lock);
+        header->headerListView = parent;
+    }
+    if (handle) SyncListViewHeader(window, true);
+    return IsGuestWindow(handle) ? handle : nullptr;
+}
+
+void GuestWindowManager::SyncListViewHeader(const std::shared_ptr<WindowRecord>& window, bool layout)
+{
+    HWND handle = nullptr;
+    HWND parent = nullptr;
+    int height = 0;
+    decltype(window->controlFont) font{};
+    int textWidth = 0, textHeight = 0;
+    bool show = false;
+    std::vector<std::wstring> captions;
+    std::vector<int> widths, formats, images, orders;
+    std::vector<LPARAM> data;
+    {
+        std::lock_guard<std::mutex> guard(window->lock);
+        handle = window->listViewHeader;
+        if (!handle || window->destroyed) return;
+        parent = window->handle;
+        height = window->listViewHeaderHeight;
+        font = window->controlFont;
+        textWidth = window->controlTextWidth;
+        textHeight = window->controlTextHeight;
+        show = (window->style & (3u | ListViewStyleNoColumnHeader)) == ListViewStyleReport;
+        captions = window->listViewColumns;
+        widths = window->listViewColumnWidths;
+        formats = window->listViewHeaderExtraFormats;
+        formats.resize(captions.size());
+        for (size_t i = 0; i < formats.size(); ++i)
+            formats[i] = (formats[i] & ~3) | (window->listViewColumnFormats[i] & 3);
+        images = window->listViewColumnImages;
+        orders = window->listViewColumnOrders;
+        data = window->listViewHeaderItemData;
+        data.resize(captions.size());
+    }
+    const auto header = FindWindow(handle);
+    if (!header) return;
+    {
+        std::lock_guard<std::mutex> guard(header->lock);
+        if (header->destroyed) return;
+        header->headerItems = std::move(captions);
+        header->headerItemWidths = std::move(widths);
+        header->headerItemFormats = std::move(formats);
+        header->headerItemImages = std::move(images);
+        header->headerItemOrders = std::move(orders);
+        header->headerItemData = std::move(data);
+        header->listViewHeaderHeight = height;
+        header->controlFont = font;
+        header->controlTextWidth = textWidth;
+        header->controlTextHeight = textHeight;
+    }
+    if (layout)
+    {
+        RECT client{};
+        if (GetGuestClientRect(parent, &client, nullptr))
+            SetGuestWindowPos(handle, nullptr, 2, 0, (std::max)(1, static_cast<int>(client.right) - 2),
+                (std::max)(1, (std::min)(height, static_cast<int>(client.bottom))),
+                GuestSwpNoZOrder | GuestSwpNoActivate | (show ? GuestSwpShowWindow : GuestSwpHideWindow), nullptr);
+    }
+    InvalidateGuestRect(handle, nullptr, TRUE, nullptr);
+}
+
+int GuestWindowManager::MeasureControlText(const std::shared_ptr<WindowRecord>& window, const std::wstring& text)
+{
+    if (text.empty()) return 0;
+    int averageWidth = GuestMetrics::TextWidth;
+    MiniGdi::DcHandle dc = MiniGdi::InvalidDc;
+    MiniGdi::ObjectHandle font = MiniGdi::InvalidObject;
+    {
+        std::lock_guard<std::mutex> guard(window->lock);
+        averageWidth = (std::max)(1, window->controlTextWidth);
+        dc = window->dc;
+        font = window->controlFont;
+    }
+    MiniGdi::ObjectHandle previous = MiniGdi::InvalidObject;
+    if (dc != MiniGdi::InvalidDc && m_gdi.SelectFont(dc, font, &previous))
+    {
+        MiniGdi::Size measured{};
+        const bool succeeded = m_gdi.GetTextExtentW(dc, text.data(), text.size(), &measured);
+        m_gdi.SelectFont(dc, previous, nullptr);
+        if (succeeded) return measured.width;
+    }
+    const auto maximumCharacters = static_cast<size_t>((std::numeric_limits<int>::max)() / averageWidth);
+    return static_cast<int>((std::min)(text.size(), maximumCharacters) * averageWidth);
+}
+
+bool GuestWindowManager::SetListViewColumnWidth(const std::shared_ptr<WindowRecord>& window, int column, int requested)
+{
+    if (column < 0) return false;
+    const auto index = static_cast<size_t>(column);
+    if (requested < ListViewAutosizeUseHeader) requested = ListViewAutosize;
+    HWND handle = nullptr, header = nullptr;
+    HANDLE images = nullptr, stateImages = nullptr;
+    std::uint64_t revision = 0;
+    int headerFormat = 0, rowHeight = 0, precedingWidth = 0;
+    bool ownerData = false, fillRemainder = false, checkBoxes = false;
+    std::wstring heading;
+    std::vector<ListViewCell> cells;
+    {
+        std::lock_guard<std::mutex> guard(window->lock);
+        if (window->destroyed || index >= window->listViewColumnWidths.size()) return false;
+        revision = window->listViewColumnRevision;
+        handle = window->handle;
+        if (requested < 0)
+        {
+            rowHeight = window->listViewRowHeight;
+            header = window->listViewHeader;
+            ownerData = (window->style & ListViewStyleOwnerData) != 0;
+            fillRemainder = requested == ListViewAutosizeUseHeader && index + 1 == window->listViewColumnWidths.size();
+            if (fillRemainder)
+            {
+                const int order = window->listViewColumnOrders[index];
+                for (size_t i = 0; i < window->listViewColumnWidths.size(); ++i)
+                    if (window->listViewColumnOrders[i] < order)
+                        precedingWidth = SaturatingAdd(precedingWidth, window->listViewColumnWidths[i]);
+            }
+            else
+            {
+                heading = window->listViewColumns[index];
+                headerFormat = window->listViewHeaderExtraFormats[index];
+                constexpr int ColumnFormatImage = 0x0800;
+                if (!index || (window->listViewColumnFormats[index] & ColumnFormatImage))
+                    images = window->listViewImageLists[1];
+                if (!index)
+                {
+                    stateImages = window->listViewImageLists[2];
+                    checkBoxes = (window->listViewExtendedStyle & ListViewExtendedCheckBoxes) != 0;
+                }
+                cells.resize(window->listViewItems.size());
+                if (!ownerData)
+                    for (size_t i = 0; i < cells.size(); ++i)
+                        if (index < window->listViewItems[i].size()) cells[i] = window->listViewItems[i][index];
+            }
+        }
+    }
+
+    int width = requested;
+    if (fillRemainder)
+    {
+        RECT client{};
+        if (!GetGuestClientRect(handle, &client, nullptr)) return false;
+        width = (std::max)(0, static_cast<int>(client.right) - precedingWidth);
+    }
+    else if (requested < 0)
+    {
+        width = 0;
+        for (size_t item = 0; item < cells.size(); ++item)
+        {
+            auto& cell = cells[item];
+            if (ownerData || cell.callbackId) RequestListViewText(window, static_cast<int>(item), column, cell.callbackId, cell.text);
+            width = (std::max)(width, MeasureControlText(window, cell.text));
+        }
+        width = SaturatingAdd(width, ListViewLabelPadding);
+        int imageWidth = 0, imageHeight = 0;
+        if (images && BridgeImageListGetIconSize(images, &imageWidth, &imageHeight))
+            width = SaturatingAdd(width, imageWidth);
+        if (stateImages && BridgeImageListGetIconSize(stateImages, &imageWidth, &imageHeight))
+            width = SaturatingAdd(width, imageWidth);
+        else if (checkBoxes) width = SaturatingAdd(width, ListViewCheckBoxSize(rowHeight) + 4);
+
+        if (requested == ListViewAutosizeUseHeader)
+        {
+            int headerWidth = SaturatingAdd(MeasureControlText(window, heading), ListViewHeaderPadding);
+            constexpr int HeaderSortFlags = 0x0600;
+            if (headerFormat & HeaderSortFlags) headerWidth = SaturatingAdd(headerWidth, ListViewHeaderAdornmentWidth);
+            if (const auto record = FindWindow(header))
+            {
+                HANDLE headerImages = nullptr;
+                {
+                    std::lock_guard<std::mutex> guard(record->lock);
+                    if (index < record->headerItemImages.size() && record->headerItemImages[index] >= 0)
+                        headerImages = record->headerImageList;
+                }
+                if (headerImages && BridgeImageListGetIconSize(headerImages, &imageWidth, &imageHeight))
+                    headerWidth = SaturatingAdd(headerWidth, imageWidth);
+            }
+            width = (std::max)(width, headerWidth);
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> guard(window->lock);
+        if (window->destroyed || revision != window->listViewColumnRevision) return false;
+        window->listViewColumnWidths[index] = width;
+        ++window->listViewColumnRevision;
+    }
+    SyncListViewHeader(window);
+    InvalidateGuestRect(handle, nullptr, TRUE, nullptr);
+    return true;
+}
+
+void GuestWindowManager::StoreListViewText(const std::shared_ptr<WindowRecord>& window, size_t item, size_t subItem,
+    std::uint64_t callbackId, const std::wstring& text)
+{
+    if (!callbackId || subItem) return;
+    std::lock_guard<std::mutex> guard(window->lock);
+    if (window->destroyed || (window->style & ListViewStyleOwnerData) || item >= window->listViewItems.size()) return;
+    auto& row = window->listViewItems[item];
+    // The owner may change or reorder items while handling WM_NOTIFY.
+    if (subItem < row.size() && row[subItem].callbackId == callbackId)
+        row[subItem] = {text, 0};
+}
+
+void GuestWindowManager::RequestListViewText(const std::shared_ptr<WindowRecord>& window, int item, int subItem,
+    std::uint64_t callbackId, std::wstring& text)
+{
+    GuestListViewDisplayInfoW info{};
+    HWND parent = nullptr;
+    bool unicode = true;
+    {
+        std::lock_guard<std::mutex> guard(window->lock);
+        if (window->destroyed || item < 0 || subItem < 0 || static_cast<size_t>(item) >= window->listViewItems.size()) return;
+        const auto& row = window->listViewItems[item];
+        if (callbackId && (static_cast<size_t>(subItem) >= row.size() || row[subItem].callbackId != callbackId)) return;
+        parent = window->parent;
+        unicode = window->commonControlUnicode;
+        info.header = {window->handle, window->controlId, ListViewNotifyGetDisplayInfoW};
+        if (!(window->style & ListViewStyleOwnerData) && static_cast<size_t>(item) < window->listViewItemData.size())
+            info.item.itemData = window->listViewItemData[item];
+    }
+    if (!parent) return;
+    info.item.mask = ListViewItemText;
+    info.item.item = item;
+    info.item.subItem = subItem;
+    NotifyListViewDisplayInfo(unicode, info, &text, [&](LPARAM notification)
+    {
+        return SendGuestMessage(parent, GuestAbi::WmNotify, static_cast<WPARAM>(info.header.identifier), notification, nullptr);
+    });
+    if ((info.item.mask & (ListViewStoreDisplayInfo | ListViewItemText)) == (ListViewStoreDisplayInfo | ListViewItemText))
+        StoreListViewText(window, static_cast<size_t>(item), static_cast<size_t>(subItem), callbackId, text);
+}
+
 LRESULT GuestWindowManager::BuiltinControlProcedure(
     const std::shared_ptr<WindowRecord>& window,
     UINT message,
@@ -8610,6 +9106,28 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
         }
     };
 
+    if (controlKind == BuiltinControlKind::ListView && (message == GuestAbi::WmCreate ||
+        (message == CommonControlNotifyFormat && lParam == NotifyFormatRequery)))
+    {
+        HWND parent = nullptr, handle = nullptr;
+        {
+            std::lock_guard<std::mutex> guard(window->lock);
+            parent = window->parent;
+            handle = window->handle;
+        }
+        const auto format = parent ? SendGuestMessage(parent, CommonControlNotifyFormat,
+            reinterpret_cast<WPARAM>(handle), NotifyFormatQuery, nullptr) : NotifyFormatUnicode;
+        {
+            std::lock_guard<std::mutex> guard(window->lock);
+            if (!window->destroyed) window->commonControlUnicode = format == NotifyFormatUnicode;
+        }
+        return message == GuestAbi::WmCreate ? 0 : format;
+    }
+    if (message == CommonControlNotifyFormat && lParam == NotifyFormatQuery)
+    {
+        std::lock_guard<std::mutex> guard(window->lock);
+        return window->commonControlUnicode ? NotifyFormatUnicode : NotifyFormatAnsi;
+    }
     if (message == CommonControlSetUnicodeFormat)
     {
         std::lock_guard<std::mutex> guard(window->lock);
@@ -8978,6 +9496,15 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
     const bool comboBox = controlKind == BuiltinControlKind::ComboBox;
     if (choiceControl)
     {
+        if (comboBox && (message == ComboBoxExInsertItemA || message == ComboBoxExSetItemA || message == ComboBoxExGetItemA))
+        {
+            const UINT wide = message == ComboBoxExInsertItemA ? ComboBoxExInsertItemW :
+                message == ComboBoxExSetItemA ? ComboBoxExSetItemW : ComboBoxExGetItemW;
+            return DispatchAnsiControlItem<GuestComboBoxExItemW>(lParam, 1,
+                message == ComboBoxExGetItemA ? AnsiControlText::Output : AnsiControlText::Input,
+                message == ComboBoxExInsertItemA ? -1 : FALSE,
+                [&](LPARAM item) { return BuiltinControlProcedure(window, wide, wParam, item); });
+        }
         if (comboBox && message == ComboBoxShowDropDown)
         {
             const bool requested = wParam != 0;
@@ -9269,6 +9796,65 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
 
     if (controlKind == BuiltinControlKind::ListView)
     {
+        if (message == ListViewGetHeader) return reinterpret_cast<LRESULT>(EnsureListViewHeader(window));
+        if (message == GuestAbi::WmSize)
+        {
+            SyncListViewHeader(window, true);
+            return 0;
+        }
+        if (message == GuestAbi::WmNotify)
+        {
+            GuestHeaderNotification header{};
+            if (!TryReadGuestValue(reinterpret_cast<const GuestNotifyHeader*>(lParam), &header.header) ||
+                header.header.code != HeaderNotifyItemClickW ||
+                !TryReadGuestValue(reinterpret_cast<const GuestHeaderNotification*>(lParam), &header)) return 0;
+            HWND parent = nullptr;
+            GuestListViewNotification notification{};
+            {
+                std::lock_guard<std::mutex> guard(window->lock);
+                if (header.header.from != window->listViewHeader || (window->style & ListViewStyleNoSortHeader)) return 0;
+                parent = window->parent;
+                notification.header = {window->handle, window->controlId, ListViewNotifyColumnClick};
+                notification.item = -1;
+                notification.subItem = header.item;
+            }
+            return parent ? SendGuestMessage(parent, GuestAbi::WmNotify, notification.header.identifier,
+                reinterpret_cast<LPARAM>(&notification), nullptr) : 0;
+        }
+        UINT wide = 0;
+        switch (message)
+        {
+        case ListViewGetItemA: wide = ListViewGetItemW; break;
+        case ListViewSetItemA: wide = ListViewSetItemW; break;
+        case ListViewInsertItemA: wide = ListViewInsertItemW; break;
+        case ListViewGetItemTextA: wide = ListViewGetItemTextW; break;
+        case ListViewSetItemTextA: wide = ListViewSetItemTextW; break;
+        }
+        if (wide)
+        {
+            const auto direction = message == ListViewGetItemTextA ? AnsiControlText::OutputLength :
+                message == ListViewGetItemA ? AnsiControlText::Output : AnsiControlText::Input;
+            return DispatchAnsiControlItem<GuestListViewItemW>(lParam, message == ListViewSetItemTextA ? 0 : ListViewItemText,
+                direction, message == ListViewInsertItemA ? -1 : FALSE,
+                [&](LPARAM item) { return BuiltinControlProcedure(window, wide, wParam, item); });
+        }
+        if (message == ListViewGetColumnA || message == ListViewSetColumnA || message == ListViewInsertColumnA)
+        {
+            const UINT columnMessage = message == ListViewGetColumnA ? ListViewGetColumnW :
+                message == ListViewSetColumnA ? ListViewSetColumnW : ListViewInsertColumnW;
+            return DispatchAnsiControlItem<GuestListViewColumnW>(lParam, ListViewColumnText,
+                message == ListViewGetColumnA ? AnsiControlText::Output : AnsiControlText::Input,
+                message == ListViewInsertColumnA ? -1 : FALSE,
+                [&](LPARAM item) { return BuiltinControlProcedure(window, columnMessage, wParam, item); });
+        }
+        if (message == ListViewGetStringWidthA)
+        {
+            std::wstring text;
+            if (!TryReadBuiltinAnsiString(reinterpret_cast<LPCSTR>(lParam), text)) return 0;
+            return BuiltinControlProcedure(window, ListViewGetStringWidthW, wParam, reinterpret_cast<LPARAM>(text.c_str()));
+        }
+        if (message == ListViewEditLabelA)
+            return BuiltinControlProcedure(window, ListViewEditLabelW, wParam, lParam);
         if (message == ListViewGetEditControl)
         {
             std::lock_guard<std::mutex> guard(window->lock);
@@ -9282,7 +9868,10 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             HWND handle = nullptr;
             UINT_PTR controlId = 0;
             LPARAM itemData = 0;
+            bool notifyUnicode = true;
             std::wstring text;
+            std::uint64_t callbackId = 0;
+            bool ownerData = false;
             {
                 std::lock_guard<std::mutex> guard(window->lock);
                 if (window->destroyed || item < 0 ||
@@ -9291,32 +9880,18 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                 parent = window->parent;
                 handle = window->handle;
                 controlId = window->controlId;
-                if (!window->listViewItems[static_cast<size_t>(item)].empty())
-                    text = window->listViewItems[static_cast<size_t>(item)][0];
+                notifyUnicode = window->commonControlUnicode;
+                ownerData = (window->style & ListViewStyleOwnerData) != 0;
+                const auto& row = window->listViewItems[static_cast<size_t>(item)];
+                if (!row.empty())
+                {
+                    text = row[0].text;
+                    callbackId = row[0].callbackId;
+                }
                 if (static_cast<size_t>(item) < window->listViewItemData.size())
                     itemData = window->listViewItemData[static_cast<size_t>(item)];
             }
-            if (text.empty() && parent)
-            {
-                // Owner-data ListViews do not retain item captions.  Obtain
-                // the current label through the same LVN_GETDISPINFOW contract
-                // used for painting before creating the in-place editor.
-                wchar_t scratch[260] = {};
-                GuestListViewDisplayInfoW displayInfo = {};
-                displayInfo.header.from = handle;
-                displayInfo.header.identifier = controlId;
-                displayInfo.header.code = ListViewNotifyGetDisplayInfoW;
-                displayInfo.item.mask = ListViewItemText;
-                displayInfo.item.item = item;
-                displayInfo.item.subItem = 0;
-                displayInfo.item.text = scratch;
-                displayInfo.item.textCapacity = static_cast<int>(_countof(scratch));
-                displayInfo.item.itemData = itemData;
-                SendGuestMessage(parent, GuestAbi::WmNotify,
-                    static_cast<WPARAM>(controlId),
-                    reinterpret_cast<LPARAM>(&displayInfo), nullptr);
-                TryReadGuestWideString(displayInfo.item.text, &text);
-            }
+            if (ownerData || callbackId) RequestListViewText(window, item, 0, callbackId, text);
             GuestListViewDisplayInfoW notification = {};
             notification.header.from = handle;
             notification.header.identifier = controlId;
@@ -9326,8 +9901,8 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             notification.item.text = text.empty() ? nullptr : const_cast<LPWSTR>(text.c_str());
             notification.item.textCapacity = static_cast<int>(text.size() + 1);
             notification.item.itemData = itemData;
-            if (parent && SendGuestMessage(parent, GuestAbi::WmNotify,
-                static_cast<WPARAM>(controlId), reinterpret_cast<LPARAM>(&notification), nullptr))
+            if (parent && NotifyListViewDisplayInfo(notifyUnicode, notification, nullptr, [&](LPARAM info)
+                { return SendGuestMessage(parent, GuestAbi::WmNotify, static_cast<WPARAM>(controlId), info, nullptr); }))
                 return 0;
             {
                 std::lock_guard<std::mutex> guard(window->lock);
@@ -9430,11 +10005,13 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                 window->listViewColumnFormats.erase(window->listViewColumnFormats.begin() + column);
                 window->listViewColumnSubItems.erase(window->listViewColumnSubItems.begin() + column);
                 window->listViewColumnImages.erase(window->listViewColumnImages.begin() + column);
+                window->listViewHeaderExtraFormats.erase(window->listViewHeaderExtraFormats.begin() + column);
+                window->listViewHeaderItemData.erase(window->listViewHeaderItemData.begin() + column);
+                const int deletedOrder = window->listViewColumnOrders[static_cast<size_t>(column)];
                 window->listViewColumnOrders.erase(window->listViewColumnOrders.begin() + column);
-                for (size_t index = 0; index < window->listViewColumnOrders.size(); ++index)
-                {
-                    window->listViewColumnOrders[index] = static_cast<int>(index);
-                }
+                for (auto& position : window->listViewColumnOrders)
+                    if (position > deletedOrder) --position;
+                ++window->listViewColumnRevision;
                 for (auto& row : window->listViewItems)
                 {
                     if (static_cast<size_t>(column) < row.size())
@@ -9443,6 +10020,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                     }
                 }
             }
+            SyncListViewHeader(window);
             InvalidateGuestRect(window->handle, nullptr, TRUE, nullptr);
             return TRUE;
         }
@@ -9501,22 +10079,28 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             UINT itemState = 0;
             LPARAM itemData = 0;
             int itemImage = -1;
+            std::uint64_t callbackId = 0;
+            bool ownerData = false;
             {
                 std::lock_guard<std::mutex> guard(window->lock);
                 if (item < 0 || subItem < 0 || static_cast<size_t>(item) >= window->listViewItems.size())
                 {
                     return message == ListViewGetItemTextW ? 0 : FALSE;
                 }
+                ownerData = (window->style & ListViewStyleOwnerData) != 0;
+                if (ownerData && message == ListViewGetItemTextW) return 0;
                 const auto& row = window->listViewItems[static_cast<size_t>(item)];
                 if (static_cast<size_t>(subItem) < row.size())
                 {
-                    text = row[static_cast<size_t>(subItem)];
+                    const auto& cell = row[static_cast<size_t>(subItem)];
+                    text = cell.text;
+                    callbackId = cell.callbackId;
                 }
                 if (static_cast<size_t>(item) < window->listViewItemStates.size())
                 {
                     itemState = window->listViewItemStates[static_cast<size_t>(item)];
                 }
-                if (static_cast<size_t>(item) < window->listViewItemData.size())
+                if (!ownerData && static_cast<size_t>(item) < window->listViewItemData.size())
                 {
                     itemData = window->listViewItemData[static_cast<size_t>(item)];
                 }
@@ -9528,9 +10112,14 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             size_t copied = 0;
             if ((request.mask & ListViewItemText) != 0 || message == ListViewGetItemTextW)
             {
-                if (!TryWriteGuestWideString(request.text, (std::max)(0, request.textCapacity), text, &copied))
+                const bool needsCallback = ownerData || callbackId != 0;
+                if (needsCallback && (request.mask & ListViewNoRecompute) && message == ListViewGetItemW)
+                    request.text = reinterpret_cast<LPWSTR>((std::numeric_limits<ULONG_PTR>::max)());
+                else
                 {
-                    return message == ListViewGetItemTextW ? 0 : FALSE;
+                    if (needsCallback) RequestListViewText(window, item, subItem, callbackId, text);
+                    if (!TryWriteGuestWideString(request.text, (std::max)(0, request.textCapacity), text, &copied))
+                        return message == ListViewGetItemTextW ? 0 : FALSE;
                 }
             }
             if (message == ListViewGetItemW)
@@ -9656,7 +10245,9 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                         window->listViewColumnOrders[static_cast<size_t>(order[position])] =
                             static_cast<int>(position);
                     }
+                    ++window->listViewColumnRevision;
                 }
+                SyncListViewHeader(window);
                 InvalidateGuestRect(window->handle, nullptr, TRUE, nullptr);
                 return TRUE;
             }
@@ -9738,28 +10329,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             {
                 return 0;
             }
-            int textWidth = GuestMetrics::TextWidth;
-            MiniGdi::DcHandle dc = MiniGdi::InvalidDc;
-            MiniGdi::ObjectHandle font = MiniGdi::InvalidObject;
-            {
-                std::lock_guard<std::mutex> guard(window->lock);
-                textWidth = window->controlTextWidth;
-                dc = window->dc;
-                font = window->controlFont;
-            }
-            MiniGdi::ObjectHandle previous = MiniGdi::InvalidObject;
-            MiniGdi::Size measured{};
-            if (dc != MiniGdi::InvalidDc && m_gdi.SelectFont(dc, font, &previous))
-            {
-                const bool succeeded = m_gdi.GetTextExtentW(
-                    dc, text.data(), text.size(), &measured);
-                m_gdi.SelectFont(dc, previous, nullptr);
-                if (succeeded) return measured.width;
-            }
-            const size_t maximumCharacters = static_cast<size_t>(
-                (std::numeric_limits<int>::max)() / textWidth);
-            return static_cast<LRESULT>((std::min)(text.size(), maximumCharacters) *
-                textWidth);
+            return MeasureControlText(window, text);
         }
         if (message == ListViewGetItemRect || message == ListViewGetSubItemRect)
         {
@@ -9818,10 +10388,10 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                 {
                     break;
                 }
-                columnLeft += (std::max)(24, widths[displayedColumn]);
+                columnLeft = SaturatingAdd(columnLeft, widths[displayedColumn]);
             }
             const int columnWidth = static_cast<size_t>(column) < widths.size()
-                ? (std::max)(24, widths[static_cast<size_t>(column)])
+                ? widths[static_cast<size_t>(column)]
                 : (std::max)(1, clientWidth - columnLeft - 1);
 
             result.top = rowTop;
@@ -9917,7 +10487,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                     }
                     for (const size_t column : displayColumns)
                     {
-                        right += (std::max)(24, widths[column]);
+                        right = SaturatingAdd(right, widths[column]);
                         if (result.point.x < right)
                         {
                             result.subItem = static_cast<int>(column);
@@ -10062,7 +10632,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                 return FALSE;
             }
 
-            std::vector<std::vector<std::wstring>> rows;
+            ListViewRows rows;
             std::vector<LPARAM> itemData;
             std::vector<UINT> itemStates;
             std::vector<int> itemImages;
@@ -10114,7 +10684,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                 return FALSE;
             }
 
-            std::vector<std::vector<std::wstring>> sortedRows;
+            ListViewRows sortedRows;
             std::vector<LPARAM> sortedData;
             std::vector<UINT> sortedStates;
             std::vector<int> sortedImages;
@@ -10217,18 +10787,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
         }
         if (message == ListViewSetColumnWidth)
         {
-            const int column = static_cast<int>(wParam);
-            const int width = (std::max)(24, static_cast<int>(lParam));
-            {
-                std::lock_guard<std::mutex> guard(window->lock);
-                if (column < 0 || static_cast<size_t>(column) >= window->listViewColumnWidths.size())
-                {
-                    return FALSE;
-                }
-                window->listViewColumnWidths[static_cast<size_t>(column)] = width;
-            }
-            InvalidateGuestRect(window->handle, nullptr, TRUE, nullptr);
-            return TRUE;
+            return SetListViewColumnWidth(window, static_cast<int>(wParam), static_cast<SHORT>(LOWORD(lParam)));
         }
         if (message == ListViewGetColumnWidth)
         {
@@ -10300,6 +10859,8 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                 {
                     return FALSE;
                 }
+                if ((source.mask & ListViewColumnOrder) && (source.order < 0 ||
+                    static_cast<size_t>(source.order) >= window->listViewColumns.size())) return FALSE;
                 if ((source.mask & ListViewColumnText) != 0)
                 {
                     std::wstring caption;
@@ -10327,9 +10888,11 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                 }
                 if ((source.mask & ListViewColumnOrder) != 0)
                 {
-                    window->listViewColumnOrders[index] = source.order;
+                    MoveListViewColumn(window->listViewColumnOrders, index, source.order);
                 }
+                ++window->listViewColumnRevision;
             }
+            SyncListViewHeader(window);
             InvalidateGuestRect(window->handle, nullptr, TRUE, nullptr);
             return TRUE;
         }
@@ -10342,18 +10905,17 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             }
             const int requested = static_cast<int>(wParam);
             std::wstring columnText;
-            if ((source.mask & ListViewColumnText) == 0 ||
-                !TryReadGuestWideString(source.text, &columnText))
-            {
-                columnText = L"Column " + std::to_wstring(
-                    static_cast<unsigned int>((std::max)(0, requested) + 1));
-            }
-            const int columnWidth = (std::max)(24, source.width);
+            if ((source.mask & ListViewColumnText) && source.text && !TryReadGuestWideString(source.text, &columnText)) return -1;
+            const int columnWidth = (source.mask & ListViewColumnWidth) ? (std::max)(0, source.width) : 120;
+            int inserted = -1;
             {
                 std::lock_guard<std::mutex> guard(window->lock);
                 const size_t position = requested < 0
                     ? window->listViewColumns.size()
                     : (std::min)(static_cast<size_t>(requested), window->listViewColumns.size());
+                const int order = (source.mask & ListViewColumnOrder) ? source.order : static_cast<int>(position);
+                if (order < 0 || static_cast<size_t>(order) > window->listViewColumns.size()) return -1;
+                inserted = static_cast<int>(position);
                 window->listViewColumns.insert(window->listViewColumns.begin() + position, columnText);
                 window->listViewColumnWidths.insert(window->listViewColumnWidths.begin() + position, columnWidth);
                 window->listViewColumnFormats.insert(window->listViewColumnFormats.begin() + position,
@@ -10362,15 +10924,20 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                     (source.mask & ListViewColumnSubItem) != 0 ? source.subItem : static_cast<int>(position));
                 window->listViewColumnImages.insert(window->listViewColumnImages.begin() + position,
                     (source.mask & ListViewColumnImage) != 0 ? source.image : -1);
-                window->listViewColumnOrders.insert(window->listViewColumnOrders.begin() + position,
-                    (source.mask & ListViewColumnOrder) != 0 ? source.order : static_cast<int>(position));
+                for (auto& previous : window->listViewColumnOrders)
+                    if (previous >= order) ++previous;
+                window->listViewColumnOrders.insert(window->listViewColumnOrders.begin() + position, order);
+                window->listViewHeaderExtraFormats.insert(window->listViewHeaderExtraFormats.begin() + position, 0x4000);
+                window->listViewHeaderItemData.insert(window->listViewHeaderItemData.begin() + position, 0);
+                ++window->listViewColumnRevision;
                 for (auto& row : window->listViewItems)
                 {
-                    row.insert(row.begin() + (std::min)(position, row.size()), std::wstring());
+                    row.insert(row.begin() + (std::min)(position, row.size()), ListViewCell{});
                 }
             }
+            SyncListViewHeader(window);
             InvalidateGuestRect(window->handle, nullptr, TRUE, nullptr);
-            return requested < 0 ? 0 : requested;
+            return inserted;
         }
         if (message == ListViewInsertItemW || message == ListViewSetItemW || message == ListViewSetItemTextW)
         {
@@ -10386,16 +10953,14 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                 : source.item;
             const int subItem = source.subItem;
             std::wstring itemText;
-            if (((source.mask & ListViewItemText) == 0 && message != ListViewSetItemTextW) ||
-                !TryReadGuestWideString(source.text, &itemText))
-            {
-                // LPSTR_TEXTCALLBACKW is valid ListView input. Keep this
-                // cell empty until paint requests LVN_GETDISPINFOW instead of
-                // substituting a bridge-invented caption such as "Item 1".
-                itemText.clear();
-            }
+            const bool setsText = (source.mask & ListViewItemText) != 0 || message == ListViewSetItemTextW;
+            const bool callback = setsText && (!source.text ||
+                reinterpret_cast<ULONG_PTR>(source.text) == (std::numeric_limits<ULONG_PTR>::max)());
+            if (setsText && !callback && !TryReadGuestWideString(source.text, &itemText))
+                return message == ListViewInsertItemW ? -1 : FALSE;
             {
                 std::lock_guard<std::mutex> guard(window->lock);
+                ListViewCell cell{std::move(itemText), callback ? ++window->listViewNextCallbackId : 0};
                 if (message == ListViewInsertItemW)
                 {
                     // Windows requires iSubItem == 0 on insertion.  Refusing
@@ -10417,8 +10982,8 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                     {
                         ++window->listViewSelectionMark;
                     }
-                    std::vector<std::wstring> row(columnCount);
-                    row[0] = std::move(itemText);
+                    std::vector<ListViewCell> row(columnCount);
+                    row[0] = std::move(cell);
                     window->listViewItems.insert(window->listViewItems.begin() + position, std::move(row));
                     window->listViewItemData.insert(window->listViewItemData.begin() + position,
                         (source.mask & ListViewItemParam) != 0 ? source.itemData : 0);
@@ -10441,14 +11006,14 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                 }
                 else if (itemIndex >= 0 && static_cast<size_t>(itemIndex) < window->listViewItems.size())
                 {
-                    auto& row = window->listViewItems[static_cast<size_t>(itemIndex)];
-                    const size_t requiredColumns = (std::max)(
-                        static_cast<size_t>(subItem + 1), window->listViewColumns.size());
-                    if (row.size() < requiredColumns)
+                    if (setsText)
                     {
-                        row.resize(requiredColumns);
+                        auto& row = window->listViewItems[static_cast<size_t>(itemIndex)];
+                        const size_t requiredColumns = (std::max)(static_cast<size_t>(subItem) + 1,
+                            window->listViewColumns.size());
+                        if (row.size() < requiredColumns) row.resize(requiredColumns);
+                        row[static_cast<size_t>(subItem)] = std::move(cell);
                     }
-                    row[static_cast<size_t>(subItem)] = std::move(itemText);
                     if ((source.mask & ListViewItemParam) != 0 &&
                         static_cast<size_t>(itemIndex) < window->listViewItemData.size())
                     {
@@ -11396,6 +11961,25 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
 
     if (controlKind == BuiltinControlKind::Header)
     {
+        HWND listView = nullptr;
+        {
+            std::lock_guard<std::mutex> guard(window->lock);
+            listView = window->headerListView;
+        }
+        const auto list = listView ? FindWindow(listView) : nullptr;
+        if (list && message == HeaderDeleteItem)
+            return BuiltinControlProcedure(list, ListViewDeleteColumn, wParam, 0);
+        if (list && message == HeaderSetOrderArray)
+            return BuiltinControlProcedure(list, ListViewSetColumnOrderArray, wParam, lParam);
+        if (message == HeaderInsertItemA || message == HeaderGetItemA || message == HeaderSetItemA)
+        {
+            const UINT wide = message == HeaderInsertItemA ? HeaderInsertItemW :
+                message == HeaderSetItemA ? HeaderSetItemW : HeaderGetItemW;
+            return DispatchAnsiControlItem<GuestHeaderItemW>(lParam, HeaderItemText,
+                message == HeaderGetItemA ? AnsiControlText::Output : AnsiControlText::Input,
+                message == HeaderInsertItemA ? -1 : FALSE,
+                [&](LPARAM item) { return BuiltinControlProcedure(window, wide, wParam, item); });
+        }
         if (message == HeaderGetItemCount)
         {
             std::lock_guard<std::mutex> guard(window->lock);
@@ -11438,6 +12022,45 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             std::wstring text;
             if ((item.mask & HeaderItemText) != 0 && !TryReadGuestWideString(item.text, &text))
                 return message == HeaderInsertItemW ? -1 : FALSE;
+            if (list)
+            {
+                int column = requested;
+                if (message == HeaderInsertItemW)
+                {
+                    GuestListViewColumnW source{};
+                    source.mask = ListViewColumnText | ListViewColumnWidth | ListViewColumnFormat | ListViewColumnImage;
+                    source.text = const_cast<LPWSTR>(text.c_str());
+                    source.width = (item.mask & HeaderItemWidth) ? item.width : 120;
+                    source.format = (item.mask & HeaderItemFormat) ? item.format & 3 : 0;
+                    source.image = (item.mask & HeaderItemImage) ? item.image : -1;
+                    if (item.mask & HeaderItemOrder)
+                    { source.mask |= ListViewColumnOrder; source.order = item.order; }
+                    column = static_cast<int>(BuiltinControlProcedure(list, ListViewInsertColumnW, wParam,
+                        reinterpret_cast<LPARAM>(&source)));
+                    if (column < 0) return -1;
+                }
+                {
+                    std::lock_guard<std::mutex> guard(list->lock);
+                    if (list->destroyed || column < 0 || static_cast<size_t>(column) >= list->listViewColumns.size() ||
+                        ((item.mask & HeaderItemOrder) && (item.order < 0 ||
+                            static_cast<size_t>(item.order) >= list->listViewColumns.size()))) return FALSE;
+                    const auto index = static_cast<size_t>(column);
+                    if (item.mask & HeaderItemText) list->listViewColumns[index] = std::move(text);
+                    if (item.mask & HeaderItemWidth) list->listViewColumnWidths[index] = (std::max)(0, item.width);
+                    if (item.mask & HeaderItemFormat)
+                    {
+                        list->listViewColumnFormats[index] = (list->listViewColumnFormats[index] & ~3) | (item.format & 3);
+                        list->listViewHeaderExtraFormats[index] = item.format & ~3;
+                    }
+                    if (item.mask & HeaderItemParam) list->listViewHeaderItemData[index] = item.itemData;
+                    if (item.mask & HeaderItemImage) list->listViewColumnImages[index] = item.image;
+                    if (item.mask & HeaderItemOrder) MoveListViewColumn(list->listViewColumnOrders, index, item.order);
+                    ++list->listViewColumnRevision;
+                }
+                SyncListViewHeader(list);
+                InvalidateGuestRect(listView, nullptr, TRUE, nullptr);
+                return message == HeaderInsertItemW ? column : TRUE;
+            }
             int result = FALSE;
             {
                 std::lock_guard<std::mutex> guard(window->lock);
@@ -12791,11 +13414,12 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             window->controlFont = requested;
             window->controlTextWidth = (std::max)(1, fontMetrics.averageWidth);
             window->controlTextHeight = (std::max)(1, fontMetrics.height);
-            window->listViewHeaderHeight = GuestMetrics::ControlHeightForText(
-                window->controlTextHeight);
+            window->listViewHeaderHeight = controlKind == BuiltinControlKind::ListView &&
+                (window->style & ListViewStyleNoColumnHeader) ? 0 : GuestMetrics::ControlHeightForText(window->controlTextHeight);
             window->listViewRowHeight = (std::max)(GuestMetrics::TextHeight,
                 window->controlTextHeight);
         }
+        if (controlKind == BuiltinControlKind::ListView) SyncListViewHeader(window, true);
         if (lParam != 0)
         {
             invalidate();
@@ -12828,7 +13452,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
         std::vector<std::wstring> listColumns;
         std::vector<int> listColumnWidths;
         std::vector<int> listColumnOrders;
-        std::vector<std::vector<std::wstring>> listItems;
+        ListViewRows listItems;
         std::vector<LPARAM> listViewItemData;
         std::vector<UINT> listViewItemStates;
         std::vector<int> listViewItemImages;
@@ -12840,6 +13464,8 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
         int listViewSelectedItem = -1;
         int listViewTopItem = 0;
         int listViewEditItem = -1;
+        bool listViewNotifyUnicode = true;
+        bool listViewHasHeaderChild = false;
         std::wstring listViewEditText;
         size_t listViewEditCaret = 0;
         int controlTextWidth = GuestMetrics::TextWidth;
@@ -12938,6 +13564,8 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             listViewTopItem = window->listViewTopItem;
             listViewEditItem = window->listViewEditItem;
             listViewEditText = window->listViewEditText;
+            listViewNotifyUnicode = window->commonControlUnicode;
+            listViewHasHeaderChild = window->listViewHeader != nullptr;
             listViewEditCaret = window->listViewEditCaret;
             controlTextWidth = window->controlTextWidth;
             controlTextHeight = window->controlTextHeight;
@@ -13348,7 +13976,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                     fullRect,
                     ColorFromGuestColorRef(listViewBackgroundColor),
                     MiniGdi::MakeColor(128, 128, 128));
-                if (!listColumns.empty())
+                if (!listColumns.empty() && listViewHeaderHeight > 0)
                 {
                     MiniGdi::FillRect(
                         *surface,
@@ -14098,9 +14726,21 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                             textLeft += iconSize + 3;
                         }
                     }
-                    const int justify = item < headerItemFormats.size() ? headerItemFormats[item] & 0x3 : 0;
-                    drawControlLabel(headerItems[item], { textLeft, 0, right - 3, height },
+                    const int format = item < headerItemFormats.size() ? headerItemFormats[item] : 0;
+                    const int justify = format & 3;
+                    constexpr int SortDown = 0x0200, SortUp = 0x0400;
+                    const bool drawArrow = (format & (SortDown | SortUp)) && right - textLeft >= 12;
+                    drawControlLabel(headerItems[item], { textLeft, 0, right - (drawArrow ? 13 : 3), height },
                         justify == 1 ? DT_RIGHT : (justify == 2 ? DT_CENTER : DT_LEFT));
+                    if (drawArrow)
+                    {
+                        const int x = right - 8, y = height / 2;
+                        const int sign = (format & SortUp) ? 1 : -1;
+                        const auto color = MiniGdi::MakeColor(80, 80, 80);
+                        const MiniGdi::Rect border{left, 0, right, height};
+                        MiniGdi::DrawLine(*surface, {x - 3, y + sign * 2}, {x, y - sign}, color, 1, &border);
+                        MiniGdi::DrawLine(*surface, {x, y - sign}, {x + 3, y + sign * 2}, color, 1, &border);
+                    }
                     if ((itemDrawMode & CustomDrawNotifyPostPaint) != 0)
                     {
                         sendCustomDraw(CustomDrawItemPostPaint,
@@ -14361,14 +15001,13 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                 for (size_t displayIndex = 0; displayIndex < listDisplayColumns.size(); ++displayIndex)
                 {
                     const size_t index = listDisplayColumns[displayIndex];
-                    const int columnWidth = index < listColumnWidths.size()
-                        ? (std::max)(24, listColumnWidths[index])
-                        : 120;
+                    const int columnWidth = index < listColumnWidths.size() ? listColumnWidths[index] : 120;
                     const size_t visibleColumnCharacters = static_cast<size_t>((std::max)(0,
                         (columnWidth - 4) / controlTextWidth));
                     const size_t columnCharacters = (std::min)(
                         listColumns[index].size(), visibleColumnCharacters);
-                    m_gdi.TextOutW(guestDc, MiniGdi::Point{ columnLeft + 2, 3 }, listColumns[index].data(), columnCharacters, nullptr);
+                    if (!listViewHasHeaderChild && listViewHeaderHeight > 0)
+                        m_gdi.TextOutW(guestDc, MiniGdi::Point{ columnLeft + 2, 3 }, listColumns[index].data(), columnCharacters, nullptr);
                     MiniGdi::DrawLine(
                         *surface,
                         MiniGdi::Point{ (std::min)(width - 1, columnLeft + columnWidth), 1 },
@@ -14430,7 +15069,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                     {
                         const int firstColumnWidth = !listDisplayColumns.empty() &&
                             listDisplayColumns[0] < listColumnWidths.size()
-                            ? (std::max)(24, listColumnWidths[listDisplayColumns[0]]) : 120;
+                            ? listColumnWidths[listDisplayColumns[0]] : 120;
                         MiniGdi::DrawRectangle(*surface,
                             MiniGdi::Rect{ 2, rowTop, (std::min)(width - 1, firstColumnWidth + 2),
                                 rowTop + listViewRowHeight },
@@ -14451,81 +15090,42 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                             break;
                         }
                         std::wstring callbackText;
-                        const std::wstring emptyCell;
-                        const std::wstring* cellText = subItem < listItems[index].size()
-                            ? &listItems[index][subItem]
-                            : &emptyCell;
+                        const ListViewCell emptyCell;
+                        const auto& cell = subItem < listItems[index].size() ? listItems[index][subItem] : emptyCell;
+                        const auto* cellText = &cell.text;
                         if (editingLabel && displayIndex == 0)
                             cellText = &listViewEditText;
+                        const bool needsText = (style & ListViewStyleOwnerData) != 0 || cell.callbackId != 0;
                         const bool needsImage = subItem == 0 && listViewImageList &&
                             (index >= listViewItemImages.size() || listViewItemImages[index] < 0);
                         if ((!editingLabel || displayIndex != 0) &&
-                            (cellText->empty() || needsImage) && parent)
+                            (needsText || needsImage) && parent)
                         {
-                            // Wine's list-view asks its owner for virtual
-                            // text through LVN_GETDISPINFOW. Virtual list views use
-                            // this owner-data path instead of inserting a string
-                            // for every file, so without this request the
-                            // report view has rows but no captions.
-                            wchar_t scratch[260] = {};
                             GuestListViewDisplayInfoW notification = {};
                             notification.header.from = handle;
                             notification.header.identifier = controlId;
                             notification.header.code = ListViewNotifyGetDisplayInfoW;
-                            notification.item.mask = (cellText->empty() ? ListViewItemText : 0) |
+                            notification.item.mask = (needsText ? ListViewItemText : 0) |
                                 (needsImage ? ListViewItemImage : 0);
                             notification.item.item = static_cast<int>(index);
                             notification.item.subItem = static_cast<int>(subItem);
-                            notification.item.text = scratch;
-                            notification.item.textCapacity = static_cast<int>(_countof(scratch));
                             notification.item.itemData = index < listViewItemData.size()
                                 ? listViewItemData[index]
                                 : 0;
                             notification.item.image = index < listViewItemImages.size()
                                 ? listViewItemImages[index]
                                 : -1;
-                            SendGuestMessage(
-                                parent,
-                                GuestAbi::WmNotify,
-                                static_cast<WPARAM>(controlId),
-                                reinterpret_cast<LPARAM>(&notification),
-                                nullptr);
-                            // A handler can deliberately leave pszText unchanged
-                            // when it has no label for this cell.  Treat an empty
-                            // scratch buffer as that outcome, rather than claiming
-                            // that it supplied text and drawing a phantom blank.
-                            const bool suppliedText =
-                                TryReadGuestWideString(notification.item.text, &callbackText) &&
-                                !callbackText.empty();
-                            if (suppliedText)
+                            NotifyListViewDisplayInfo(listViewNotifyUnicode, notification, &callbackText, [&](LPARAM info)
+                            {
+                                return SendGuestMessage(parent, GuestAbi::WmNotify, static_cast<WPARAM>(controlId), info, nullptr);
+                            });
+                            const bool suppliedText = !callbackText.empty();
+                            const bool store = (notification.item.mask & ListViewStoreDisplayInfo) != 0;
+                            if (needsText && (notification.item.mask & ListViewItemText))
                             {
                                 cellText = &callbackText;
-                                // A non-owner-data ListView may still ask for
-                                // text lazily. Keep the owner's answer with
-                                // the exact row and subitem so later paints do
-                                // not call back with stale/default item data.
-                                // This mirrors comctl32's retained-item path.
-                                {
-                                    std::lock_guard<std::mutex> guard(window->lock);
-                                    if (!window->destroyed && index < window->listViewItems.size())
-                                    {
-                                        auto& liveRow = window->listViewItems[index];
-                                        if (liveRow.size() <= subItem)
-                                        {
-                                            liveRow.resize(subItem + 1);
-                                        }
-                                        liveRow[subItem] = callbackText;
-                                    }
-                                }
-                                if (index < listItems.size())
-                                {
-                                    if (listItems[index].size() <= subItem)
-                                    {
-                                        listItems[index].resize(subItem + 1);
-                                    }
-                                    listItems[index][subItem] = callbackText;
-                                    cellText = &listItems[index][subItem];
-                                }
+                                if (store)
+                                    StoreListViewText(window, index, subItem, cell.callbackId, callbackText);
                             }
                             if (subItem == 0 && notification.item.image >= 0)
                             {
@@ -14534,10 +15134,12 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                                     listViewItemImages.resize(index + 1, -1);
                                 }
                                 listViewItemImages[index] = notification.item.image;
-                                std::lock_guard<std::mutex> guard(window->lock);
-                                if (!window->destroyed && index < window->listViewItemImages.size())
+                                if (store)
                                 {
-                                    window->listViewItemImages[index] = notification.item.image;
+                                    std::lock_guard<std::mutex> guard(window->lock);
+                                    if (!window->destroyed && !(window->style & ListViewStyleOwnerData) &&
+                                        index < window->listViewItemImages.size())
+                                        window->listViewItemImages[index] = notification.item.image;
                                 }
                             }
                             if (g_ownerDataDisplayInfoDiagnostics < 32)
@@ -14551,8 +15153,9 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                             }
                         }
                         const int cellWidth = subItem < listColumnWidths.size()
-                            ? (std::max)(24, listColumnWidths[subItem])
+                            ? listColumnWidths[subItem]
                             : 120;
+                        if (cellWidth <= 0) continue;
                         const RECT subItemBounds{ cellLeft, rowTop,
                             (std::min)(width, cellLeft + cellWidth),
                             rowTop + listViewRowHeight };
@@ -14594,7 +15197,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                         {
                             const UINT stateImage = index < listViewItemStates.size()
                                 ? (listViewItemStates[index] & ListViewStateImageMask) >> 12 : 1;
-                            const int boxSize = (std::max)(8, (std::min)(13, listViewRowHeight - 4));
+                            const int boxSize = ListViewCheckBoxSize(listViewRowHeight);
                             const int boxTop = rowTop + (listViewRowHeight - boxSize) / 2;
                             MiniGdi::DrawRectangle(*surface,
                                 MiniGdi::Rect{ cellLeft + 2, boxTop,
@@ -15751,6 +16354,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             int item = -1;
             LPARAM itemData = 0;
             std::wstring text;
+            bool notifyUnicode = true;
             {
                 std::lock_guard<std::mutex> guard(window->lock);
                 if (window->destroyed || window->listViewEditItem < 0) return false;
@@ -15758,6 +16362,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                 handle = window->handle;
                 controlId = window->controlId;
                 item = window->listViewEditItem;
+                notifyUnicode = window->commonControlUnicode;
                 text = window->listViewEditText;
                 if (static_cast<size_t>(item) < window->listViewItemData.size())
                     itemData = window->listViewItemData[static_cast<size_t>(item)];
@@ -15774,18 +16379,18 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             notification.item.text = accept ? const_cast<LPWSTR>(text.c_str()) : nullptr;
             notification.item.textCapacity = accept ? static_cast<int>(text.size() + 1) : 0;
             notification.item.itemData = itemData;
-            const bool accepted = accept && parent && SendGuestMessage(parent,
-                GuestAbi::WmNotify, static_cast<WPARAM>(controlId),
-                reinterpret_cast<LPARAM>(&notification), nullptr) != FALSE;
+            const auto response = parent ? NotifyListViewDisplayInfo(notifyUnicode, notification, nullptr, [&](LPARAM info)
+                { return SendGuestMessage(parent, GuestAbi::WmNotify, static_cast<WPARAM>(controlId), info, nullptr); }) : 0;
+            const bool accepted = accept && response != FALSE;
             if (accepted)
             {
                 std::lock_guard<std::mutex> guard(window->lock);
-                if (!window->destroyed && item >= 0 &&
+                if (!window->destroyed && !(window->style & ListViewStyleOwnerData) && item >= 0 &&
                     static_cast<size_t>(item) < window->listViewItems.size())
                 {
                     auto& row = window->listViewItems[static_cast<size_t>(item)];
                     if (row.empty()) row.resize(1);
-                    row[0] = text;
+                    row[0] = {text, 0};
                 }
             }
             invalidate();
@@ -15795,6 +16400,9 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
         };
         switch (message)
         {
+        case ListViewCancelEditLabel:
+            finishLabelEdit(false);
+            return 0;
         case GuestAbi::WmChar:
         {
             bool changed = false;
@@ -16647,6 +17255,9 @@ LRESULT GuestWindowManager::DefaultGuestWindowProcedure(HWND window, UINT messag
 
     switch (message)
     {
+    case CommonControlNotifyFormat:
+        return lParam == NotifyFormatQuery && record ?
+            (IsGuestWindowUnicode(window) ? NotifyFormatUnicode : NotifyFormatAnsi) : 0;
     case GuestAbi::WmGetTextLength:
         return GetGuestWindowTextLength(window, nullptr);
     case GuestAbi::WmGetText:

@@ -2,6 +2,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <cstring>
+#include <cwchar>
 #include <initializer_list>
 
 #pragma comment(linker, "/manifestdependency:\"type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"")
@@ -387,6 +388,289 @@ namespace
     }
     int Sheets(HWND owner) { return RunGalleryPropertySheet(instance, owner); }
     int PaintAssertions(HWND) { return RunGalleryPaintAssertions(instance); }
+    int ListViewHeaderContracts(HWND owner)
+    {
+        const auto list = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | LVS_REPORT,
+            0, 0, 300, 120, owner, nullptr, instance, nullptr);
+        if (!list) return __LINE__;
+        const auto header = reinterpret_cast<HWND>(SendMessageW(list, LVM_GETHEADER, 0, 0));
+        int failure = !header || GetParent(header) != list ? __LINE__ : 0;
+        if (!failure)
+        {
+            wchar_t first[] = L"First", second[] = L"Second";
+            LVCOLUMNW column{};
+            column.mask = LVCF_TEXT | LVCF_WIDTH;
+            column.cx = 70;
+            column.pszText = first;
+            const auto inserted = SendMessageW(list, LVM_INSERTCOLUMNW, 0, reinterpret_cast<LPARAM>(&column));
+            column.pszText = second;
+            if (inserted != 0 || SendMessageW(list, LVM_INSERTCOLUMNW, 1, reinterpret_cast<LPARAM>(&column)) != 1 ||
+                SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) != 2) failure = __LINE__;
+
+            wchar_t readback[32]{};
+            HDITEMW heading{};
+            heading.mask = HDI_TEXT | HDI_WIDTH;
+            heading.pszText = readback;
+            heading.cchTextMax = ARRAYSIZE(readback);
+            if (!failure && (!SendMessageW(header, HDM_GETITEMW, 0, reinterpret_cast<LPARAM>(&heading)) ||
+                heading.cxy != 70 || std::wcscmp(readback, first) != 0)) failure = __LINE__;
+
+            heading.mask = HDI_WIDTH;
+            heading.cxy = 105;
+            if (!failure && (!SendMessageW(header, HDM_SETITEMW, 0, reinterpret_cast<LPARAM>(&heading)) ||
+                SendMessageW(list, LVM_GETCOLUMNWIDTH, 0, 0) != 105)) failure = __LINE__;
+            int order[2] = {1, 0}, actual[2] = {};
+            if (!failure && (!SendMessageW(header, HDM_SETORDERARRAY, 2, reinterpret_cast<LPARAM>(order)) ||
+                !SendMessageW(list, LVM_GETCOLUMNORDERARRAY, 2, reinterpret_cast<LPARAM>(actual)) ||
+                actual[0] != 1 || actual[1] != 0)) failure = __LINE__;
+
+            int originalOrder[2] = {0, 1};
+            SendMessageW(list, LVM_SETCOLUMNORDERARRAY, 2, reinterpret_cast<LPARAM>(originalOrder));
+            wchar_t content[] = L"Proportional text";
+            LVITEMW item{};
+            item.mask = LVIF_TEXT;
+            item.pszText = content;
+            SendMessageW(list, LVM_INSERTITEMW, 0, reinterpret_cast<LPARAM>(&item));
+            const auto contentWidth = SendMessageW(list, LVM_GETSTRINGWIDTHW, 0, reinterpret_cast<LPARAM>(content));
+            if (!failure && (!SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, LVSCW_AUTOSIZE) ||
+                SendMessageW(list, LVM_GETCOLUMNWIDTH, 0, 0) < contentWidth)) failure = __LINE__;
+
+            wchar_t longHeading[] = L"Heading wider than the row caption";
+            column.mask = LVCF_TEXT;
+            column.pszText = longHeading;
+            SendMessageW(list, LVM_SETCOLUMNW, 0, reinterpret_cast<LPARAM>(&column));
+            const auto titleWidth = SendMessageW(list, LVM_GETSTRINGWIDTHW, 0, reinterpret_cast<LPARAM>(longHeading));
+            if (!failure && (!SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, LVSCW_AUTOSIZE_USEHEADER) ||
+                SendMessageW(list, LVM_GETCOLUMNWIDTH, 0, 0) < titleWidth)) failure = __LINE__;
+
+            SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, 90);
+            RECT client{};
+            GetClientRect(list, &client);
+            if (!failure && (!SendMessageW(list, LVM_SETCOLUMNWIDTH, 1, LVSCW_AUTOSIZE_USEHEADER) ||
+                SendMessageW(list, LVM_GETCOLUMNWIDTH, 1, 0) != client.right - 90)) failure = __LINE__;
+
+            if (!failure && (!SendMessageW(list, LVM_DELETECOLUMN, 0, 0) ||
+                SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) != 1 ||
+                reinterpret_cast<HWND>(SendMessageW(list, LVM_GETHEADER, 0, 0)) != header)) failure = __LINE__;
+        }
+        DestroyWindow(list);
+        if (!failure && IsWindow(header)) failure = __LINE__;
+        return failure;
+    }
+    int AnsiControlContracts(HWND owner)
+    {
+        const auto child = [&](LPCWSTR name, DWORD style)
+        {
+            return CreateWindowExW(0, name, L"", WS_CHILD | style, 0, 0, 100, 56,
+                owner, nullptr, instance, nullptr);
+        };
+        const auto list = child(WC_LISTVIEWW, LVS_REPORT);
+        const auto header = child(WC_HEADERW, HDS_HORZ);
+        const auto combo = child(WC_COMBOBOXEXW, CBS_DROPDOWNLIST);
+        int failure = list && header && combo ? 0 : __LINE__;
+        if (!failure)
+        {
+            const wchar_t caption[] = L"caf\u00e9 au lait";
+            char input[32]{};
+            if (!WideCharToMultiByte(CP_ACP, 0, caption, -1, input, ARRAYSIZE(input), nullptr, nullptr)) failure = __LINE__;
+            LVCOLUMNA column{};
+            column.mask = LVCF_TEXT | LVCF_WIDTH;
+            column.pszText = input;
+            column.cx = 90;
+            LVITEMA item{};
+            item.mask = LVIF_TEXT | LVIF_PARAM;
+            item.pszText = input;
+            item.lParam = 123;
+            if (!failure && (SendMessageA(list, LVM_INSERTCOLUMNA, 0, reinterpret_cast<LPARAM>(&column)) != 0 ||
+                SendMessageA(list, LVM_INSERTITEMA, 0, reinterpret_cast<LPARAM>(&item)) != 0)) failure = __LINE__;
+
+            char shortened[3]{};
+            item.pszText = shortened;
+            item.cchTextMax = ARRAYSIZE(shortened);
+            if (!failure && (SendMessageA(list, LVM_GETITEMTEXTA, 0, reinterpret_cast<LPARAM>(&item)) != 2 ||
+                std::strcmp(shortened, "ca") != 0)) failure = __LINE__;
+
+            wchar_t readback[32]{};
+            LVITEMW unicode{};
+            unicode.mask = LVIF_TEXT | LVIF_PARAM;
+            unicode.pszText = readback;
+            unicode.cchTextMax = ARRAYSIZE(readback);
+            if (!failure && (!SendMessageW(list, LVM_GETITEMW, 0, reinterpret_cast<LPARAM>(&unicode)) ||
+                unicode.lParam != 123 || std::wcscmp(readback, caption) != 0)) failure = __LINE__;
+            char updated[] = "updated";
+            item.mask = 0; // LVM_SETITEMTEXTA uses pszText without LVIF_TEXT.
+            item.pszText = updated;
+            if (!failure && (!SendMessageA(list, LVM_SETITEMTEXTA, 0, reinterpret_cast<LPARAM>(&item)) ||
+                !SendMessageW(list, LVM_GETITEMW, 0, reinterpret_cast<LPARAM>(&unicode)) ||
+                std::wcscmp(readback, L"updated") != 0)) failure = __LINE__;
+            item.mask = LVIF_PARAM;
+            item.lParam = 456;
+            if (!failure && (!SendMessageA(list, LVM_SETITEMA, 0, reinterpret_cast<LPARAM>(&item)) ||
+                !SendMessageW(list, LVM_GETITEMW, 0, reinterpret_cast<LPARAM>(&unicode)) ||
+                unicode.lParam != 456 || std::wcscmp(readback, L"updated") != 0)) failure = __LINE__;
+
+            HDITEMA heading{};
+            heading.mask = HDI_TEXT | HDI_WIDTH;
+            heading.pszText = input;
+            heading.cxy = 74;
+            COMBOBOXEXITEMA choice{};
+            choice.mask = CBEIF_TEXT;
+            choice.pszText = input;
+            if (!failure && (SendMessageA(header, HDM_INSERTITEMA, 0, reinterpret_cast<LPARAM>(&heading)) != 0 ||
+                SendMessageA(combo, CBEM_INSERTITEMA, 0, reinterpret_cast<LPARAM>(&choice)) != 0)) failure = __LINE__;
+            char output[32]{};
+            heading.pszText = output;
+            heading.cchTextMax = ARRAYSIZE(output);
+            heading.cxy = 0;
+            if (!failure && (!SendMessageA(header, HDM_GETITEMA, 0, reinterpret_cast<LPARAM>(&heading)) ||
+                heading.cxy != 74 || std::strcmp(output, input) != 0)) failure = __LINE__;
+            output[0] = '\0';
+            choice.pszText = output;
+            choice.cchTextMax = ARRAYSIZE(output);
+            if (!failure && (!SendMessageA(combo, CBEM_GETITEMA, 0, reinterpret_cast<LPARAM>(&choice)) ||
+                std::strcmp(output, input) != 0)) failure = __LINE__;
+        }
+        if (combo) DestroyWindow(combo);
+        if (header) DestroyWindow(header);
+        if (list) DestroyWindow(list);
+        return failure;
+    }
+    struct ListViewNotificationState
+    {
+        LRESULT format = NFR_ANSI;
+        unsigned queries = 0;
+        unsigned textRequests = 0;
+        bool cacheText = false;
+        bool ansiDisplay = false, ansiBegin = false, ansiCancel = false;
+        bool unicodeDisplay = false, unicodeBegin = false, unicodeCancel = false;
+    };
+
+    LRESULT CALLBACK ListViewNotificationParent(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        if (message == WM_NCCREATE)
+        {
+            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        }
+        auto* state = reinterpret_cast<ListViewNotificationState*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (state && message == WM_NOTIFYFORMAT && lParam == NF_QUERY)
+        {
+            ++state->queries;
+            return state->format;
+        }
+        if (state && message == WM_NOTIFY && lParam)
+        {
+            const auto* header = reinterpret_cast<const NMHDR*>(lParam);
+            switch (header->code)
+            {
+            case LVN_GETDISPINFOA:
+            {
+                static char label[] = "Callback label";
+                auto* info = reinterpret_cast<NMLVDISPINFOA*>(lParam);
+                if (info->item.mask & LVIF_TEXT)
+                {
+                    if (info->item.pszText && info->item.cchTextMax >= static_cast<int>(sizeof(label)))
+                        std::memcpy(info->item.pszText, label, sizeof(label));
+                    else info->item.pszText = label;
+                    if (state->cacheText) info->item.mask |= LVIF_DI_SETITEM;
+                    ++state->textRequests;
+                    state->ansiDisplay = true;
+                }
+                return 0;
+            }
+            case LVN_GETDISPINFOW:
+            {
+                static wchar_t label[] = L"Callback label";
+                auto* info = reinterpret_cast<NMLVDISPINFOW*>(lParam);
+                if (info->item.mask & LVIF_TEXT) { info->item.pszText = label; state->unicodeDisplay = true; }
+                return 0;
+            }
+            case LVN_BEGINLABELEDITA: state->ansiBegin = true; return FALSE;
+            case LVN_BEGINLABELEDITW: state->unicodeBegin = true; return FALSE;
+            case LVN_ENDLABELEDITA:
+                state->ansiCancel = !reinterpret_cast<const NMLVDISPINFOA*>(lParam)->item.pszText;
+                return TRUE;
+            case LVN_ENDLABELEDITW:
+                state->unicodeCancel = !reinterpret_cast<const NMLVDISPINFOW*>(lParam)->item.pszText;
+                return TRUE;
+            }
+        }
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+
+    int ListViewNotificationContracts(HWND owner)
+    {
+        WNDCLASSW host{};
+        host.hInstance = instance;
+        host.lpszClassName = L"ValidationListViewNotificationHost";
+        host.lpfnWndProc = ListViewNotificationParent;
+        if (!RegisterClassW(&host) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return __LINE__;
+        ListViewNotificationState state;
+        const auto parent = CreateWindowExW(0, host.lpszClassName, L"", WS_CHILD | WS_VISIBLE,
+            0, 0, 180, 100, owner, nullptr, instance, &state);
+        if (!parent) return __LINE__;
+        const auto list = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_EDITLABELS,
+            0, 0, 178, 98, parent, nullptr, instance, nullptr);
+        int failure = list && state.queries && !SendMessageW(list, LVM_GETUNICODEFORMAT, 0, 0) ? 0 : __LINE__;
+        if (!failure)
+        {
+            LVCOLUMNW column{};
+            column.mask = LVCF_WIDTH;
+            column.cx = 145;
+            LVITEMA item{};
+            item.mask = LVIF_TEXT;
+            item.pszText = LPSTR_TEXTCALLBACKA;
+            SendMessageW(list, LVM_INSERTCOLUMNW, 0, reinterpret_cast<LPARAM>(&column));
+            SendMessageA(list, LVM_INSERTITEMA, 0, reinterpret_cast<LPARAM>(&item));
+            const auto initialRequests = state.textRequests;
+            item.mask = LVIF_TEXT | LVIF_NORECOMPUTE;
+            item.pszText = nullptr;
+            if (!SendMessageA(list, LVM_GETITEMA, 0, reinterpret_cast<LPARAM>(&item)) ||
+                item.pszText != LPSTR_TEXTCALLBACKA || state.textRequests != initialRequests) failure = __LINE__;
+
+            char literalEmpty[] = "";
+            item.mask = LVIF_TEXT;
+            item.iItem = 1;
+            item.pszText = literalEmpty;
+            SendMessageA(list, LVM_INSERTITEMA, 0, reinterpret_cast<LPARAM>(&item));
+            char output[32]{};
+            item.iItem = 0;
+            item.pszText = output;
+            item.cchTextMax = ARRAYSIZE(output);
+            const auto beforeEmpty = state.textRequests;
+            if (!failure && (SendMessageA(list, LVM_GETITEMTEXTA, 1, reinterpret_cast<LPARAM>(&item)) != 0 ||
+                output[0] != '\0' || state.textRequests != beforeEmpty)) failure = __LINE__;
+            if (!failure && (SendMessageA(list, LVM_GETITEMTEXTA, 0, reinterpret_cast<LPARAM>(&item)) <= 0 ||
+                std::strcmp(output, "Callback label") != 0 || state.textRequests != beforeEmpty + 1)) failure = __LINE__;
+            const auto beforeMeasure = state.textRequests;
+            if (!failure && (!SendMessageW(list, LVM_SETCOLUMNWIDTH, 0, LVSCW_AUTOSIZE) ||
+                state.textRequests <= beforeMeasure)) failure = __LINE__;
+
+            SetFocus(list);
+            SendMessageA(list, LVM_EDITLABELA, 0, 0);
+            SendMessageW(list, LVM_CANCELEDITLABEL, 0, 0);
+            if (!failure && (!state.ansiDisplay || !state.ansiBegin || !state.ansiCancel)) failure = __LINE__;
+
+            state.cacheText = true;
+            const auto beforeCache = state.textRequests;
+            if (!failure && (SendMessageA(list, LVM_GETITEMTEXTA, 0, reinterpret_cast<LPARAM>(&item)) <= 0 ||
+                SendMessageA(list, LVM_GETITEMTEXTA, 0, reinterpret_cast<LPARAM>(&item)) <= 0 ||
+                state.textRequests != beforeCache + 1)) failure = __LINE__;
+            state.cacheText = false;
+            item.pszText = LPSTR_TEXTCALLBACKA;
+            SendMessageA(list, LVM_SETITEMTEXTA, 0, reinterpret_cast<LPARAM>(&item));
+
+            state.format = NFR_UNICODE;
+            if (!failure && (SendMessageW(list, WM_NOTIFYFORMAT, reinterpret_cast<WPARAM>(parent), NF_REQUERY) != NFR_UNICODE ||
+                !SendMessageW(list, LVM_GETUNICODEFORMAT, 0, 0))) failure = __LINE__;
+            SendMessageW(list, LVM_EDITLABELW, 0, 0);
+            SendMessageW(list, LVM_CANCELEDITLABEL, 0, 0);
+            if (!failure && (!state.unicodeDisplay || !state.unicodeBegin || !state.unicodeCancel)) failure = __LINE__;
+        }
+        DestroyWindow(parent);
+        return failure;
+    }
+
     int AnsiWindowContracts(HWND)
     {
         const HWND window = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED,
@@ -731,6 +1015,9 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR, int)
     }
     const Validation::Button choices[] = {{L"Lists, tree, tabs and context menu", Controls}, {L"GDI drawing and resize", Gdi},
         {L"ANSI window and menu contracts", AnsiWindowContracts},
+        {L"ANSI control messages", AnsiControlContracts},
+        {L"ListView and its Header", ListViewHeaderContracts},
+        {L"ListView notification format", ListViewNotificationContracts},
         {L"ANSI window creation and messages", AnsiWindowCreation},
         {L"Message filters and child windows", WindowMessageFilters},
         {L"Posted messages, timers and quit order", QueueOrder},

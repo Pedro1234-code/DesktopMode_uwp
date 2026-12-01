@@ -32,6 +32,7 @@
 #include <cwchar>
 #include <cwctype>
 #include <limits>
+#include <map>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -691,6 +692,39 @@ namespace
     std::mutex g_fileMappingsLock;
     std::unordered_map<std::wstring, std::weak_ptr<GuestFileMapping>> g_namedFileMappings;
     std::unordered_map<const void*, GuestMappingView> g_fileMappingViews;
+    struct GuestVirtualReservation
+    {
+        const GuestKernelContext* owner;
+        SIZE_T size;
+    };
+    std::mutex g_guestVirtualMemoryLock;
+    std::map<ULONG_PTR, GuestVirtualReservation> g_guestVirtualMemory;
+
+    auto FindGuestVirtualReservation(const GuestKernelContext* owner, ULONG_PTR address, SIZE_T size)
+    {
+        auto found = g_guestVirtualMemory.upper_bound(address);
+        if (found == g_guestVirtualMemory.begin()) return g_guestVirtualMemory.end();
+        --found;
+        const auto offset = address - found->first;
+        if (found->second.owner != owner || offset >= found->second.size || size > found->second.size - offset)
+            return g_guestVirtualMemory.end();
+        return found;
+    }
+
+    bool RoundGuestMemoryRange(void* address, SIZE_T size, SIZE_T baseAlignment, SIZE_T pageSize,
+        void*& base, SIZE_T& rounded)
+    {
+        const auto value = reinterpret_cast<ULONG_PTR>(address);
+        const auto offset = value % baseAlignment;
+        const auto maximum = (std::numeric_limits<SIZE_T>::max)();
+        if (!size || size > maximum - offset) return false;
+        const SIZE_T span = size + offset;
+        const SIZE_T padding = (pageSize - span % pageSize) % pageSize;
+        if (padding > maximum - span || span + padding - 1 > maximum - (value - offset)) return false;
+        base = reinterpret_cast<void*>(value - offset);
+        rounded = span + padding;
+        return true;
+    }
 
     std::wstring FileMappingNameKey(LPCWSTR name)
     {
@@ -1347,6 +1381,18 @@ void Win32Bridge::Bridge::ReleaseGuestFileMappingViews()
     {
         if (it->second.owner == kernel) it = g_fileMappingViews.erase(it);
         else ++it;
+    }
+}
+
+void Win32Bridge::Bridge::ReleaseGuestVirtualMemory()
+{
+    const auto kernel = CurrentGuestKernelContext();
+    std::lock_guard<std::mutex> guard(g_guestVirtualMemoryLock);
+    for (auto it = g_guestVirtualMemory.begin(); it != g_guestVirtualMemory.end();)
+    {
+        if (it->second.owner != kernel) { ++it; continue; }
+        ::VirtualFree(reinterpret_cast<void*>(it->first), 0, MEM_RELEASE);
+        it = g_guestVirtualMemory.erase(it);
     }
 }
 
@@ -3014,16 +3060,39 @@ LPVOID WINAPI Win32Bridge::Bridge::BridgeVirtualAlloc(LPVOID address, SIZE_T siz
         return nullptr;
     }
 
-    LPVOID allocation = VirtualAllocFromApp(address, size, allocationType, protection);
-    if (!allocation && address)
+    const auto kernel = CurrentGuestKernelContext();
+    if (!kernel) { SetGuestLastError(ERROR_INVALID_HANDLE); return nullptr; }
+    SYSTEM_INFO system{};
+    BridgeGetSystemInfo(&system);
+    const bool reserve = !address || (allocationType & MEM_RESERVE);
+    void* base = nullptr;
+    SIZE_T rounded = 0;
+    if (!RoundGuestMemoryRange(address, size,
+        reserve ? system.dwAllocationGranularity : system.dwPageSize, system.dwPageSize, base, rounded))
     {
-        allocation = VirtualAllocFromApp(nullptr, size, allocationType, protection);
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> guard(g_guestVirtualMemoryLock);
+    if (!reserve && FindGuestVirtualReservation(kernel, reinterpret_cast<ULONG_PTR>(base), rounded) ==
+        g_guestVirtualMemory.end())
+    { SetGuestLastError(ERROR_INVALID_ADDRESS); return nullptr; }
+    LPVOID allocation = VirtualAllocFromApp(base, rounded, allocationType, protection);
+    if (allocation && reserve)
+    {
+        try { g_guestVirtualMemory.emplace(reinterpret_cast<ULONG_PTR>(allocation), GuestVirtualReservation{kernel, rounded}); }
+        catch (const std::bad_alloc&)
+        {
+            ::VirtualFree(allocation, 0, MEM_RELEASE);
+            SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return nullptr;
+        }
     }
     SetGuestLastError(allocation ? ERROR_SUCCESS : ::GetLastError());
     return allocation;
 }
 
-BOOL WINAPI Win32Bridge::Bridge::BridgeVirtualFree(LPVOID address, SIZE_T size, DWORD freeType)
+static BOOL FreeGuestVirtualMemory(LPVOID address, SIZE_T size, DWORD freeType, SIZE_T* extent = nullptr)
 {
     if (!address || (freeType != MEM_RELEASE && freeType != MEM_DECOMMIT) ||
         (freeType == MEM_RELEASE && size != 0))
@@ -3031,9 +3100,23 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeVirtualFree(LPVOID address, SIZE_T size, 
         SetGuestLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+    const auto kernel = CurrentGuestKernelContext();
+    std::lock_guard<std::mutex> guard(g_guestVirtualMemoryLock);
+    const auto value = reinterpret_cast<ULONG_PTR>(address);
+    const auto found = FindGuestVirtualReservation(kernel, value, size);
+    if (!kernel || found == g_guestVirtualMemory.end() ||
+        ((freeType == MEM_RELEASE || !size) && found->first != value))
+    { SetGuestLastError(ERROR_INVALID_ADDRESS); return FALSE; }
     const BOOL result = ::VirtualFree(address, size, freeType);
+    if (result && extent) *extent = size ? size : found->second.size;
+    if (result && freeType == MEM_RELEASE) g_guestVirtualMemory.erase(found);
     SetGuestLastError(result ? ERROR_SUCCESS : ::GetLastError());
     return result;
+}
+
+BOOL WINAPI Win32Bridge::Bridge::BridgeVirtualFree(LPVOID address, SIZE_T size, DWORD freeType)
+{
+    return FreeGuestVirtualMemory(address, size, freeType);
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeVirtualProtect(LPVOID address, SIZE_T size, DWORD protection, PDWORD oldProtection)
@@ -3320,42 +3403,47 @@ void WINAPI Win32Bridge::Bridge::BridgeGetSystemInfo(LPSYSTEM_INFO systemInfo)
         SetGuestLastError(ERROR_INVALID_PARAMETER);
         return;
     }
-    ZeroMemory(systemInfo, sizeof(*systemInfo));
-    systemInfo->wProcessorArchitecture = PROCESSOR_ARCHITECTURE_AMD64;
-    systemInfo->dwPageSize = 4096;
-    systemInfo->lpMinimumApplicationAddress = reinterpret_cast<LPVOID>(0x10000);
-    systemInfo->lpMaximumApplicationAddress = reinterpret_cast<LPVOID>(static_cast<ULONG_PTR>(0x00007ffffffeffffull));
-    systemInfo->dwActiveProcessorMask = 1;
-    systemInfo->dwNumberOfProcessors = 1;
-    systemInfo->dwProcessorType = PROCESSOR_AMD_X8664;
-    systemInfo->dwAllocationGranularity = 65536;
-    systemInfo->wProcessorLevel = 6;
-    SetGuestLastError(ERROR_SUCCESS);
+    SYSTEM_INFO info{};
+    ::GetSystemInfo(&info);
+    if (!CopyConsoleBytes(systemInfo, &info, sizeof(info))) SetGuestLastError(ERROR_NOACCESS);
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeGlobalMemoryStatusEx(LPMEMORYSTATUSEX memoryStatus)
 {
-    if (!memoryStatus || memoryStatus->dwLength != sizeof(MEMORYSTATUSEX))
+    DWORD length = 0;
+    if (!memoryStatus)
     {
         SetGuestLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    memoryStatus->dwMemoryLoad = 0;
-    memoryStatus->ullTotalPhys = 2ull * 1024ull * 1024ull * 1024ull;
-    memoryStatus->ullAvailPhys = memoryStatus->ullTotalPhys;
-    memoryStatus->ullTotalPageFile = memoryStatus->ullTotalPhys;
-    memoryStatus->ullAvailPageFile = memoryStatus->ullTotalPageFile;
-    memoryStatus->ullTotalVirtual = 128ull * 1024ull * 1024ull * 1024ull;
-    memoryStatus->ullAvailVirtual = memoryStatus->ullTotalVirtual;
-    memoryStatus->ullAvailExtendedVirtual = 0;
-    SetGuestLastError(ERROR_SUCCESS);
+    if (!CopyConsoleBytes(&length, &memoryStatus->dwLength, sizeof(length)))
+    {
+        SetGuestLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
+    if (length != sizeof(MEMORYSTATUSEX))
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    MEMORYSTATUSEX info{};
+    info.dwLength = sizeof(info);
+    if (!::GlobalMemoryStatusEx(&info))
+    {
+        SetGuestLastError(::GetLastError());
+        return FALSE;
+    }
+    if (!CopyConsoleBytes(memoryStatus, &info, sizeof(info)))
+    {
+        SetGuestLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
     return TRUE;
 }
 
-BOOL WINAPI Win32Bridge::Bridge::BridgeIsProcessorFeaturePresent(DWORD)
+BOOL WINAPI Win32Bridge::Bridge::BridgeIsProcessorFeaturePresent(DWORD feature)
 {
-    SetGuestLastError(ERROR_SUCCESS);
-    return FALSE;
+    return ::IsProcessorFeaturePresent(feature);
 }
 
 int WINAPI Win32Bridge::Bridge::BridgeLstrlenW(LPCWSTR text)
@@ -4340,15 +4428,10 @@ HANDLE WINAPI Win32Bridge::Bridge::BridgeOpenEventW(
     return handle;
 }
 
-HANDLE WINAPI Win32Bridge::Bridge::BridgeOpenFileMappingW(DWORD desiredAccess, BOOL inherit, LPCWSTR name)
+static HANDLE OpenGuestFileMapping(DWORD access, bool inherit, LPCWSTR name)
 {
     const auto kernel = CurrentGuestKernelContext();
     if (!kernel) { SetGuestLastError(ERROR_INVALID_HANDLE); return nullptr; }
-    if (!name || !*name || !desiredAccess || (desiredAccess & ~FullMappingAccess))
-    {
-        SetGuestLastError(ERROR_INVALID_PARAMETER);
-        return nullptr;
-    }
     std::lock_guard<std::mutex> guard(g_fileMappingsLock);
     const auto found = g_namedFileMappings.find(FileMappingNameKey(name));
     if (found == g_namedFileMappings.end())
@@ -4363,12 +4446,19 @@ HANDLE WINAPI Win32Bridge::Bridge::BridgeOpenFileMappingW(DWORD desiredAccess, B
         SetGuestLastError(ERROR_FILE_NOT_FOUND);
         return nullptr;
     }
-    const DWORD access = (desiredAccess & FILE_MAP_COPY) && (desiredAccess & FILE_MAP_ALL_ACCESS) != FILE_MAP_ALL_ACCESS
-        ? (desiredAccess & ~FILE_MAP_COPY) | FILE_MAP_READ : desiredAccess;
     DWORD error = ERROR_SUCCESS;
-    const HANDLE handle = kernel->CreateFileMappingHandle(mapping, access, inherit != FALSE, &error);
+    const HANDLE handle = kernel->CreateFileMappingHandle(mapping, access, inherit, &error);
     SetGuestLastError(error);
     return handle;
+}
+
+HANDLE WINAPI Win32Bridge::Bridge::BridgeOpenFileMappingW(DWORD desiredAccess, BOOL inherit, LPCWSTR name)
+{
+    if (!name || !*name || !desiredAccess || (desiredAccess & ~FullMappingAccess))
+    { SetGuestLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+    const DWORD access = (desiredAccess & FILE_MAP_COPY) && (desiredAccess & FILE_MAP_ALL_ACCESS) != FILE_MAP_ALL_ACCESS
+        ? (desiredAccess & ~FILE_MAP_COPY) | FILE_MAP_READ : desiredAccess;
+    return OpenGuestFileMapping(access, inherit != FALSE, name);
 }
 
 LPVOID WINAPI Win32Bridge::Bridge::BridgeMapViewOfFile(
@@ -4483,7 +4573,7 @@ LPVOID WINAPI Win32Bridge::Bridge::BridgeMapViewOfFile(
     return address;
 }
 
-BOOL WINAPI Win32Bridge::Bridge::BridgeUnmapViewOfFile(LPCVOID baseAddress)
+static BOOL UnmapGuestFileView(LPCVOID baseAddress, bool allowInteriorAddress)
 {
     if (!baseAddress)
     {
@@ -4491,8 +4581,23 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeUnmapViewOfFile(LPCVOID baseAddress)
         return FALSE;
     }
     std::lock_guard<std::mutex> guard(g_fileMappingsLock);
-    const auto found = g_fileMappingViews.find(baseAddress);
-    if (found == g_fileMappingViews.end() || found->second.owner != CurrentGuestKernelContext())
+    const auto owner = CurrentGuestKernelContext();
+    auto found = g_fileMappingViews.find(baseAddress);
+    if (found == g_fileMappingViews.end() && allowInteriorAddress)
+    {
+        const auto address = reinterpret_cast<ULONG_PTR>(baseAddress);
+        SYSTEM_INFO system{};
+        BridgeGetSystemInfo(&system);
+        const SIZE_T pageSize = system.dwPageSize ? system.dwPageSize : 4096u;
+        found = std::find_if(g_fileMappingViews.begin(), g_fileMappingViews.end(), [=](const auto& entry)
+        {
+            const auto start = reinterpret_cast<ULONG_PTR>(entry.first);
+            if (entry.second.owner != owner || address < start) return false;
+            const auto relative = address - start;
+            return relative - relative % pageSize < entry.second.size;
+        });
+    }
+    if (found == g_fileMappingViews.end() || found->second.owner != owner)
     {
         SetGuestLastError(ERROR_INVALID_ADDRESS);
         return FALSE;
@@ -4500,6 +4605,11 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeUnmapViewOfFile(LPCVOID baseAddress)
     g_fileMappingViews.erase(found);
     SetGuestLastError(ERROR_SUCCESS);
     return TRUE;
+}
+
+BOOL WINAPI Win32Bridge::Bridge::BridgeUnmapViewOfFile(LPCVOID baseAddress)
+{
+    return UnmapGuestFileView(baseAddress, false);
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeFlushViewOfFile(LPCVOID baseAddress, SIZE_T bytes)
@@ -4725,6 +4835,15 @@ DWORD WINAPI Win32Bridge::Bridge::BridgeResumeThread(HANDLE thread)
     DWORD error = ERROR_INVALID_HANDLE;
     DWORD previousCount = MAXDWORD;
     if (kernel) kernel->ResumeThread(thread, &previousCount, &error);
+    SetGuestLastError(error);
+    return previousCount;
+}
+
+static DWORD WINAPI BridgeSuspendThread(HANDLE thread)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE, previousCount = MAXDWORD;
+    if (kernel) kernel->SuspendStartingThread(thread, &previousCount, &error);
     SetGuestLastError(error);
     return previousCount;
 }
@@ -5518,13 +5637,15 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeFindCloseChangeNotification(HANDLE change
     SetGuestLastError(error);
     return closed ? TRUE : FALSE;
 }
-HANDLE WINAPI Win32Bridge::Bridge::BridgeCreateFileMappingW(
+static HANDLE CreateGuestFileMapping(
     HANDLE file,
     LPSECURITY_ATTRIBUTES security,
     DWORD protection,
     DWORD maximumSizeHigh,
     DWORD maximumSizeLow,
-    LPCWSTR name)
+    LPCWSTR name,
+    DWORD handleAccess,
+    bool openExisting)
 {
     const auto kernel = CurrentGuestKernelContext();
     if (!kernel) { SetGuestLastError(ERROR_INVALID_HANDLE); return nullptr; }
@@ -5556,7 +5677,8 @@ HANDLE WINAPI Win32Bridge::Bridge::BridgeCreateFileMappingW(
             const std::shared_ptr<GuestFileMapping> existing = named->second.lock();
             if (existing)
             {
-                const HANDLE handle = kernel->CreateFileMappingHandle(existing, FullMappingAccess,
+                if (!openExisting) { SetGuestLastError(ERROR_ALREADY_EXISTS); return nullptr; }
+                const HANDLE handle = kernel->CreateFileMappingHandle(existing, handleAccess,
                     (flags & GuestKernelContext::HandleInherit) != 0, &error);
                 SetGuestLastError(handle ? ERROR_ALREADY_EXISTS : error);
                 return handle;
@@ -5664,7 +5786,7 @@ HANDLE WINAPI Win32Bridge::Bridge::BridgeCreateFileMappingW(
         std::lock_guard<std::mutex> guard(g_fileMappingsLock);
         try
         {
-            handle = kernel->CreateFileMappingHandle(mapping, FullMappingAccess,
+            handle = kernel->CreateFileMappingHandle(mapping, handleAccess,
                 (flags & GuestKernelContext::HandleInherit) != 0, &error);
             if (handle && !nameKey.empty()) g_namedFileMappings[nameKey] = mapping;
         }
@@ -5685,6 +5807,14 @@ HANDLE WINAPI Win32Bridge::Bridge::BridgeCreateFileMappingW(
         L"-byte guest file mapping.");
     SetGuestLastError(ERROR_SUCCESS);
     return handle;
+}
+
+HANDLE WINAPI Win32Bridge::Bridge::BridgeCreateFileMappingW(
+    HANDLE file, LPSECURITY_ATTRIBUTES security, DWORD protection,
+    DWORD maximumSizeHigh, DWORD maximumSizeLow, LPCWSTR name)
+{
+    return CreateGuestFileMapping(file, security, protection, maximumSizeHigh, maximumSizeLow,
+        name, FullMappingAccess, true);
 }
 namespace
 {
@@ -6906,6 +7036,7 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
     else if (_wcsicmp(symbol.name.c_str(), L"getapplicationrestartsettings") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetApplicationRestartSettings);
     else if (_wcsicmp(symbol.name.c_str(), L"queueuserapc") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeQueueUserAPC);
     else if (_wcsicmp(symbol.name.c_str(), L"terminatethread") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeTerminateThread);
+    else if (_wcsicmp(symbol.name.c_str(), L"suspendthread") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSuspendThread);
     else if (_wcsicmp(symbol.name.c_str(), L"setstdhandle") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetStdHandle);
     else if (_wcsicmp(symbol.name.c_str(), L"cancelio") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCancelIo);
     else if (_wcsicmp(symbol.name.c_str(), L"lockfile") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeLockFile);

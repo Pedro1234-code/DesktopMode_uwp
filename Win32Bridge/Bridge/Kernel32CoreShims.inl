@@ -485,7 +485,14 @@ BOOL WINAPI BridgeAreFileApisANSI()
 
 void WINAPI BridgeGetNativeSystemInfo(LPSYSTEM_INFO information)
 {
-    BridgeGetSystemInfo(information);
+    if (!information)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return;
+    }
+    SYSTEM_INFO info{};
+    ::GetNativeSystemInfo(&info);
+    if (!CopyConsoleBytes(information, &info, sizeof(info))) SetGuestLastError(ERROR_NOACCESS);
 }
 
 BOOL WINAPI BridgeGetProductInfo(
@@ -723,10 +730,13 @@ DWORD WINAPI BridgeQueueUserAPC(
     return queued ? 1u : 0u;
 }
 
-BOOL WINAPI BridgeTerminateThread(HANDLE, DWORD)
+BOOL WINAPI BridgeTerminateThread(HANDLE thread, DWORD exitCode)
 {
-    SetGuestLastError(ERROR_NOT_SUPPORTED);
-    return FALSE;
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    const bool stopped = kernel && kernel->TerminateGuestThread(thread, exitCode, &error);
+    if (!stopped) SetGuestLastError(error);
+    return stopped ? TRUE : FALSE;
 }
 
 BOOL WINAPI BridgeSetStdHandle(DWORD id, HANDLE value)

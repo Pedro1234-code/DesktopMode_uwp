@@ -31,6 +31,7 @@ namespace Bridge
 
     void ResetGuestResourceHandles();
     void ReleaseGuestFileMappingViews();
+    void ReleaseGuestVirtualMemory();
     // Storage mutations feed the virtual ReadDirectoryChangesW implementation.
     // Paths are canonical guest paths; no host filesystem identity escapes.
     void NotifyGuestDirectoryChange(

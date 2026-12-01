@@ -2,6 +2,7 @@
 #include "Bridge\\GuestKernel.h"
 #include "Bridge/GuestIoCompletionPort.h"
 #include "Bridge/GuestModule.h"
+#include "Bridge/GuestRuntime.h"
 #include "Bridge/GuestStorage.h"
 #include "Bridge/Kernel32Shims.h"
 
@@ -859,7 +860,7 @@ HANDLE GuestKernelContext::CreateSemaphore(LONG initialCount, LONG maximumCount,
 
 bool GuestKernelContext::CreateCompletionObject(
     DWORD objectId, bool process, Completion* completion, HANDLE* handle, DWORD* win32Error, bool inherit,
-    DWORD owningProcessId, bool startSuspended)
+    DWORD owningProcessId, bool startSuspended, DWORD threadAccess)
 {
     if (!completion)
     {
@@ -893,7 +894,7 @@ bool GuestKernelContext::CreateCompletionObject(
             SetWin32Error(win32Error, ERROR_ALREADY_EXISTS);
             return false;
         }
-        const DWORD access = process ? PROCESS_ALL_ACCESS : THREAD_ALL_ACCESS;
+        const DWORD access = process ? PROCESS_ALL_ACCESS : MapCompletionAccess(false, threadAccess);
         if (handle && !AddObjectLocked(object, handle, win32Error, inherit, access))
         {
             objects.erase(key);
@@ -976,6 +977,9 @@ void GuestKernelContext::Completion::Finish(DWORD exitCode) const
             m_object->ReadCpuTimes(m_object->times);
             if (m_object->hostThread)
             {
+                const int priority = ::GetThreadPriority(m_object->hostThread);
+                if (priority != THREAD_PRIORITY_ERROR_RETURN) m_object->threadPriority = priority;
+                ::GetThreadPriorityBoost(m_object->hostThread, &m_object->priorityBoostDisabled);
                 ::CloseHandle(m_object->hostThread);
                 m_object->hostThread = nullptr;
             }
@@ -1010,8 +1014,10 @@ void GuestKernelContext::Completion::BindHostThread() const
     if (m_object->hostThread || m_object->signaled) return;
     const HANDLE process = ::GetCurrentProcess();
     HANDLE thread = nullptr;
-    if (!::DuplicateHandle(process, ::GetCurrentThread(), process, &thread,
-        THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0)) return;
+    constexpr DWORD access = THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION;
+    if (!::DuplicateHandle(process, ::GetCurrentThread(), process, &thread, access, FALSE, 0) &&
+        !::DuplicateHandle(process, ::GetCurrentThread(), process, &thread,
+            THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0)) return;
     FILETIME created{}, exited{}, kernel{}, user{};
     if (!::GetThreadTimes(thread, &created, &exited, &kernel, &user))
     {
@@ -1021,6 +1027,104 @@ void GuestKernelContext::Completion::BindHostThread() const
     m_object->hostThread = thread;
     m_object->hostKernelBaseline = FileTimeValue(kernel);
     m_object->hostUserBaseline = FileTimeValue(user);
+    if (m_object->priorityPending)
+        ::SetThreadPriority(thread, m_object->threadPriority);
+    if (m_object->priorityBoostPending)
+        ::SetThreadPriorityBoost(thread, m_object->priorityBoostDisabled);
+}
+
+std::shared_ptr<GuestKernelContext::ObjectRecord> GuestKernelContext::FindSchedulingThread(
+    HANDLE handle, bool set, DWORD* error) const
+{
+    DWORD access = MAXDWORD;
+    const auto thread = handle == BridgeGetCurrentThread()
+        ? FindCompletion(BridgeGetCurrentThreadId(), false)
+        : Lookup(handle, &access);
+    if (!thread || thread->kind != ObjectKind::Thread)
+    {
+        SetWin32Error(error, ERROR_INVALID_HANDLE);
+        return nullptr;
+    }
+    const DWORD required = set ? (THREAD_SET_INFORMATION | THREAD_SET_LIMITED_INFORMATION)
+        : (THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION);
+    if (!(access & required))
+    {
+        SetWin32Error(error, ERROR_ACCESS_DENIED);
+        return nullptr;
+    }
+    return thread;
+}
+
+bool GuestKernelContext::ThreadPriority(HANDLE handle, int& priority, bool set, DWORD* error) const
+{
+    const auto thread = FindSchedulingThread(handle, set, error);
+    if (!thread) return false;
+    constexpr int backgroundBegin = 0x00010000;
+    constexpr int backgroundEnd = 0x00020000;
+    const bool background = priority == backgroundBegin || priority == backgroundEnd;
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    if (set && (thread->signaled || (background && thread->objectId != BridgeGetCurrentThreadId())))
+    {
+        SetWin32Error(error, ERROR_INVALID_PARAMETER);
+        return false;
+    }
+    if (thread->hostThread)
+    {
+        const bool succeeded = set
+            ? ::SetThreadPriority(background ? ::GetCurrentThread() : thread->hostThread, priority) != FALSE
+            : (priority = ::GetThreadPriority(thread->hostThread)) != THREAD_PRIORITY_ERROR_RETURN;
+        if (!succeeded)
+        {
+            SetWin32Error(error, ::GetLastError());
+            return false;
+        }
+    }
+    else if (set)
+    {
+        if (background || (priority != THREAD_PRIORITY_IDLE && priority != THREAD_PRIORITY_TIME_CRITICAL &&
+            (priority < THREAD_PRIORITY_LOWEST || priority > THREAD_PRIORITY_HIGHEST)))
+        {
+            SetWin32Error(error, ERROR_INVALID_PARAMETER);
+            return false;
+        }
+        thread->threadPriority = priority;
+        thread->priorityPending = true;
+    }
+    else
+        priority = thread->threadPriority;
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
+bool GuestKernelContext::ThreadPriorityBoost(HANDLE handle, BOOL& disabled, bool set, DWORD* error) const
+{
+    const auto thread = FindSchedulingThread(handle, set, error);
+    if (!thread) return false;
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    if (set && thread->signaled)
+    {
+        SetWin32Error(error, ERROR_INVALID_PARAMETER);
+        return false;
+    }
+    if (thread->hostThread)
+    {
+        const BOOL result = set ? ::SetThreadPriorityBoost(thread->hostThread, disabled)
+            : ::GetThreadPriorityBoost(thread->hostThread, &disabled);
+        if (!result)
+        {
+            SetWin32Error(error, ::GetLastError());
+            return false;
+        }
+    }
+    else if (set)
+    {
+        thread->priorityBoostDisabled = disabled != FALSE;
+        thread->priorityBoostPending = true;
+    }
+    else
+        disabled = thread->priorityBoostDisabled;
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
 }
 
 bool GuestKernelContext::GetCompletionTimes(HANDLE handle, bool process,
@@ -1082,12 +1186,70 @@ bool GuestKernelContext::Completion::WaitForStart(const GuestKernelContext& owne
     return true;
 }
 
-void GuestKernelContext::Completion::SetProcessDetails(const Completion& thread, const std::wstring& imagePath) const
+void GuestKernelContext::Completion::SetProcessDetails(const Completion& thread, const std::wstring& imagePath,
+    const std::wstring& commandLine) const
 {
     std::lock_guard<std::mutex> guard(s_dispatcherLock);
     m_object->primaryThread = thread.m_object;
     m_object->imagePath = imagePath;
+    m_object->commandLine = commandLine;
     m_object->processDetailsReady = true;
+}
+
+void GuestKernelContext::Completion::SetThreadStartAddress(ULONG_PTR address) const
+{
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    m_object->startAddress = address;
+}
+
+bool GuestKernelContext::GetThreadExecutionInfo(HANDLE handle, DWORD requiredAccess,
+    ThreadExecutionInfo& info, DWORD* error) const
+{
+    DWORD access = MAXDWORD;
+    const auto thread = handle == BridgeGetCurrentThread()
+        ? FindCompletion(BridgeGetCurrentThreadId(), false) : Lookup(handle, &access);
+    if (!thread || thread->kind != ObjectKind::Thread)
+    {
+        SetWin32Error(error, ERROR_INVALID_HANDLE);
+        return false;
+    }
+    if (!(access & requiredAccess))
+    {
+        SetWin32Error(error, ERROR_ACCESS_DENIED);
+        return false;
+    }
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    info.startAddress = thread->startAddress;
+    info.suspendCount = thread->signaled ? 0 : thread->startSuspendCount;
+    info.terminated = thread->signaled;
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
+bool GuestKernelContext::GetProcessCommandLine(HANDLE handle, std::wstring& commandLine, DWORD* error) const
+{
+    DWORD access = MAXDWORD;
+    const auto process = handle == BridgeGetCurrentProcess()
+        ? FindCompletion(BridgeGetCurrentProcessId(), true) : Lookup(handle, &access);
+    if (!process || process->kind != ObjectKind::Process)
+    {
+        SetWin32Error(error, ERROR_INVALID_HANDLE);
+        return false;
+    }
+    if (!(access & PROCESS_QUERY_LIMITED_INFORMATION))
+    {
+        SetWin32Error(error, ERROR_ACCESS_DENIED);
+        return false;
+    }
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    if (!process->processDetailsReady)
+    {
+        SetWin32Error(error, ERROR_INVALID_HANDLE);
+        return false;
+    }
+    commandLine = process->commandLine;
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
 }
 
 bool GuestKernelContext::GetProcessImagePath(HANDLE process, std::wstring& path, DWORD* win32Error) const
@@ -1186,6 +1348,51 @@ bool GuestKernelContext::ResumeThread(HANDLE thread, DWORD* previousCount, DWORD
     return true;
 }
 
+bool GuestKernelContext::SuspendStartingThread(HANDLE thread, DWORD* previousCount, DWORD* error)
+{
+    DWORD access = 0;
+    const auto object = Lookup(thread, &access);
+    if (!object || object->kind != ObjectKind::Thread)
+    { SetWin32Error(error, ERROR_INVALID_HANDLE); return false; }
+    if (!(access & THREAD_SUSPEND_RESUME) || object->owningProcessId != BridgeGetCurrentProcessId())
+    { SetWin32Error(error, ERROR_ACCESS_DENIED); return false; }
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    if (!object->startSuspendCount || object->startCancelled || object->signaled)
+    { SetWin32Error(error, ERROR_NOT_SUPPORTED); return false; }
+    if (object->startSuspendCount == 127)
+    { SetWin32Error(error, ERROR_SIGNAL_REFUSED); return false; }
+    *previousCount = object->startSuspendCount++;
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
+bool GuestKernelContext::TerminateGuestThread(HANDLE thread, DWORD code, DWORD* error, bool checkAccess)
+{
+    DWORD access = THREAD_ALL_ACCESS;
+    auto object = thread == BridgeGetCurrentThread()
+        ? FindCompletion(BridgeGetCurrentThreadId(), false) : Lookup(thread, &access);
+    if (!object || object->kind != ObjectKind::Thread)
+    { SetWin32Error(error, ERROR_INVALID_HANDLE); return false; }
+    if ((checkAccess && !(access & THREAD_TERMINATE)) || object->owningProcessId != BridgeGetCurrentProcessId())
+    { SetWin32Error(error, ERROR_ACCESS_DENIED); return false; }
+    if (object->objectId == BridgeGetCurrentThreadId())
+    {
+        object.reset();
+        if (!RequestGuestExit(code, true)) { SetWin32Error(error, ERROR_NOT_SUPPORTED); return false; }
+        return true;
+    }
+    {
+        std::lock_guard<std::mutex> guard(s_dispatcherLock);
+        if (!object->startSuspendCount || object->signaled || object->startCancelled)
+        { SetWin32Error(error, ERROR_NOT_SUPPORTED); return false; }
+        object->exitCode = code;
+        object->startCancelled = true;
+    }
+    s_dispatcherChanged.notify_all();
+    SetWin32Error(error, ERROR_SUCCESS);
+    return true;
+}
+
 bool GuestKernelContext::GetExitCode(
     HANDLE guestHandle, bool process, LPDWORD exitCode, DWORD* win32Error) const
 {
@@ -1240,8 +1447,11 @@ bool GuestKernelContext::GetThreadId(HANDLE guestHandle, LPDWORD threadId, DWORD
 bool GuestKernelContext::GetCompletionId(HANDLE guestHandle, bool process, LPDWORD id, DWORD* win32Error,
     DWORD requiredAccess, bool ownerId) const
 {
-    DWORD access = 0;
-    const auto object = Lookup(guestHandle, &access);
+    DWORD access = MAXDWORD;
+    const bool current = guestHandle == (process ? BridgeGetCurrentProcess() : BridgeGetCurrentThread());
+    const auto object = current
+        ? FindCompletion(process ? BridgeGetCurrentProcessId() : BridgeGetCurrentThreadId(), process)
+        : Lookup(guestHandle, &access);
     if (!object || !id)
     {
         SetWin32Error(win32Error, object ? ERROR_INVALID_PARAMETER : ERROR_INVALID_HANDLE);
@@ -2298,6 +2508,31 @@ bool GuestKernelContext::HandleFlags(HANDLE guestHandle, DWORD* flags, DWORD mas
     return true;
 }
 
+bool GuestKernelContext::DescribeHandle(HANDLE handle, LPCWSTR& type, DWORD& access, DWORD& count) const
+{
+    const auto object = Lookup(handle, &access);
+    if (!object) return false;
+    switch (object->kind)
+    {
+    case ObjectKind::Event: type = L"Event"; break;
+    case ObjectKind::NativeWait: type = L"Event"; break;
+    case ObjectKind::Mutex: type = L"Mutant"; break;
+    case ObjectKind::Semaphore: type = L"Semaphore"; break;
+    case ObjectKind::WaitableTimer: type = L"Timer"; break;
+    case ObjectKind::IoCompletionPort: type = L"IoCompletion"; break;
+    case ObjectKind::File: type = L"File"; break;
+    case ObjectKind::FileMapping: type = L"Section"; break;
+    case ObjectKind::Process: type = L"Process"; break;
+    case ObjectKind::Thread: type = L"Thread"; break;
+    case ObjectKind::Token: type = L"Token"; break;
+    default: return false;
+    }
+    std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    if (object->closed) return false;
+    count = object->handleReferences;
+    return true;
+}
+
 bool GuestKernelContext::Duplicate(HANDLE guestHandle, bool inherit, HANDLE* duplicate, DWORD* win32Error,
     DWORD desiredAccess, bool sameAccess)
 {
@@ -2343,7 +2578,12 @@ bool GuestKernelContext::Duplicate(HANDLE guestHandle, bool inherit, HANDLE* dup
             access = requested;
         }
         else if (IsSynchronizationObject(object->kind))
-            access = MapSynchronizationAccess(object->kind, desiredAccess, false) & SynchronizationAllAccess(object->kind);
+        {
+            const DWORD requested = MapSynchronizationAccess(object->kind, desiredAccess, false);
+            if (requested & ~access)
+            { SetWin32Error(win32Error, ERROR_ACCESS_DENIED); return false; }
+            access = requested;
+        }
         else
         {
             SetWin32Error(win32Error, ERROR_NOT_SUPPORTED);

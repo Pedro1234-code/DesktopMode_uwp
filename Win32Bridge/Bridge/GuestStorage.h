@@ -9,6 +9,7 @@
 #include <windows.storage.streams.h>
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -74,6 +75,8 @@ namespace Bridge
         static constexpr DWORD MaximumTransferSize() { return 16u * 1024u * 1024u; }
         bool EnsureLayout(std::wstring* error);
 
+        enum class FileObjectType { Any, Directory, RegularFile };
+        struct NativeFileOpen { FileObjectType type; };
         bool CreateFile(
             LPCWSTR fileName,
             DWORD desiredAccess,
@@ -82,7 +85,10 @@ namespace Bridge
             DWORD flagsAndAttributes,
             HANDLE templateFile,
             HANDLE* guestHandle,
-            DWORD* win32Error);
+            DWORD* win32Error,
+            const NativeFileOpen* native = nullptr);
+        bool ReopenFile(HANDLE original, DWORD access, DWORD sharing, DWORD flags,
+            HANDLE* guestHandle, DWORD* error);
         bool ReadFile(HANDLE guestHandle, void* buffer, DWORD bytesToRead, DWORD* bytesRead, DWORD* win32Error);
         bool ReadFileAt(HANDLE guestHandle, void* buffer, DWORD bytesToRead,
             ULONGLONG offset, DWORD* bytesRead, DWORD* win32Error);
@@ -94,6 +100,7 @@ namespace Bridge
         bool CloseFile(HANDLE guestHandle, DWORD* win32Error);
         bool OwnsFile(HANDLE guestHandle) const;
         DWORD FileDataAccess(HANDLE guestHandle) const;
+        bool GetFileGrantedAccess(HANDLE guestHandle, DWORD* access, DWORD* win32Error, DWORD* handleCount = nullptr) const;
         std::shared_ptr<const void> RetainFileDescription(HANDLE file) const;
         DiskFile CaptureDiskFile(HANDLE file) const;
         GuestKernelContext::FileSignal LookupFileSignal(HANDLE file) const;
@@ -139,7 +146,7 @@ namespace Bridge
         std::shared_ptr<GuestStorageContext> CreateChildContext(const std::wstring& modulePath) const;
 
         bool CreateDirectory(LPCWSTR path, DWORD* win32Error);
-        bool DeleteGuestFile(LPCWSTR path, DWORD* win32Error);
+        bool DeleteGuestFile(LPCWSTR path, DWORD* win32Error, bool nativeDelete = false);
         bool MoveGuestPath(LPCWSTR existingPath, LPCWSTR newPath, DWORD flags, DWORD* win32Error);
         bool ReplaceGuestFile(LPCWSTR replaced, LPCWSTR replacement, LPCWSTR backup, DWORD* win32Error);
         bool RemoveGuestDirectory(LPCWSTR path, DWORD* win32Error);
@@ -149,6 +156,10 @@ namespace Bridge
             LPCWSTR searchPattern,
             WIN32_FIND_DATAW* findData,
             HANDLE* guestHandle,
+            DWORD* win32Error);
+        bool QueryDirectory(HANDLE directory, bool restart,
+            const std::function<bool(std::wstring&, DWORD*)>& capturePattern,
+            const std::function<void(const std::vector<WIN32_FIND_DATAW>&, size_t&, bool)>& read,
             DWORD* win32Error);
         bool FindNextGuestFile(HANDLE guestHandle, WIN32_FIND_DATAW* findData, DWORD* win32Error);
         bool CloseFindHandle(HANDLE guestHandle, DWORD* win32Error);
@@ -170,15 +181,21 @@ namespace Bridge
         void ReleaseFileRanges(const std::shared_ptr<FileRecord>& record);
         static std::shared_ptr<SharedFiles> AcquireFileNamespace(Windows::Storage::StorageFolder^ root);
         bool RegisterFileLocked(const std::shared_ptr<FileRecord>& record, DWORD flags, HANDLE* value, DWORD* error);
+        bool OpenResolvedFileLocked(const GuestPath& path, DWORD access, DWORD sharing, DWORD disposition,
+            DWORD flags, HANDLE* guestHandle, DWORD* error, const NativeFileOpen* native,
+            const FileRecord* reopening = nullptr);
         bool CloseDescription(const std::shared_ptr<FileRecord>& record, DWORD* error);
         static std::wstring FilePathSnapshot(SharedFiles& files, const FileRecord& record);
         bool DeleteGuestFileLocked(const GuestPath& path, DWORD* win32Error);
         bool RemoveGuestDirectoryLocked(const GuestPath& path, bool validateOnly, DWORD* win32Error);
+        bool MarkOrRemoveDirectoryLocked(const GuestPath& path, DWORD* win32Error);
         bool IsDeletePendingLocked(const std::wstring& path, bool includeParents = false) const;
         bool SetFileEnd(HANDLE guestHandle, const LARGE_INTEGER* size, DWORD* win32Error);
         bool MoveGuestPathLocked(const GuestPath& source, const GuestPath& destination, DWORD flags,
             bool sourceWasLowerLayerFile, const FileRecord* initiator, DWORD* win32Error);
         struct FindRecord;
+        bool CollectDirectoryEntries(const GuestPath& directory, const std::wstring& expression,
+            std::vector<WIN32_FIND_DATAW>& matches, DWORD* win32Error);
 
         bool Resolve(LPCWSTR path, GuestPath* resolved, DWORD* win32Error) const;
         bool GetFolder(

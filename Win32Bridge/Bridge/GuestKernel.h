@@ -42,7 +42,9 @@ namespace Bridge
             void Finish(DWORD exitCode) const;
             void BindHostThread() const;
             bool WaitForStart(const GuestKernelContext& owner, DWORD* cancellationCode = nullptr) const;
-            void SetProcessDetails(const Completion& thread, const std::wstring& imagePath) const;
+            void SetProcessDetails(const Completion& thread, const std::wstring& imagePath,
+                const std::wstring& commandLine) const;
+            void SetThreadStartAddress(ULONG_PTR address) const;
         private:
             friend class GuestKernelContext;
             std::shared_ptr<ObjectRecord> m_object;
@@ -188,8 +190,11 @@ namespace Bridge
             DWORD* win32Error, bool (*hasPendingApc)());
         static void NotifyDispatcherWaiters();
         bool CreateCompletionObject(DWORD objectId, bool process, Completion* completion, HANDLE* handle,
-            DWORD* win32Error, bool inherit = false, DWORD owningProcessId = 0, bool startSuspended = false);
+            DWORD* win32Error, bool inherit = false, DWORD owningProcessId = 0, bool startSuspended = false,
+            DWORD threadAccess = THREAD_ALL_ACCESS);
         bool ResumeThread(HANDLE thread, DWORD* previousCount, DWORD* win32Error);
+        bool SuspendStartingThread(HANDLE thread, DWORD* previousCount, DWORD* win32Error);
+        bool TerminateGuestThread(HANDLE thread, DWORD code, DWORD* win32Error, bool checkAccess = true);
         bool TerminateSuspendedProcess(HANDLE process, DWORD exitCode, DWORD* win32Error);
         void CaptureToolhelpProcesses(GuestToolhelpSnapshot& snapshot, bool processes, bool threads) const;
         bool GetExitCode(HANDLE guestHandle, bool process, LPDWORD exitCode, DWORD* win32Error) const;
@@ -197,9 +202,21 @@ namespace Bridge
         bool GetCompletionId(HANDLE guestHandle, bool process, LPDWORD id, DWORD* win32Error,
             DWORD requiredAccess = 0, bool ownerId = false) const;
         bool GetProcessImagePath(HANDLE process, std::wstring& path, DWORD* win32Error) const;
+        bool GetProcessCommandLine(HANDLE process, std::wstring& commandLine, DWORD* error) const;
+        struct ThreadExecutionInfo
+        {
+            ULONG_PTR startAddress = 0;
+            DWORD suspendCount = 0;
+            bool terminated = false;
+        };
+        bool GetThreadExecutionInfo(HANDLE thread, DWORD requiredAccess, ThreadExecutionInfo& info,
+            DWORD* error) const;
         bool GetCompletionTimes(HANDLE handle, bool process, CompletionTimes& times, DWORD* win32Error) const;
+        bool ThreadPriority(HANDLE thread, int& priority, bool set, DWORD* error) const;
+        bool ThreadPriorityBoost(HANDLE thread, BOOL& disabled, bool set, DWORD* error) const;
         bool Owns(HANDLE guestHandle) const { return Lookup(guestHandle) != nullptr; }
         bool HandleFlags(HANDLE guestHandle, DWORD* flags, DWORD mask, bool set, DWORD* win32Error);
+        bool DescribeHandle(HANDLE guestHandle, LPCWSTR& type, DWORD& access, DWORD& count) const;
         bool Duplicate(HANDLE guestHandle, bool inherit, HANDLE* duplicate, DWORD* win32Error,
             DWORD desiredAccess = 0, bool sameAccess = true);
         bool InheritHandles(const GuestKernelContext& parent, DWORD* win32Error,
@@ -328,13 +345,19 @@ namespace Bridge
             DWORD exitCode = STILL_ACTIVE;
             CompletionTimes times;
             HANDLE hostThread = nullptr;
+            int threadPriority = THREAD_PRIORITY_NORMAL;
+            BOOL priorityBoostDisabled = FALSE;
+            bool priorityPending = false;
+            bool priorityBoostPending = false;
             ULONGLONG hostKernelBaseline = 0;
             ULONGLONG hostUserBaseline = 0;
             std::weak_ptr<ObjectRecord> timedProcess;
             DWORD startSuspendCount = 0;
+            ULONG_PTR startAddress = 0;
             bool startCancelled = false;
             std::weak_ptr<ObjectRecord> primaryThread;
             std::wstring imagePath;
+            std::wstring commandLine;
             bool processDetailsReady = false;
         };
         struct HandleEntry
@@ -394,6 +417,7 @@ namespace Bridge
         static void ReleaseHandle(const std::shared_ptr<ObjectRecord>& object);
         std::shared_ptr<ObjectRecord> Lookup(HANDLE guestHandle, DWORD* access = nullptr) const;
         std::shared_ptr<ObjectRecord> FindCompletion(DWORD id, bool process) const;
+        std::shared_ptr<ObjectRecord> FindSchedulingThread(HANDLE thread, bool set, DWORD* error) const;
         using WaitObjects = std::array<std::shared_ptr<ObjectRecord>, MAXIMUM_WAIT_OBJECTS>;
         bool ResolveWaitHandles(DWORD count, const HANDLE* handles, bool waitAll, WaitObjects* objects, DWORD* win32Error) const;
         DWORD WaitForResolvedObjects(const WaitObjects& objects, DWORD count, bool waitAll,

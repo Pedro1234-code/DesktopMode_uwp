@@ -166,13 +166,15 @@ namespace MiniGdi
     // bounding rectangle.  The implementation only iterates the clipped
     // output area, so an untrusted, huge guest rectangle cannot create a
     // proportional CPU walk outside the target Surface.
+    struct BrushPaint;
     bool DrawEllipse(
         Surface& surface,
         const Rect& rect,
         Color fillColor,
         Color strokeColor,
         int strokeThickness = 1,
-        const Rect* clip = nullptr);
+        const Rect* clip = nullptr,
+        const BrushPaint* brush = nullptr);
 
     // Exact BGRA SRCCOPY for a source rectangle.  Both clips are optional and
     // are bounded to their respective Surfaces.  The copy is overlap-safe
@@ -220,12 +222,60 @@ namespace MiniGdi
         Color color = OpaqueBlack;
         int width = 1;
         bool isNull = false;
+        int logicalWidth = 1;
+        unsigned style = 0;
+    };
+
+    struct BitmapFormat
+    {
+        unsigned bitsPerPixel = 32;
+        int dibHeight = 0;
+        unsigned dibCompression = 0;
+        std::uint32_t redMask = 0, greenMask = 0, blueMask = 0;
+        Size logicalDimensions{};
     };
 
     struct Brush
     {
         Color color = OpaqueWhite;
         bool isNull = false;
+        int hatch = -1;
+        std::shared_ptr<const Surface> pattern;
+        std::uintptr_t patternSource = 0;
+        bool monochrome = false;
+        bool dibPattern = false;
+        bool paletteIndexed = false;
+    };
+
+    struct PaletteEntry
+    {
+        std::uint8_t red, green, blue, flags;
+    };
+
+    struct Palette
+    {
+        std::uintptr_t handle = 0;
+        std::shared_ptr<const std::vector<PaletteEntry>> entries;
+    };
+
+    constexpr std::uintptr_t DefaultPaletteHandle = 0x6e000000u;
+    const Palette& DefaultPalette();
+
+    constexpr bool MonochromeBit(Color color)
+    {
+        return Red(color) * 30u + Green(color) * 59u + Blue(color) * 11u >= 12800u;
+    }
+
+    struct BrushPaint
+    {
+        Brush brush;
+        Point origin;
+        Color text = OpaqueBlack;
+        Color background = OpaqueWhite;
+        BackgroundMode backgroundMode = BackgroundMode::Opaque;
+        std::shared_ptr<const std::vector<PaletteEntry>> palette;
+
+        Color Sample(int x, int y) const;
     };
 
     // Keep the portable subset of LOGFONTW attributes in a fixed-size object.
@@ -342,16 +392,24 @@ namespace MiniGdi
         Surface* GetSurface(DcHandle dc);
         const Surface* GetSurface(DcHandle dc) const;
 
-        ObjectHandle CreatePen(Color color, int width = 1);
+        ObjectHandle CreatePen(Color color, int width = 1, int logicalWidth = -1, unsigned style = 0);
         ObjectHandle CreateNullPen();
         ObjectHandle CreateSolidBrush(Color color);
+        ObjectHandle CreatePatternBrush(BitmapHandle bitmap);
+        ObjectHandle CreatePatternBrush(Surface surface, std::uintptr_t source, bool monochrome, bool dibPattern,
+            bool paletteIndexed = false);
+        ObjectHandle CreateHatchBrush(int hatch, Color color);
         ObjectHandle CreateNullBrush();
         ObjectHandle CreateFont(const Font& font);
-        BitmapHandle CreateBitmap(int width, int height, Color clearColor = Transparent);
+        BitmapHandle CreateBitmap(int width, int height, Color clearColor = Transparent,
+            const BitmapFormat& format = {});
         bool GetBitmapSize(BitmapHandle bitmap, Size* size) const;
+        bool GetBitmapFormat(BitmapHandle bitmap, BitmapFormat* format) const;
+        bool SetBitmapDimensions(BitmapHandle bitmap, Size dimensions, Size* previous);
         Surface* GetBitmapSurface(BitmapHandle bitmap);
         const Surface* GetBitmapSurface(BitmapHandle bitmap) const;
         bool DeleteObject(ObjectHandle object);
+        bool IsStockObject(ObjectHandle object) const;
         bool ObjectType(ObjectHandle object, ObjectKind* kind) const;
         // Returns an owned HFONT's retained LOGFONT-like attributes.  The
         // implicit default is intentionally queried through GetSelectedFont;
@@ -365,6 +423,14 @@ namespace MiniGdi
         bool GetSelectedFontMetrics(DcHandle dc, FontMetrics* metrics) const;
         bool GetSelectedBrush(DcHandle dc, Brush* brush) const;
         bool GetSelectedPen(DcHandle dc, Pen* pen) const;
+        bool GetBrushPaint(DcHandle dc, BrushPaint* paint) const;
+        bool SetBrushOrigin(DcHandle dc, Point origin, Point* previous);
+        const Palette* GetPalette(DcHandle dc) const;
+        bool SelectPalette(DcHandle dc, const std::shared_ptr<Palette>& palette);
+        bool GetPen(ObjectHandle object, Pen* pen) const;
+        bool GetBrush(ObjectHandle object, Brush* brush) const;
+        ObjectHandle GetCurrentObject(DcHandle dc, ObjectKind kind);
+        ObjectHandle GetDefaultObject(ObjectKind kind);
 
         // InvalidObject selects the built-in default (black pen / white brush
         // / fixed fallback font).
@@ -453,6 +519,8 @@ namespace MiniGdi
             Brush brush;
             Font font;
             std::shared_ptr<Surface> bitmap;
+            BitmapFormat bitmapFormat;
+            bool stock = false;
         };
 
         struct DeviceContext
@@ -462,6 +530,7 @@ namespace MiniGdi
             ClipSelection applicationClip;
             ClipSelection paintClip;
             Point current;
+            Point brushOrigin;
             ObjectHandle pen = InvalidObject;
             ObjectHandle brush = InvalidObject;
             ObjectHandle font = InvalidObject;
@@ -470,6 +539,7 @@ namespace MiniGdi
             Color textColor = OpaqueBlack;
             Color backgroundColor = OpaqueWhite;
             BackgroundMode backgroundMode = BackgroundMode::Opaque;
+            std::shared_ptr<Palette> palette;
         };
 
         DeviceContext* FindDc(DcHandle dc);
@@ -483,6 +553,7 @@ namespace MiniGdi
         bool IsObjectKind(ObjectHandle object, ObjectKind kind) const;
         ObjectHandle AllocateObject(const GdiObject& object);
         DcHandle AllocateDc(const DeviceContext& dc);
+        ObjectHandle AllocateHandle();
 
         Pen m_defaultPen;
         Brush m_defaultBrush;
@@ -490,12 +561,12 @@ namespace MiniGdi
         std::unordered_map<ObjectHandle, GdiObject> m_objects;
         std::unordered_map<DcHandle, DeviceContext> m_dcs;
         std::unordered_map<DcHandle, std::vector<DeviceContext>> m_savedDcs;
+        ObjectHandle m_defaultObjects[4]{};
         // Low integer HBRUSH values are reserved by WNDCLASS for the
         // (COLOR_* + 1) shorthand. Keep bridge-owned GDI tokens outside that
         // range so a class background can unambiguously be either a system
         // color or a real guest brush.
-        ObjectHandle m_nextObject = 0x1000;
-        DcHandle m_nextDc = 1;
+        ObjectHandle m_nextHandle = 0x1000;
     };
 }
 }

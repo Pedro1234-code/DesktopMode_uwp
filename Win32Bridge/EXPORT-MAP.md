@@ -12,7 +12,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 
 | Library | Direct | Alias / forwarder | Generated typed stub | Existing stub / conditional | Diagnostic stub | No binding identified | Total | Binding % | Release x64 resolution % |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 2828 | 242 | 4 | 111 | 23670 | 4446 | 31301 | 9.8% | 85.8% |
+| **Total** | 2862 | 241 | 4 | 203 | 23546 | 4445 | 31301 | 9.9% | 85.8% |
 | `acledit.dll` | 0 | 0 | 0 | 0 | 8 | 0 | 8 | 0.0% | 100.0% |
 | `aclui.dll` | 0 | 0 | 0 | 0 | 3 | 1 | 4 | 0.0% | 75.0% |
 | `activeds.dll` | 0 | 0 | 0 | 0 | 28 | 1 | 29 | 0.0% | 96.6% |
@@ -97,7 +97,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `fontsub.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
 | `fwpuclnt.dll` | 0 | 0 | 0 | 0 | 184 | 1 | 185 | 0.0% | 99.5% |
 | `gameux.dll` | 0 | 0 | 0 | 0 | 0 | 5 | 5 | 0.0% | 0.0% |
-| `gdi32.dll` | 154 | 0 | 0 | 0 | 567 | 6 | 727 | 21.2% | 99.2% |
+| `gdi32.dll` | 151 | 0 | 0 | 33 | 537 | 6 | 727 | 20.8% | 99.2% |
 | `glu32.dll` | 0 | 0 | 0 | 0 | 52 | 0 | 52 | 0.0% | 100.0% |
 | `hal.dll` | 0 | 0 | 0 | 0 | 84 | 3 | 87 | 0.0% | 96.6% |
 | `hhctrl.ocx` | 0 | 0 | 0 | 0 | 9 | 1 | 10 | 0.0% | 90.0% |
@@ -121,8 +121,8 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `jscript.dll` | 0 | 0 | 0 | 0 | 4 | 0 | 4 | 0.0% | 100.0% |
 | `jsproxy.dll` | 0 | 0 | 0 | 0 | 6 | 0 | 6 | 0.0% | 100.0% |
 | `kerberos.dll` | 0 | 0 | 0 | 0 | 9 | 1 | 10 | 0.0% | 90.0% |
-| `kernel32.dll` | 492 | 3 | 4 | 21 | 838 | 29 | 1387 | 35.7% | 97.9% |
-| `kernelbase.dll` | 300 | 2 | 0 | 7 | 305 | 12 | 626 | 48.2% | 98.1% |
+| `kernel32.dll` | 503 | 3 | 4 | 24 | 825 | 28 | 1387 | 36.5% | 98.0% |
+| `kernelbase.dll` | 306 | 2 | 0 | 9 | 297 | 12 | 626 | 49.2% | 98.1% |
 | `ksuser.dll` | 0 | 0 | 0 | 0 | 4 | 0 | 4 | 0.0% | 100.0% |
 | `ktmw32.dll` | 0 | 0 | 0 | 0 | 44 | 0 | 44 | 0.0% | 100.0% |
 | `loadperf.dll` | 0 | 0 | 0 | 0 | 6 | 8 | 14 | 0.0% | 42.9% |
@@ -192,7 +192,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `netprofm.dll` | 0 | 0 | 0 | 0 | 5 | 1 | 6 | 0.0% | 83.3% |
 | `newdev.dll` | 0 | 0 | 0 | 0 | 18 | 0 | 18 | 0.0% | 100.0% |
 | `normaliz.dll` | 0 | 0 | 0 | 0 | 5 | 0 | 5 | 0.0% | 100.0% |
-| `ntdll.dll` | 150 | 1 | 0 | 22 | 1800 | 19 | 1992 | 7.6% | 99.0% |
+| `ntdll.dll` | 170 | 1 | 0 | 75 | 1727 | 19 | 1992 | 8.6% | 99.0% |
 | `ntdsapi.dll` | 0 | 0 | 0 | 0 | 105 | 8 | 113 | 0.0% | 92.9% |
 | `ntoskrnl.exe` | 0 | 0 | 0 | 0 | 2047 | 65 | 2112 | 0.0% | 96.9% |
 | `ntprint.dll` | 0 | 0 | 0 | 0 | 3 | 57 | 60 | 0.0% | 5.0% |
@@ -255,7 +255,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `shell32.dll` | 23 | 44 | 0 | 0 | 366 | 217 | 650 | 10.3% | 66.6% |
 | `shfolder.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
 | `shimeng.dll` | 0 | 0 | 0 | 0 | 9 | 2 | 11 | 0.0% | 81.8% |
-| `shlwapi.dll` | 163 | 160 | 0 | 0 | 496 | 106 | 925 | 34.9% | 88.5% |
+| `shlwapi.dll` | 163 | 159 | 0 | 1 | 496 | 106 | 925 | 34.8% | 88.5% |
 | `slc.dll` | 0 | 0 | 0 | 0 | 9 | 33 | 42 | 0.0% | 21.4% |
 | `snmpapi.dll` | 0 | 0 | 0 | 0 | 33 | 5 | 38 | 0.0% | 86.8% |
 | `softpub.dll` | 0 | 0 | 0 | 0 | 24 | 0 | 24 | 0.0% | 100.0% |

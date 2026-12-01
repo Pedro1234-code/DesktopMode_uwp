@@ -740,8 +740,9 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
             !m_kernel->CreateCompletionObject(mainThreadId, false, &mainThread, nullptr, &mainThreadError,
                 false, m_processId))
         { SetError(error, L"Could not register the guest process and its main thread."); return false; }
-        rootProcess.SetProcessDetails(mainThread, imagePath);
+        rootProcess.SetProcessDetails(mainThread, imagePath, BridgeGetCommandLineW());
     }
+    mainThread.SetThreadStartAddress(reinterpret_cast<ULONG_PTR>(m_runtime.Base() + m_mapped.entryPointRva));
     mainThread.BindHostThread();
     const GuestProcessRegistration process({ this, m_windows.get(), m_processId, imagePath, m_modules,
         reinterpret_cast<HMODULE>(m_runtime.Base()), static_cast<DWORD>(m_runtime.Size()), m_metadata.entryPointRva });
@@ -791,6 +792,7 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
         m_modules->Stdio().CloseAll(true, !m_modules->CrtState().suppressStdioFlush.load());
         m_modules->CrtFiles().CloseAll();
         ReleaseGuestFileMappingViews();
+        ReleaseGuestVirtualMemory();
         if (m_storage) m_storage->CloseAll();
         kernelScope.AbandonOwnedMutexes();
         m_registry->EndNotificationProcess(m_processId);
@@ -1256,7 +1258,8 @@ bool GuestRuntime::LaunchChildProcess(
     {
         RuntimeDiagnostics::Record(L"PROCESS: created cooperative child for " + logicalPath +
             (startSuspended ? L" with its primary thread suspended." : L"."));
-        processCompletion.SetProcessDetails(threadCompletion, logicalPath);
+        processCompletion.SetProcessDetails(threadCompletion, logicalPath,
+            child->m_commandLine.empty() ? L"\"" + logicalPath + L"\"" : child->m_commandLine);
         child->m_initialThread = threadCompletion;
         std::thread([child, childWindows, processCompletion, threadCompletion,
             processId, logicalPath, previousForeground, previousFocus, startSuspended]() mutable
@@ -1324,7 +1327,7 @@ HANDLE GuestRuntime::LaunchThread(
     LPVOID parameter,
     DWORD creationFlags,
     LPDWORD threadId,
-    DWORD* win32Error, bool inheritHandle)
+    DWORD* win32Error, bool inheritHandle, DWORD handleAccess)
 {
     if (threadId) *threadId = 0;
     if (!startAddress || !m_kernel || !m_modules || !m_registry ||
@@ -1358,11 +1361,12 @@ HANDLE GuestRuntime::LaunchThread(
             lease->registered = true;
         }
         if (!m_kernel->CreateCompletionObject(assignedThreadId, false, &threadCompletion, &completion,
-            &errorCode, inheritHandle, m_processId, startSuspended))
+            &errorCode, inheritHandle, m_processId, startSuspended, handleAccess))
         {
             if (win32Error) *win32Error = errorCode;
             return nullptr;
         }
+        threadCompletion.SetThreadStartAddress(reinterpret_cast<ULONG_PTR>(startAddress));
 
         const auto kernel = m_kernel;
         const auto modules = m_modules;
@@ -1386,6 +1390,7 @@ HANDLE GuestRuntime::LaunchThread(
             commandLine, processId, assignedThreadId, runtime,
             threadCompletion, startAddress, parameter, startSuspended]()
         {
+            threadCompletion.BindHostThread();
             bool canRun;
             {
                 std::unique_lock<std::mutex> guard(runtime->m_threadLock);
@@ -1395,9 +1400,9 @@ HANDLE GuestRuntime::LaunchThread(
                 });
                 canRun = !runtime->m_stopRequested.load();
             }
-            if (canRun && startSuspended)
-                canRun = threadCompletion.WaitForStart(*kernel) && !kernel->IsStopping();
             DWORD exitCode = ERROR_OPERATION_ABORTED;
+            if (canRun && startSuspended)
+                canRun = threadCompletion.WaitForStart(*kernel, &exitCode) && !kernel->IsStopping();
             if (canRun)
             {
                 const GuestWinRtApartment apartment;
@@ -1419,8 +1424,6 @@ HANDLE GuestRuntime::LaunchThread(
                     GuestWindowScope windowScope(windows.get(), false);
                     CurrentGuestRuntimeScope runtimeScope(runtime);
                     GuestCommandLineScope commandLineScope(commandLine, processId, assignedThreadId);
-                    threadCompletion.BindHostThread();
-
                     GuestExceptionDetails exception;
                     std::wstring tlsError;
                     bool modulesThreadAttached =

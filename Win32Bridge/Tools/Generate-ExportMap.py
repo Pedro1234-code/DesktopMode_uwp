@@ -75,6 +75,14 @@ def extract_bindings(include_generated=True):
 
     for libraries, (file, name) in SINGLE.items():
         scan(libraries, resolver(file, name))
+    for name in ("CreateBitmap", "CreateBitmapIndirect", "CreateBrushIndirect", "CreatePenIndirect",
+                 "GetObjectA", "GetObjectW", "GetCurrentObject", "SetArcDirection", "AngleArc", "RoundRect",
+                 "WidenPath", "CreateHatchBrush", "ExtCreatePen", "CreatePatternBrush",
+                 "GetBitmapBits", "SetBitmapBits", "CreateCompatibleBitmap", "CreateDiscardableBitmap",
+                 "GetObjectType", "FillRgn", "PaintRgn", "FrameRgn", "InvertRgn",
+                 "CreateDIBPatternBrush", "CreateDIBPatternBrushPt", "GetNearestColor", "RealizePalette",
+                 "UpdateColors", "CreateDIBitmap", "GetDIBits", "SetDIBits", "StretchDIBits", "SetDIBitsToDevice"):
+        add("gdi32.dll", name, "limited", insensitive=True)
     registry = resolver("Advapi32Shims.cpp", "ResolveAdvapi32Import")
     kernel_registry = registry.split("kernelRegistryExports[] =", 1)[1].split("};", 1)[0]
     for name in re.findall(r'\{L"([^"]+)"', kernel_registry):
@@ -97,11 +105,12 @@ def extract_bindings(include_generated=True):
         add("kernel32.dll kernelbase.dll ntdll.dll", "K32" + name)
     scan("kernel32.dll kernelbase.dll ntdll.dll", kernel)
     for name in ("GetCompressedFileSizeA", "GetCompressedFileSizeW", "SetFileTime", "HeapSetInformation",
-                 "CreateThreadpoolWork"):
+                 "CreateThreadpoolWork", "SuspendThread", "TerminateThread"):
         add("kernel32.dll kernelbase.dll", name, "limited", insensitive=True)
     scan("kernel32.dll kernelbase.dll", resolver("ExtendedKernelShims.inl", "ResolveExtendedKernelImport"))
     for name in ("CreateThreadpoolWait", "RegisterWaitForSingleObject", "RegisterWaitForSingleObjectEx",
-                 "TrySubmitThreadpoolCallback", "QueueUserWorkItem", "CreateThreadpoolTimer"):
+                 "TrySubmitThreadpoolCallback", "QueueUserWorkItem", "CreateThreadpoolTimer",
+                 "GetThreadGroupAffinity"):
         add("kernel32.dll kernelbase.dll", name, "limited")
     native = resolver("NativeGuestShims.inl", "ResolveNativeGuestImport")
     advapi, ntdll = native.split("#define NATIVE_EXPORT", 1)
@@ -109,12 +118,21 @@ def extract_bindings(include_generated=True):
     scan("ntdll.dll", ntdll)
     add("ntdll.dll", "RtlCreateHeap", "limited")
     for prefix in ("Nt", "Zw"):
-        for name in ("OpenKeyEx", "CreateKey", "QueryKey", "EnumerateKey",
-                     "QueryAttributesFile", "QueryFullAttributesFile"):
+        for name in ("OpenKeyEx", "CreateKey", "QueryKey", "EnumerateKey", "CreateFile",
+                     "QueryAttributesFile", "QueryFullAttributesFile", "QueryDirectoryFile",
+                     "DeleteFile", "FlushBuffersFile", "CreateSection", "OpenSection",
+                     "MapViewOfSection", "UnmapViewOfSection", "QuerySection",
+                     "AllocateVirtualMemory", "FreeVirtualMemory", "ProtectVirtualMemory",
+                     "QueryVirtualMemory", "QueryObject", "SetInformationObject", "DuplicateObject",
+                     "CreateThreadEx", "SuspendThread", "TerminateThread",
+                     "QuerySystemInformation", "QuerySystemInformationEx",
+                     "QueryInformationProcess", "QueryInformationThread",
+                     "SetInformationProcess", "SetInformationThread"):
             add("ntdll.dll", prefix + name, "limited")
-    for name in ("NtQueryInformationProcess", "NtQueryInformationThread", "ZwQueryInformationThread",
-                 "RtlRegisterWait", "TpAllocWait", "RtlQueueWorkItem", "TpAllocWork", "TpSimpleTryPost",
-                 "TpAllocTimer"):
+    for name in ("RtlRegisterWait", "TpAllocWait", "RtlQueueWorkItem", "TpAllocWork", "TpSimpleTryPost",
+                 "TpAllocTimer", "RtlCreateUserThread", "RtlCreateEnvironmentEx",
+                 "RtlDosSearchPath_Ustr", "RtlDosPathNameToRelativeNtPathName_U",
+                 "RtlDosPathNameToRelativeNtPathName_U_WithStatus"):
         add("ntdll.dll", name, "limited")
     add("advapi32.dll", "LookupAccountSidW", "limited")
 

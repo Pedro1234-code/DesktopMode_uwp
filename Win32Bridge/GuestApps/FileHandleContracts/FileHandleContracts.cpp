@@ -5,6 +5,7 @@
 #include <psapi.h>
 #include <array>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <cwchar>
 #include <cstdio>
@@ -190,6 +191,51 @@ int CheckSuspendedThread()
     REQUIRE(WaitForSingleObject(thread.value, 15000) == WAIT_OBJECT_0);
     if (result) return result;
     REQUIRE(CheckChildExitCode(thread.value, false, 62, L"Thread resumed after creation"));
+
+    using NativeCreate = LONG (NTAPI*)(HANDLE*, DWORD, const void*, HANDLE, LPTHREAD_START_ROUTINE,
+        void*, ULONG, SIZE_T, SIZE_T, SIZE_T, const void*);
+    using NativeSuspend = LONG (NTAPI*)(HANDLE, ULONG*);
+    using NativeTerminate = LONG (NTAPI*)(HANDLE, LONG);
+    struct ClientId { HANDLE process, thread; };
+    using RtlCreate = LONG (NTAPI*)(HANDLE, void*, BOOLEAN, ULONG, SIZE_T, SIZE_T,
+        LPTHREAD_START_ROUTINE, void*, HANDLE*, ClientId*);
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto create = reinterpret_cast<NativeCreate>(GetProcAddress(ntdll, "NtCreateThreadEx"));
+    const auto suspend = reinterpret_cast<NativeSuspend>(GetProcAddress(ntdll, "ZwSuspendThread"));
+    const auto terminate = reinterpret_cast<NativeTerminate>(GetProcAddress(ntdll, "NtTerminateThread"));
+    const auto createUser = reinterpret_cast<RtlCreate>(GetProcAddress(ntdll, "RtlCreateUserThread"));
+    REQUIRE(create && suspend && terminate && createUser);
+    struct ClientIdAttribute
+    {
+        SIZE_T total;
+        ULONG_PTR kind;
+        SIZE_T size;
+        void* value;
+        SIZE_T* returned;
+    };
+    ClientId client{};
+    const ClientIdAttribute attribute{sizeof(ClientIdAttribute), 0x10003, sizeof(client), &client, nullptr};
+    const HANDLE process = GetCurrentProcess();
+    Handle created;
+    REQUIRE(create(&created.value, THREAD_SUSPEND_RESUME | THREAD_QUERY_INFORMATION | THREAD_TERMINATE |
+        SYNCHRONIZE, nullptr, process, SuspendedThreadEntry, gate.value, 1, 0, 0, 0, &attribute) == 0);
+    const bool identity = reinterpret_cast<ULONG_PTR>(client.process) == GetCurrentProcessId() &&
+        reinterpret_cast<ULONG_PTR>(client.thread) == GetThreadId(created.value);
+    ULONG previous = 0;
+    const bool suspended = suspend(created.value, &previous) == 0 && previous == 1;
+    const DWORD firstResume = ResumeThread(created.value);
+    if (firstResume == 2) REQUIRE(ResumeThread(created.value) == 1);
+    REQUIRE(WaitForSingleObject(created.value, 15000) == WAIT_OBJECT_0);
+    REQUIRE(identity && suspended && firstResume == 2 &&
+        CheckChildExitCode(created.value, false, 62, L"Native thread resumed after creation"));
+
+    created.Reset();
+    REQUIRE(createUser(process, nullptr, TRUE, 0, 0, 0, SuspendedThreadEntry, gate.value, &created.value, &client) == 0);
+    constexpr LONG Canceled = 73;
+    const LONG canceled = terminate(created.value, Canceled);
+    if (canceled) ResumeThread(created.value);
+    REQUIRE(WaitForSingleObject(created.value, 15000) == WAIT_OBJECT_0);
+    REQUIRE(!canceled && CheckChildExitCode(created.value, false, Canceled, L"Native thread canceled before entry"));
     return 0;
 }
 
@@ -1685,6 +1731,41 @@ int CheckFileMappings(const wchar_t* temporaryPath)
     REQUIRE(namedRead.bytes && namedWrite.bytes);
     namedWrite.bytes[9] = 'M';
     REQUIRE(namedRead.bytes[9] == 'M');
+
+    using CreateSection = LONG (NTAPI*)(HANDLE*, DWORD, const void*, const LARGE_INTEGER*, ULONG, ULONG, HANDLE);
+    using MapSection = LONG (NTAPI*)(HANDLE, HANDLE, void**, ULONG_PTR, SIZE_T, LARGE_INTEGER*, SIZE_T*, ULONG, ULONG, ULONG);
+    using UnmapSection = LONG (NTAPI*)(HANDLE, void*);
+    using QuerySection = LONG (NTAPI*)(HANDLE, ULONG, void*, SIZE_T, SIZE_T*);
+    const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto createSection = reinterpret_cast<CreateSection>(GetProcAddress(ntdll, "NtCreateSection"));
+    const auto mapSection = reinterpret_cast<MapSection>(GetProcAddress(ntdll, "ZwMapViewOfSection"));
+    const auto unmapSection = reinterpret_cast<UnmapSection>(GetProcAddress(ntdll, "NtUnmapViewOfSection"));
+    const auto querySection = reinterpret_cast<QuerySection>(GetProcAddress(ntdll, "NtQuerySection"));
+    REQUIRE(createSection && mapSection && unmapSection && querySection);
+    Handle native;
+    SYSTEM_INFO system{};
+    GetSystemInfo(&system);
+    LARGE_INTEGER maximum{};
+    maximum.QuadPart = system.dwPageSize;
+    REQUIRE(createSection(&native.value, SECTION_MAP_READ | SECTION_MAP_WRITE | SECTION_QUERY,
+        nullptr, &maximum, PAGE_READWRITE, SEC_COMMIT, nullptr) == 0 && native.value);
+    struct SectionBasic { void* base; ULONG attributes; LARGE_INTEGER size; } info{};
+    SIZE_T returned = 0;
+    REQUIRE(querySection(native.value, 0, &info, sizeof(info), &returned) == 0 &&
+        (info.attributes & SEC_COMMIT) && info.size.QuadPart == maximum.QuadPart);
+    View win32View;
+    win32View.bytes = static_cast<char*>(MapViewOfFile(native.value, FILE_MAP_READ, 0, 0, 0));
+    REQUIRE(win32View.bytes);
+    void* nativeAddress = nullptr;
+    SIZE_T nativeExtent = 1;
+    const HANDLE process = GetCurrentProcess();
+    REQUIRE(mapSection(native.value, process, &nativeAddress, 0, 0, nullptr, &nativeExtent,
+        2, 0, PAGE_READWRITE) == 0 && nativeAddress);
+    const auto nativeBytes = static_cast<char*>(nativeAddress);
+    nativeBytes[0] = 'N';
+    const bool shared = win32View.bytes[0] == 'N';
+    REQUIRE(unmapSection(process, nativeBytes + 1) == 0);
+    REQUIRE(shared && nativeExtent == system.dwPageSize && win32View.bytes[0] == 'N');
     return 0;
 }
 
@@ -1752,6 +1833,146 @@ int CheckReplaceFile(const wchar_t* temporaryPath)
     REQUIRE(ReplaceFileW(missing.path, incoming.path, nullptr, 0, nullptr, nullptr));
     REQUIRE(GetFileAttributesW(missing.path) != INVALID_FILE_ATTRIBUTES &&
         GetFileAttributesW(incoming.path) == INVALID_FILE_ATTRIBUTES);
+    return 0;
+}
+
+int CheckNativeFileCreation(const wchar_t* temporaryPath)
+{
+    struct PathString { USHORT length, capacity; const wchar_t* text; };
+    struct Attributes
+    {
+        ULONG length;
+        HANDLE root;
+        const PathString* name;
+        ULONG flags;
+        void* security;
+        void* qos;
+    };
+    using NativeCreate = LONG (NTAPI*)(HANDLE*, DWORD, const Attributes*, NativeDiskStatus*,
+        const LARGE_INTEGER*, ULONG, ULONG, ULONG, ULONG, const void*, ULONG);
+    using NativeQuery = LONG (NTAPI*)(HANDLE, HANDLE, void*, void*, NativeDiskStatus*, void*, ULONG,
+        ULONG, BOOLEAN, const PathString*, BOOLEAN);
+    using NativeQueryFile = LONG (NTAPI*)(HANDLE, NativeDiskStatus*, void*, ULONG, ULONG);
+    using NativeFlush = LONG (NTAPI*)(HANDLE, NativeDiskStatus*);
+    using NativeDelete = LONG (NTAPI*)(const Attributes*);
+    const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto create = reinterpret_cast<NativeCreate>(GetProcAddress(ntdll, "NtCreateFile"));
+    const auto query = reinterpret_cast<NativeQuery>(GetProcAddress(ntdll, "ZwQueryDirectoryFile"));
+    const auto queryFile = reinterpret_cast<NativeQueryFile>(GetProcAddress(ntdll, "NtQueryInformationFile"));
+    const auto flush = reinterpret_cast<NativeFlush>(GetProcAddress(ntdll, "NtFlushBuffersFile"));
+    const auto remove = reinterpret_cast<NativeDelete>(GetProcAddress(ntdll, "ZwDeleteFile"));
+    REQUIRE(create && query && queryFile && flush && remove);
+
+    TemporaryFile unique;
+    REQUIRE(GetTempFileNameW(temporaryPath, L"ncf", 0, unique.path));
+    REQUIRE(DeleteFileW(unique.path));
+    struct DirectoryCleanup
+    {
+        const wchar_t* path;
+        std::wstring child;
+        std::wstring second;
+        ~DirectoryCleanup()
+        {
+            DeleteFileW(child.c_str());
+            DeleteFileW(second.c_str());
+            RemoveDirectoryW(path);
+        }
+    } cleanup{unique.path, std::wstring(unique.path) + L"\\Child.bin", std::wstring(unique.path) + L"\\Second.bin"};
+
+    constexpr ULONG FileCreate = 2, FileOpenIf = 3, FileOverwrite = 4;
+    constexpr ULONG DirectoryFile = 1, NonDirectoryFile = 0x40, SynchronousNonAlert = 0x20;
+    constexpr DWORD ShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    const std::wstring nativePath = std::wstring(L"\\??\\") + unique.path;
+    const auto bytes = static_cast<USHORT>(nativePath.size() * sizeof(wchar_t));
+    const PathString directoryName{bytes, bytes, nativePath.c_str()};
+    const Attributes directoryAttributes{sizeof(Attributes), nullptr, &directoryName, 0x40, nullptr, nullptr};
+    NativeDiskStatus io{};
+    Handle directory;
+    REQUIRE(create(&directory.value, FILE_TRAVERSE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &directoryAttributes,
+        &io, nullptr, FILE_ATTRIBUTE_NORMAL, ShareAll, FileCreate, DirectoryFile | SynchronousNonAlert, nullptr, 0) == 0);
+    REQUIRE(io.information == 2);
+
+    constexpr wchar_t child[] = L"Child.bin";
+    constexpr USHORT ChildBytes = sizeof(child) - sizeof(wchar_t);
+    const PathString childName{ChildBytes, ChildBytes, child};
+    const Attributes childAttributes{sizeof(Attributes), directory.value, &childName, 0x40, nullptr, nullptr};
+    Handle file;
+    const auto openChild = [&](ULONG disposition)
+    {
+        return create(&file.value, GENERIC_READ | GENERIC_WRITE | SYNCHRONIZE, &childAttributes, &io, nullptr,
+            FILE_ATTRIBUTE_NORMAL, ShareAll, disposition, NonDirectoryFile | SynchronousNonAlert, nullptr, 0);
+    };
+    REQUIRE(openChild(FileOpenIf) == 0 && io.information == 2);
+    const BYTE marker = 0x59;
+    DWORD bytesWritten = 0;
+    REQUIRE(WriteFile(file.value, &marker, sizeof(marker), &bytesWritten, nullptr) && bytesWritten == sizeof(marker));
+    REQUIRE(flush(file.value, &io) == 0 && io.information == 0);
+    constexpr ULONG FileNameInformation = 9;
+    struct NameInfo { ULONG bytes; wchar_t name[MAX_PATH]; } fileName{};
+    REQUIRE(queryFile(file.value, &io, &fileName, sizeof(fileName), FileNameInformation) == 0);
+    REQUIRE(fileName.bytes >= ChildBytes && fileName.bytes <= sizeof(fileName.name) &&
+        fileName.bytes % sizeof(wchar_t) == 0);
+    const std::wstring_view resolvedName(fileName.name, fileName.bytes / sizeof(wchar_t));
+    REQUIRE(resolvedName.substr(resolvedName.size() - (ARRAYSIZE(child) - 1)) == child);
+    constexpr ULONG FileAccessInformation = 8;
+    ULONG granted = 0;
+    REQUIRE(queryFile(file.value, &io, &granted, sizeof(granted), FileAccessInformation) == 0 &&
+        (granted & (FILE_READ_DATA | FILE_WRITE_DATA)) == (FILE_READ_DATA | FILE_WRITE_DATA));
+    file.Reset();
+    REQUIRE(openChild(FileOpenIf) == 0 && io.information == 1);
+    LARGE_INTEGER size{};
+    REQUIRE(GetFileSizeEx(file.value, &size) && size.QuadPart == 1);
+    file.Reset();
+    REQUIRE(openChild(FileOverwrite) == 0 && io.information == 3);
+    REQUIRE(GetFileSizeEx(file.value, &size) && size.QuadPart == 0);
+    Handle second;
+    second.value = CreateFileW(cleanup.second.c_str(), GENERIC_WRITE, ShareAll, nullptr, CREATE_NEW, 0, nullptr);
+    REQUIRE(second.value != INVALID_HANDLE_VALUE);
+
+    constexpr ULONG FileNamesInformation = 12;
+    constexpr wchar_t filter[] = L"*.bin";
+    const PathString expression{10, 10, filter};
+    alignas(8) BYTE packed[512]{};
+    const auto read = [&](HANDLE from, BOOLEAN single, const PathString* pattern, BOOLEAN restart)
+    {
+        return query(from, nullptr, nullptr, nullptr, &io, packed, sizeof(packed),
+            FileNamesInformation, single, pattern, restart);
+    };
+    const auto validEntry = [&](size_t offset)
+    {
+        ULONG header[3]{};
+        if (io.information > sizeof(packed) || offset > io.information ||
+            io.information - offset < sizeof(header)) return false;
+        memcpy(header, packed + offset, sizeof(header));
+        if (!header[2] || header[2] % sizeof(wchar_t) ||
+            header[2] > io.information - offset - sizeof(header)) return false;
+        const std::wstring_view name(reinterpret_cast<const wchar_t*>(packed + offset + sizeof(header)),
+            header[2] / sizeof(wchar_t));
+        return name == L"Child.bin" || name == L"Second.bin";
+    };
+    Handle duplicate;
+    REQUIRE(DuplicateHandle(GetCurrentProcess(), directory.value, GetCurrentProcess(), &duplicate.value,
+        0, FALSE, DUPLICATE_SAME_ACCESS));
+    REQUIRE(read(directory.value, TRUE, &expression, FALSE) == 0 && validEntry(0));
+    REQUIRE(read(duplicate.value, TRUE, nullptr, FALSE) == 0 && validEntry(0));
+    REQUIRE(read(directory.value, TRUE, nullptr, FALSE) == static_cast<LONG>(0x80000006u));
+    const PathString ignored{2, 2, L"x"};
+    REQUIRE(read(duplicate.value, FALSE, &ignored, TRUE) == 0 && validEntry(0));
+    ULONG stride = 0;
+    memcpy(&stride, packed, sizeof(stride));
+    REQUIRE(stride && stride % 4 == 0 && validEntry(stride));
+    ULONG last = 1;
+    memcpy(&last, packed + stride, sizeof(last));
+    REQUIRE(last == 0);
+
+    second.Reset();
+    second.value = CreateFileW(cleanup.second.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(second.value != INVALID_HANDLE_VALUE);
+    const PathString secondName{20, 20, L"Second.bin"};
+    const Attributes secondAttributes{sizeof(Attributes), directory.value, &secondName, 0x40, nullptr, nullptr};
+    REQUIRE(remove(&secondAttributes) == static_cast<LONG>(0xc0000043u));
+    second.Reset();
+    REQUIRE(remove(&secondAttributes) == 0 && GetFileAttributesW(cleanup.second.c_str()) == INVALID_FILE_ATTRIBUTES);
     return 0;
 }
 
@@ -2526,6 +2747,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
             {L"Full suite incl. child process", [](HWND) { return RunFileContracts(nullptr); }},
             {L"File metadata / EOF / disposition", FileCase<CheckFileInformationUpdates>},
             {L"File timestamps and DOS dates", FileCase<CheckFileTimestamps>},
+            {L"Native create and overwrite", FileCase<CheckNativeFileCreation>},
             {L"Overlapped file I/O", FileCase<CheckOverlappedDiskIo>},
             {L"I/O completion ports", FileCase<CheckIoCompletionPorts>},
             {L"Native I/O completion", FileCase<CheckNativeIoCompletion>},

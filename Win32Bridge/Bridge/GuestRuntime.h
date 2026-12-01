@@ -97,7 +97,7 @@ namespace Bridge
             LPVOID parameter,
             DWORD creationFlags,
             LPDWORD threadId,
-            DWORD* win32Error, bool inheritHandle = false);
+            DWORD* win32Error, bool inheritHandle = false, DWORD handleAccess = THREAD_ALL_ACCESS);
 
         const BYTE* ImageBase() const { return m_runtime.Base(); }
         size_t ImageSize() const { return m_runtime.Size(); }

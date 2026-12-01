@@ -886,13 +886,61 @@ bool DrawRectangle(
     return drawn;
 }
 
+const Palette& DefaultPalette()
+{
+    static const Palette palette{DefaultPaletteHandle, std::make_shared<const std::vector<PaletteEntry>>(
+        std::initializer_list<PaletteEntry>{{0, 0, 0, 0}, {128, 0, 0, 0}, {0, 128, 0, 0}, {128, 128, 0, 0},
+            {0, 0, 128, 0}, {128, 0, 128, 0}, {0, 128, 128, 0}, {192, 192, 192, 0}, {192, 220, 192, 0}, {166, 202, 240, 0},
+            {255, 251, 240, 0}, {160, 160, 164, 0}, {128, 128, 128, 0}, {255, 0, 0, 0}, {0, 255, 0, 0},
+            {255, 255, 0, 0}, {0, 0, 255, 0}, {255, 0, 255, 0}, {0, 255, 255, 0}, {255, 255, 255, 0}})};
+    return palette;
+}
+
+Color BrushPaint::Sample(int x, int y) const
+{
+    if (brush.isNull) return Transparent;
+    const auto wrap = [](int coordinate, int start, int size)
+    {
+        const int offset = static_cast<int>((static_cast<std::int64_t>(coordinate) - start) % size);
+        return offset < 0 ? offset + size : offset;
+    };
+    if (brush.pattern)
+    {
+        const auto& pattern = *brush.pattern;
+        const Color pixel = *pattern.PixelAt(wrap(x, origin.x, pattern.Width()), wrap(y, origin.y, pattern.Height()));
+        if (brush.monochrome) return MonochromeBit(pixel) ? background : text;
+        if (brush.paletteIndexed)
+        {
+            const auto& colors = palette ? *palette : *DefaultPalette().entries;
+            if (colors.empty()) return OpaqueBlack;
+            const auto& entry = colors[pixel % colors.size()];
+            return MakeColor(entry.red, entry.green, entry.blue);
+        }
+        return pixel | 0xff000000u;
+    }
+    if (brush.hatch < 0) return brush.color;
+    const int column = wrap(x, origin.x, 8), row = wrap(y, origin.y, 8);
+    bool ink = false;
+    switch (brush.hatch)
+    {
+    case 0: ink = row == 4; break;
+    case 1: ink = column == 4; break;
+    case 2: ink = column + row == 7; break;
+    case 3: ink = column == row; break;
+    case 4: ink = row == 4 || column == 4; break;
+    case 5: ink = column == row || column + row == 7; break;
+    }
+    return ink ? brush.color : (backgroundMode == BackgroundMode::Opaque ? background : Transparent);
+}
+
 bool DrawEllipse(
     Surface& surface,
     const Rect& rect,
     Color fillColor,
     Color strokeColor,
     int strokeThickness,
-    const Rect* clip)
+    const Rect* clip,
+    const BrushPaint* brush)
 {
     const Rect normalized = NormalizeRect(rect);
     const Rect output = EffectiveRect(surface, normalized, clip);
@@ -922,7 +970,7 @@ bool DrawEllipse(
         return false;
     }
 
-    const bool drawFill = Alpha(fillColor) != 0;
+    const bool drawFill = brush ? !brush->brush.isNull : Alpha(fillColor) != 0;
     const bool drawStroke = Alpha(strokeColor) != 0 && strokeThickness > 0;
     if (!drawFill && !drawStroke)
     {
@@ -960,7 +1008,7 @@ bool DrawEllipse(
 
             if (drawFill)
             {
-                BlendPixel(pixel, fillColor);
+                BlendPixel(pixel, brush ? brush->Sample(x, y) : fillColor);
                 drawn = true;
             }
 
@@ -1191,6 +1239,7 @@ void GdiContext::Reset()
     m_savedDcs.clear();
     m_dcs.clear();
     m_objects.clear();
+    for (auto& object : m_defaultObjects) object = InvalidObject;
 }
 
 bool GdiContext::HasDc(DcHandle dc) const
@@ -1216,7 +1265,7 @@ const Surface* GdiContext::GetSurface(DcHandle dc) const
     return context == nullptr ? nullptr : context->surface;
 }
 
-ObjectHandle GdiContext::CreatePen(Color color, int width)
+ObjectHandle GdiContext::CreatePen(Color color, int width, int logicalWidth, unsigned style)
 {
     if (width <= 0)
     {
@@ -1227,6 +1276,8 @@ ObjectHandle GdiContext::CreatePen(Color color, int width)
     object.kind = ObjectKind::Pen;
     object.pen.color = color;
     object.pen.width = width;
+    object.pen.logicalWidth = logicalWidth < 0 ? width : logicalWidth;
+    object.pen.style = style;
     object.pen.isNull = false;
     return AllocateObject(object);
 }
@@ -1248,6 +1299,52 @@ ObjectHandle GdiContext::CreateSolidBrush(Color color)
     return AllocateObject(object);
 }
 
+ObjectHandle GdiContext::CreatePatternBrush(BitmapHandle bitmap)
+{
+    const auto* surface = GetBitmapSurface(bitmap);
+    BitmapFormat format;
+    if (!surface || surface->Empty() || !GetBitmapFormat(bitmap, &format)) return InvalidObject;
+    try
+    {
+        return CreatePatternBrush(*surface, bitmap, format.bitsPerPixel == 1, false);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return InvalidObject;
+    }
+}
+
+ObjectHandle GdiContext::CreatePatternBrush(Surface surface, std::uintptr_t source, bool monochrome, bool dibPattern,
+    bool paletteIndexed)
+{
+    if (surface.Empty()) return InvalidObject;
+    GdiObject object;
+    object.kind = ObjectKind::Brush;
+    object.brush.patternSource = source;
+    object.brush.monochrome = monochrome;
+    object.brush.dibPattern = dibPattern;
+    object.brush.paletteIndexed = paletteIndexed;
+    try
+    {
+        object.brush.pattern = std::make_shared<Surface>(std::move(surface));
+        return AllocateObject(object);
+    }
+    catch (const std::bad_alloc&)
+    {
+        return InvalidObject;
+    }
+}
+
+ObjectHandle GdiContext::CreateHatchBrush(int hatch, Color color)
+{
+    if (hatch < 0 || hatch > 5) return InvalidObject;
+    GdiObject object;
+    object.kind = ObjectKind::Brush;
+    object.brush.hatch = hatch;
+    object.brush.color = color;
+    return AllocateObject(object);
+}
+
 ObjectHandle GdiContext::CreateNullBrush()
 {
     GdiObject object;
@@ -1264,7 +1361,7 @@ ObjectHandle GdiContext::CreateFont(const Font& font)
     return AllocateObject(object);
 }
 
-BitmapHandle GdiContext::CreateBitmap(int width, int height, Color clearColor)
+BitmapHandle GdiContext::CreateBitmap(int width, int height, Color clearColor, const BitmapFormat& format)
 {
     if (width <= 0 || height <= 0)
     {
@@ -1289,6 +1386,7 @@ BitmapHandle GdiContext::CreateBitmap(int width, int height, Color clearColor)
     GdiObject object;
     object.kind = ObjectKind::Bitmap;
     object.bitmap = bitmap;
+    object.bitmapFormat = format;
     return AllocateObject(object);
 }
 
@@ -1304,6 +1402,24 @@ bool GdiContext::GetBitmapSize(BitmapHandle bitmap, Size* size) const
     return true;
 }
 
+bool GdiContext::GetBitmapFormat(BitmapHandle bitmap, BitmapFormat* format) const
+{
+    const auto found = m_objects.find(bitmap);
+    if (!format || found == m_objects.end() || found->second.kind != ObjectKind::Bitmap) return false;
+    *format = found->second.bitmapFormat;
+    return true;
+}
+
+bool GdiContext::SetBitmapDimensions(BitmapHandle bitmap, Size dimensions, Size* previous)
+{
+    const auto found = m_objects.find(bitmap);
+    if (found == m_objects.end() || found->second.kind != ObjectKind::Bitmap) return false;
+    auto& stored = found->second.bitmapFormat.logicalDimensions;
+    if (previous) *previous = stored;
+    stored = dimensions;
+    return true;
+}
+
 Surface* GdiContext::GetBitmapSurface(BitmapHandle bitmap)
 {
     return ResolveBitmap(bitmap);
@@ -1314,12 +1430,20 @@ const Surface* GdiContext::GetBitmapSurface(BitmapHandle bitmap) const
     return ResolveBitmap(bitmap);
 }
 
+bool GdiContext::IsStockObject(ObjectHandle object) const
+{
+    const auto found = m_objects.find(object);
+    return found != m_objects.end() && found->second.stock;
+}
+
 bool GdiContext::DeleteObject(ObjectHandle object)
 {
-    if (object == InvalidObject || m_objects.find(object) == m_objects.end())
+    const auto found = m_objects.find(object);
+    if (object == InvalidObject || found == m_objects.end())
     {
         return false;
     }
+    if (found->second.stock) return true;
 
     // Win32 does not permit deletion of an object while it is selected into a
     // DC.  In particular, deleting a selected DIB section would invalidate the
@@ -1415,6 +1539,61 @@ bool GdiContext::GetSelectedPen(DcHandle dc, Pen* pen) const
     return true;
 }
 
+bool GdiContext::GetPen(ObjectHandle object, Pen* pen) const
+{
+    const auto found = m_objects.find(object);
+    if (!pen || found == m_objects.end() || found->second.kind != ObjectKind::Pen) return false;
+    *pen = found->second.pen;
+    return true;
+}
+
+bool GdiContext::GetBrush(ObjectHandle object, Brush* brush) const
+{
+    const auto found = m_objects.find(object);
+    if (!brush || found == m_objects.end() || found->second.kind != ObjectKind::Brush) return false;
+    *brush = found->second.brush;
+    return true;
+}
+
+ObjectHandle GdiContext::GetCurrentObject(DcHandle dc, ObjectKind kind)
+{
+    const auto context = FindDc(dc);
+    if (!context) return InvalidObject;
+    ObjectHandle selected = InvalidObject;
+    switch (kind)
+    {
+    case ObjectKind::Pen: selected = context->pen; break;
+    case ObjectKind::Brush: selected = context->brush; break;
+    case ObjectKind::Font: selected = context->font; break;
+    case ObjectKind::Bitmap:
+        if (!context->isMemoryDc) return InvalidObject;
+        selected = context->bitmap;
+        break;
+    }
+    return selected != InvalidObject ? selected : GetDefaultObject(kind);
+}
+
+ObjectHandle GdiContext::GetDefaultObject(ObjectKind kind)
+{
+    auto& stock = m_defaultObjects[static_cast<size_t>(kind)];
+    if (stock != InvalidObject) return stock;
+    switch (kind)
+    {
+    case ObjectKind::Pen: stock = CreatePen(m_defaultPen.color, m_defaultPen.width, 0); break;
+    case ObjectKind::Brush: stock = CreateSolidBrush(m_defaultBrush.color); break;
+    case ObjectKind::Font: stock = CreateFont(m_defaultFont); break;
+    case ObjectKind::Bitmap:
+    {
+        BitmapFormat mono;
+        mono.bitsPerPixel = 1;
+        stock = CreateBitmap(1, 1, OpaqueBlack, mono);
+        break;
+    }
+    }
+    if (stock != InvalidObject) m_objects.find(stock)->second.stock = true;
+    return stock;
+}
+
 bool GdiContext::GetSelectedFontMetrics(DcHandle dc, FontMetrics* metrics) const
 {
     const DeviceContext* context = FindDc(dc);
@@ -1477,6 +1656,17 @@ bool GdiContext::SelectBitmap(DcHandle dc, BitmapHandle bitmap, BitmapHandle* pr
         (bitmap != InvalidObject && !IsObjectKind(bitmap, ObjectKind::Bitmap)))
     {
         return false;
+    }
+
+    if (bitmap != InvalidObject && IsStockObject(bitmap)) bitmap = InvalidObject;
+    if (bitmap != InvalidObject && bitmap != context->bitmap)
+    {
+        for (const auto& entry : m_dcs)
+            if (entry.second.bitmap == bitmap) return false;
+        // A saved DC still owns its bitmap so RestoreDC can reinstate it.
+        for (const auto& entry : m_savedDcs)
+            for (const auto& saved : entry.second)
+                if (saved.bitmap == bitmap) return false;
     }
 
     if (previous != nullptr)
@@ -1625,16 +1815,62 @@ bool GdiContext::FillRect(DcHandle dc, const Rect& rect)
         return false;
     }
 
-    const Brush& brush = ResolveBrush(context->brush);
-    if (brush.isNull)
+    BrushPaint paint;
+    GetBrushPaint(dc, &paint);
+    if (paint.brush.isNull)
     {
         return false;
     }
 
     bool drawn = false;
     for (const Rect& clip : context->clip.rectangles)
-        drawn = MiniGdi::FillRect(*context->surface, rect, brush.color, &clip) || drawn;
+    {
+        if (!paint.brush.pattern && paint.brush.hatch < 0)
+        {
+            drawn = MiniGdi::FillRect(*context->surface, rect, paint.brush.color, &clip) || drawn;
+            continue;
+        }
+        const auto target = EffectiveRect(*context->surface, NormalizeRect(rect), &clip);
+        for (int y = target.top; y < target.bottom; ++y)
+            for (int x = target.left; x < target.right; ++x)
+                BlendPixel(context->surface->PixelAt(x, y), paint.Sample(x, y));
+        drawn = !target.Empty() || drawn;
+    }
     return drawn;
+}
+
+bool GdiContext::GetBrushPaint(DcHandle dc, BrushPaint* paint) const
+{
+    const auto* context = FindDc(dc);
+    if (!context || !paint) return false;
+    *paint = {ResolveBrush(context->brush), context->brushOrigin, context->textColor,
+        context->backgroundColor, context->backgroundMode,
+        context->palette ? std::atomic_load(&context->palette->entries) : nullptr};
+    return true;
+}
+
+const Palette* GdiContext::GetPalette(DcHandle dc) const
+{
+    const auto* context = FindDc(dc);
+    if (!context) return nullptr;
+    return context->palette ? context->palette.get() : &DefaultPalette();
+}
+
+bool GdiContext::SelectPalette(DcHandle dc, const std::shared_ptr<Palette>& palette)
+{
+    const auto context = FindDc(dc);
+    if (!context) return false;
+    context->palette = palette;
+    return true;
+}
+
+bool GdiContext::SetBrushOrigin(DcHandle dc, Point origin, Point* previous)
+{
+    auto* context = FindDc(dc);
+    if (!context) return false;
+    if (previous) *previous = context->brushOrigin;
+    context->brushOrigin = origin;
+    return true;
 }
 
 bool GdiContext::Rectangle(DcHandle dc, const Rect& rect)
@@ -1647,9 +1883,10 @@ bool GdiContext::Rectangle(DcHandle dc, const Rect& rect)
 
     const Brush& brush = ResolveBrush(context->brush);
     const Pen& pen = ResolvePen(context->pen);
-    const Color fill = brush.isNull ? Transparent : brush.color;
+    const bool patterned = brush.pattern || brush.hatch >= 0;
+    const Color fill = brush.isNull || patterned ? Transparent : brush.color;
     const Color stroke = pen.isNull ? Transparent : pen.color;
-    bool drawn = false;
+    bool drawn = patterned && FillRect(dc, rect);
     for (const Rect& clip : context->clip.rectangles)
         drawn = DrawRectangle(*context->surface, rect, fill, stroke, pen.width, &clip) || drawn;
     return drawn;
@@ -1663,13 +1900,16 @@ bool GdiContext::Ellipse(DcHandle dc, const Rect& rect)
         return false;
     }
 
-    const Brush& brush = ResolveBrush(context->brush);
+    BrushPaint paint;
+    GetBrushPaint(dc, &paint);
+    const auto& brush = paint.brush;
     const Pen& pen = ResolvePen(context->pen);
     const Color fill = brush.isNull ? Transparent : brush.color;
     const Color stroke = pen.isNull ? Transparent : pen.color;
     bool drawn = false;
     for (const Rect& clip : context->clip.rectangles)
-        drawn = DrawEllipse(*context->surface, rect, fill, stroke, pen.width, &clip) || drawn;
+        drawn = DrawEllipse(*context->surface, rect, fill, stroke, pen.width, &clip,
+            brush.pattern || brush.hatch >= 0 ? &paint : nullptr) || drawn;
     return drawn;
 }
 
@@ -2119,33 +2359,31 @@ bool GdiContext::IsObjectKind(ObjectHandle object, ObjectKind kind) const
 
 ObjectHandle GdiContext::AllocateObject(const GdiObject& object)
 {
-    // Handle zero is permanently reserved as the stock-object sentinel.
-    for (std::uint64_t attempts = 0; attempts <= std::numeric_limits<ObjectHandle>::max(); ++attempts)
-    {
-        const ObjectHandle candidate = m_nextObject++;
-        if (candidate != InvalidObject && m_objects.find(candidate) == m_objects.end())
-        {
-            m_objects.emplace(candidate, object);
-            return candidate;
-        }
-    }
-
-    return InvalidObject;
+    const auto handle = AllocateHandle();
+    if (handle != InvalidObject) m_objects.emplace(handle, object);
+    return handle;
 }
 
 DcHandle GdiContext::AllocateDc(const DeviceContext& dc)
 {
-    for (std::uint64_t attempts = 0; attempts <= std::numeric_limits<DcHandle>::max(); ++attempts)
-    {
-        const DcHandle candidate = m_nextDc++;
-        if (candidate != InvalidDc && m_dcs.find(candidate) == m_dcs.end())
-        {
-            m_dcs.emplace(candidate, dc);
-            return candidate;
-        }
-    }
+    const auto handle = AllocateHandle();
+    if (handle != InvalidDc) m_dcs.emplace(handle, dc);
+    return handle;
+}
 
-    return InvalidDc;
+ObjectHandle GdiContext::AllocateHandle()
+{
+    constexpr ObjectHandle FirstHandle = 0x1000;
+    // Keep DC and object handles distinct, below the compatibility handle ranges.
+    constexpr ObjectHandle HandleLimit = 0x60000000;
+    for (ObjectHandle attempts = 0; attempts < HandleLimit - FirstHandle; ++attempts)
+    {
+        const auto candidate = m_nextHandle++;
+        if (m_nextHandle == HandleLimit) m_nextHandle = FirstHandle;
+        if (m_dcs.find(candidate) == m_dcs.end() && m_objects.find(candidate) == m_objects.end())
+            return candidate;
+    }
+    return InvalidObject;
 }
 }
 }

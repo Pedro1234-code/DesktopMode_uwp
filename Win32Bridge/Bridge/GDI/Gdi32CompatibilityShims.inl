@@ -118,10 +118,11 @@ struct GuestDcCompatibilityState final
     POINT viewportOrigin{};
     SIZE windowExtent{ 1, 1 };
     SIZE viewportExtent{ 1, 1 };
-    POINT brushOrigin{};
     int mapMode = MM_TEXT;
     int stretchMode = COLORONCOLOR;
     int rop2 = R2_COPYPEN;
+    int arcDirection = AD_COUNTERCLOCKWISE;
+    int polygonFillMode = ALTERNATE;
     UINT textAlign = TA_LEFT | TA_TOP | TA_NOUPDATECP;
     int graphicsMode = GM_COMPATIBLE;
     XFORM worldTransform{ 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
@@ -129,7 +130,6 @@ struct GuestDcCompatibilityState final
     bool pathReady = false;
     std::vector<POINT> pathPoints;
     std::vector<BYTE> pathTypes;
-    HPALETTE selectedPalette = nullptr;
     int icmMode = 1; // ICM_OFF
 };
 struct GuestSavedDcState final
@@ -142,9 +142,9 @@ std::unordered_map<ULONG_PTR, GuestDcCompatibilityState> g_dcCompatibility;
 std::unordered_map<ULONG_PTR, std::vector<GuestSavedDcState>> g_savedDcStates;
 std::unordered_map<ULONG_PTR, GuestRegion> g_regions;
 ULONG_PTR g_nextRegion = 0x6f000000;
-struct GuestPalette final { std::vector<PALETTEENTRY> entries; };
-std::unordered_map<ULONG_PTR, GuestPalette> g_palettes;
-ULONG_PTR g_nextPalette = 0x6e000000;
+static_assert(sizeof(MiniGdi::PaletteEntry) == sizeof(PALETTEENTRY), "PALETTEENTRY ABI");
+std::unordered_map<ULONG_PTR, std::shared_ptr<MiniGdi::Palette>> g_palettes;
+ULONG_PTR g_nextPalette = MiniGdi::DefaultPaletteHandle;
 struct GuestMetafile final { MiniGdi::Surface surface; RECT bounds{}; };
 struct GuestMetafileRecording final { HBITMAP bitmap = nullptr; RECT bounds{}; };
 std::unordered_map<ULONG_PTR, GuestMetafile> g_metafiles;
@@ -157,10 +157,8 @@ GuestDcCompatibilityState DcState(HDC dc)
     return g_dcCompatibility[reinterpret_cast<ULONG_PTR>(dc)];
 }
 
-void RecordPathPoint(HDC dc, POINT point, BYTE type)
+void RecordPathPoint(GuestDcCompatibilityState& state, POINT point, BYTE type)
 {
-    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
-    auto& state = g_dcCompatibility[reinterpret_cast<ULONG_PTR>(dc)];
     if (!state.pathOpen) return;
     state.pathPoints.push_back(point); state.pathTypes.push_back(type);
 }
@@ -366,7 +364,7 @@ bool RasterizePolygonRegion(
     for (int polygon = 0; polygon < polygonCount; ++polygon)
     {
         const int pointCount = polygonPointCounts[polygon];
-        if (pointCount < 2 || totalPoints > MaximumRegionPoints - static_cast<std::size_t>(pointCount))
+        if (pointCount < 2 || static_cast<std::size_t>(pointCount) > MaximumRegionPoints - totalPoints)
         {
             BridgeSetLastError(ERROR_INVALID_PARAMETER);
             return false;
@@ -565,10 +563,12 @@ BOOL WINAPI BridgeDPtoLP(HDC dc, LPPOINT points, int count)
 
 BOOL WINAPI BridgeSetBrushOrgEx(HDC dc, int x, int y, LPPOINT previous)
 {
-    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
-    auto& state = g_dcCompatibility[reinterpret_cast<ULONG_PTR>(dc)];
-    if (previous) *previous = state.brushOrigin;
-    state.brushOrigin = { x, y };
+    const auto manager = CurrentManagerOrFail();
+    MiniGdi::DcHandle handle;
+    if (!manager || !HasValidDc(manager, dc, &handle)) return FALSE;
+    MiniGdi::Point old;
+    if (!manager->Gdi().SetBrushOrigin(handle, {x, y}, &old)) return FALSE;
+    if (previous) *previous = {old.x, old.y};
     return TRUE;
 }
 
@@ -619,25 +619,270 @@ BOOL WINAPI BridgeGetBrushOrgEx(HDC dc, LPPOINT origin)
     if (!origin) { BridgeSetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     GuestWindowManager* manager = CurrentManagerOrFail();
     if (!manager || !manager->Gdi().HasDc(FromGuestDc(dc))) return FALSE;
-    *origin = DcState(dc).brushOrigin;
+    const auto manager = CurrentManagerOrFail();
+    MiniGdi::BrushPaint paint;
+    if (!manager || !manager->Gdi().GetBrushPaint(FromGuestDc(dc), &paint)) return FALSE;
+    *origin = {paint.origin.x, paint.origin.y};
     return TRUE;
 }
 
-HBITMAP WINAPI BridgeCreateBitmap(int width, int height, UINT, UINT, const void*)
+bool CopyGuestGdiBytes(void* output, const void* input, size_t count)
+{
+    if (!output || !input) return false;
+    __try { memmove(output, input, count); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+struct GuestBitmapObject
+{
+    LONG type, width, height, stride;
+    WORD planes, bitsPerPixel;
+    void* bits;
+};
+static_assert(sizeof(GuestBitmapObject) == 32, "BITMAP x64 ABI");
+
+size_t BitmapWordStride(int width, unsigned bitsPerPixel)
+{
+    return ((static_cast<size_t>(width) * bitsPerPixel + 15) / 16) * 2;
+}
+
+struct GuestBitmapCoreHeader
+{
+    DWORD size;
+    WORD width, height, planes, bitCount;
+};
+static_assert(sizeof(GuestBitmapCoreHeader) == 12, "BITMAPCOREHEADER ABI");
+
+int WINAPI BridgeGdiGetBitmapBitsSize(const void* information)
+{
+    DWORD headerSize = 0;
+    if (!CopyGuestGdiBytes(&headerSize, information, sizeof(headerSize))) return 0;
+    std::uint64_t rowBits, rows;
+    if (headerSize == sizeof(GuestBitmapCoreHeader))
+    {
+        GuestBitmapCoreHeader header{};
+        if (!CopyGuestGdiBytes(&header, information, sizeof(header))) return 0;
+        rowBits = static_cast<std::uint64_t>(header.width) * header.planes * header.bitCount;
+        rows = header.height;
+    }
+    else
+    {
+        BITMAPINFOHEADER header{};
+        if (headerSize < sizeof(header) || !CopyGuestGdiBytes(&header, information, sizeof(header))) return 0;
+        if (header.biCompression != BI_RGB && header.biCompression != BI_BITFIELDS)
+            return header.biSizeImage <= INT_MAX ? static_cast<int>(header.biSizeImage) : 0;
+        if (header.biWidth <= 0) return 0;
+        rowBits = static_cast<std::uint64_t>(header.biWidth) * header.biPlanes * header.biBitCount;
+        rows = static_cast<std::uint64_t>(std::abs(static_cast<long long>(header.biHeight)));
+    }
+    const std::uint64_t stride = ((rowBits + 31) / 32) * 4;
+    return rows && stride <= INT_MAX / rows ? static_cast<int>(stride * rows) : 0;
+}
+
+bool CanTransferBitmapBits(unsigned depth)
+{
+    return depth == 1 || depth == 16 || depth == 24 || depth == 32;
+}
+
+MiniGdi::Color ReadBitmapPixel(const BYTE* row, int x, UINT depth)
+{
+    if (depth == 1) return (row[x / 8] & (0x80u >> (x % 8))) ? MiniGdi::OpaqueWhite : MiniGdi::OpaqueBlack;
+    if (depth == 16)
+    {
+        WORD color = 0;
+        memcpy(&color, row + 2 * x, sizeof(color));
+        const auto channel = [](unsigned value) { return static_cast<BYTE>((value & 31u) * 255u / 31u); };
+        return MiniGdi::MakeColor(channel(color >> 10), channel(color >> 5), channel(color));
+    }
+    const auto* pixel = row + x * (depth / 8);
+    return MiniGdi::MakeColor(pixel[2], pixel[1], pixel[0], depth == 32 ? pixel[3] : BYTE{255});
+}
+
+void EncodeBitmapRow(const MiniGdi::Surface& surface, int y, unsigned depth, std::vector<BYTE>& row)
+{
+    std::fill(row.begin(), row.end(), BYTE{});
+    for (int x = 0; x < surface.Width(); ++x)
+    {
+        const auto color = *surface.PixelAt(x, y);
+        const unsigned red = MiniGdi::Red(color), green = MiniGdi::Green(color), blue = MiniGdi::Blue(color);
+        if (depth == 1)
+        {
+            if (MiniGdi::MonochromeBit(color))
+                row[x / 8] |= static_cast<BYTE>(0x80u >> (x % 8));
+        }
+        else if (depth == 16)
+        {
+            const auto channel = [](unsigned value) { return (value * 31u + 127u) / 255u; };
+            const auto packed = static_cast<WORD>((channel(red) << 10) | (channel(green) << 5) | channel(blue));
+            memcpy(row.data() + 2 * x, &packed, sizeof(packed));
+        }
+        else
+        {
+            auto* pixel = row.data() + 3 * x;
+            pixel[0] = static_cast<BYTE>(blue);
+            pixel[1] = static_cast<BYTE>(green);
+            pixel[2] = static_cast<BYTE>(red);
+        }
+    }
+}
+
+LONG WINAPI BridgeGetBitmapBits(HBITMAP bitmap, LONG requested, void* output)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return 0;
+    const auto object = FromGuestObject(bitmap);
+    const auto& gdi = manager->Gdi();
+    const auto* surface = gdi.GetBitmapSurface(object);
+    MiniGdi::BitmapFormat format;
+    if (!surface || !gdi.GetBitmapFormat(object, &format))
+    { BridgeSetLastError(ERROR_INVALID_HANDLE); return 0; }
+    const size_t stride = BitmapWordStride(surface->Width(), format.bitsPerPixel);
+    const size_t total = stride * surface->Height();
+    if (total > static_cast<size_t>(LONG_MAX) || (output && requested < 0))
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if (!output) return static_cast<LONG>(total);
+    const size_t count = (std::min)(total, static_cast<size_t>(requested));
+    if (!count) return 0;
+    if (!CanTransferBitmapBits(format.bitsPerPixel))
+    { BridgeSetLastError(ERROR_NOT_SUPPORTED); return 0; }
+
+    if (format.bitsPerPixel == 32)
+    {
+        if (!CopyGuestGdiBytes(output, surface->Data(), count))
+        { BridgeSetLastError(ERROR_NOACCESS); return 0; }
+        return static_cast<LONG>(count);
+    }
+    try
+    {
+        std::vector<BYTE> row(stride);
+        for (size_t offset = 0; offset < count; offset += stride)
+        {
+            EncodeBitmapRow(*surface, static_cast<int>(offset / stride), format.bitsPerPixel, row);
+            if (!CopyGuestGdiBytes(static_cast<BYTE*>(output) + offset, row.data(), (std::min)(stride, count - offset)))
+            { BridgeSetLastError(ERROR_NOACCESS); return 0; }
+        }
+    }
+    catch (const std::bad_alloc&)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    return static_cast<LONG>(count);
+}
+
+LONG WINAPI BridgeSetBitmapBits(HBITMAP bitmap, DWORD requested, const void* input)
+{
+    if (!input || !requested) return 0;
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return 0;
+    const auto object = FromGuestObject(bitmap);
+    auto& gdi = manager->Gdi();
+    auto* surface = gdi.GetBitmapSurface(object);
+    MiniGdi::BitmapFormat format;
+    if (!surface || !gdi.GetBitmapFormat(object, &format) || gdi.IsStockObject(object))
+    { BridgeSetLastError(ERROR_INVALID_HANDLE); return 0; }
+    const unsigned depth = format.bitsPerPixel;
+    if (format.dibHeight || !CanTransferBitmapBits(depth))
+    { BridgeSetLastError(ERROR_NOT_SUPPORTED); return 0; }
+    const size_t stride = BitmapWordStride(surface->Width(), depth);
+    const size_t count = (std::min)(stride * surface->Height(), static_cast<size_t>(requested));
+    if (count > static_cast<size_t>(LONG_MAX))
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    try
+    {
+        // Capture before updating the surface, including when the caller supplies only part of a row.
+        std::vector<BYTE> captured(count);
+        if (!CopyGuestGdiBytes(captured.data(), input, count))
+        { BridgeSetLastError(ERROR_NOACCESS); return 0; }
+        if (depth == 32)
+        {
+            memcpy(surface->Data(), captured.data(), count);
+            return static_cast<LONG>(count);
+        }
+        std::vector<BYTE> lastRow;
+        if (count % stride) lastRow.resize(stride);
+        for (size_t offset = 0; offset < count; offset += stride)
+        {
+            const int y = static_cast<int>(offset / stride);
+            const auto* row = captured.data() + offset;
+            const size_t copied = (std::min)(stride, count - offset);
+            if (copied != stride)
+            {
+                EncodeBitmapRow(*surface, y, depth, lastRow);
+                memcpy(lastRow.data(), row, copied);
+                row = lastRow.data();
+            }
+            const auto affected = (std::min)(static_cast<size_t>(surface->Width()), (copied * 8 + depth - 1) / depth);
+            for (size_t x = 0; x < affected; ++x)
+                *surface->PixelAt(static_cast<int>(x), y) = ReadBitmapPixel(row, static_cast<int>(x), depth);
+        }
+    }
+    catch (const std::bad_alloc&)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    return static_cast<LONG>(count);
+}
+
+HBITMAP WINAPI BridgeCreateBitmap(int width, int height, UINT planes, UINT depth, const void* pixels)
 {
     GuestWindowManager* manager = CurrentManagerOrFail();
-    if (!manager || width <= 0 || height <= 0) return nullptr;
-    const auto bitmap = manager->Gdi().CreateBitmap(width, height, MiniGdi::Transparent);
-    return bitmap == MiniGdi::InvalidObject ? nullptr : reinterpret_cast<HBITMAP>(static_cast<ULONG_PTR>(bitmap));
+    if (!manager) return nullptr;
+    if (width < 0 || height < 0) { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+    if (!width || !height) { width = height = planes = depth = 1; pixels = nullptr; }
+    if (planes != 1 || (depth != 1 && depth != 4 && depth != 8 && depth != 16 && depth != 24 && depth != 32) ||
+        (pixels && !CanTransferBitmapBits(depth)))
+    { BridgeSetLastError(ERROR_NOT_SUPPORTED); return nullptr; }
+    constexpr std::uint64_t MaximumBitmapBytes = 256ull * 1024 * 1024;
+    if (static_cast<std::uint64_t>(width) * height > MaximumBitmapBytes / sizeof(MiniGdi::Color))
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+    MiniGdi::BitmapFormat format;
+    format.bitsPerPixel = depth;
+    auto& gdi = manager->Gdi();
+    const auto bitmap = gdi.CreateBitmap(width, height, MiniGdi::Transparent, format);
+    if (bitmap == MiniGdi::InvalidObject) { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+    if (pixels)
+    {
+        try
+        {
+            const auto stride = BitmapWordStride(width, depth);
+            std::vector<BYTE> row(stride);
+            auto* surface = gdi.GetBitmapSurface(bitmap);
+            for (int y = 0; y < height; ++y)
+            {
+                if (!CopyGuestGdiBytes(row.data(), static_cast<const BYTE*>(pixels) + y * stride, stride))
+                {
+                    gdi.DeleteObject(bitmap);
+                    BridgeSetLastError(ERROR_NOACCESS);
+                    return nullptr;
+                }
+                for (int x = 0; x < width; ++x) *surface->PixelAt(x, y) = ReadBitmapPixel(row.data(), x, depth);
+            }
+        }
+        catch (const std::bad_alloc&)
+        {
+            gdi.DeleteObject(bitmap);
+            BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return nullptr;
+        }
+    }
+    BridgeSetLastError(ERROR_SUCCESS);
+    return reinterpret_cast<HBITMAP>(static_cast<ULONG_PTR>(bitmap));
+}
+
+HBITMAP WINAPI BridgeCreateBitmapIndirect(const GuestBitmapObject* input)
+{
+    GuestBitmapObject captured{};
+    if (!CopyGuestGdiBytes(&captured, input, sizeof(captured)))
+    { BridgeSetLastError(input ? ERROR_NOACCESS : ERROR_INVALID_PARAMETER); return nullptr; }
+    return BridgeCreateBitmap(captured.width, captured.height, captured.planes, captured.bitsPerPixel, captured.bits);
 }
 
 HBRUSH WINAPI BridgeCreatePatternBrush(HBITMAP bitmap)
 {
     GuestWindowManager* manager = CurrentManagerOrFail();
     if (!manager) return nullptr;
-    const MiniGdi::Surface* surface = manager->Gdi().GetBitmapSurface(FromGuestObject(bitmap));
-    const MiniGdi::Color color = surface && !surface->Empty() ? surface->Pixels().front() : MiniGdi::OpaqueWhite;
-    return reinterpret_cast<HBRUSH>(static_cast<ULONG_PTR>(manager->Gdi().CreateSolidBrush(color)));
+    const auto object = FromGuestObject(bitmap);
+    if (!manager->Gdi().GetBitmapSurface(object))
+    { BridgeSetLastError(ERROR_INVALID_HANDLE); return nullptr; }
+    const auto brush = manager->Gdi().CreatePatternBrush(object);
+    if (brush == MiniGdi::InvalidObject) BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return reinterpret_cast<HBRUSH>(ToGuestObject(brush));
 }
 
 MiniGdi::Color ApplyRasterOperation(DWORD operation, MiniGdi::Color source,
@@ -654,18 +899,123 @@ BOOL WINAPI BridgePatBlt(HDC dc, int x, int y, int width, int height, DWORD oper
         (std::min)(first.x, second.x), (std::min)(first.y, second.y),
         (std::max)(first.x, second.x), (std::max)(first.y, second.y) };
     MiniGdi::Surface* surface = manager->Gdi().GetSurface(FromGuestDc(dc));
-    MiniGdi::Brush brush{};
-    if (!surface || !manager->Gdi().GetSelectedBrush(FromGuestDc(dc), &brush)) return FALSE;
+    MiniGdi::BrushPaint paint;
+    if (!surface || !manager->Gdi().GetBrushPaint(FromGuestDc(dc), &paint)) return FALSE;
     MiniGdi::Region clip; manager->Gdi().GetClipRegion(FromGuestDc(dc), &clip);
-    for (int row = bounds.top; row < bounds.bottom; ++row)
-        for (int column = bounds.left; column < bounds.right; ++column)
+    const auto targetRegion = MiniGdi::IntersectRegion(clip, MiniGdi::RectRegion(bounds));
+    for (const auto& rectangle : targetRegion.rectangles)
+        for (int row = rectangle.top; row < rectangle.bottom; ++row)
+            for (int column = rectangle.left; column < rectangle.right; ++column)
         {
-            if (!clip.Contains({ column, row })) continue;
             MiniGdi::Color* target = surface->PixelAt(column, row);
             if (target) *target = ApplyRasterOperation(operation, MiniGdi::Transparent,
-                *target, brush.isNull ? MiniGdi::OpaqueWhite : brush.color);
+                *target, paint.Sample(column, row));
         }
     return TRUE;
+}
+
+BOOL DrawGuestRegion(HDC dc, const MiniGdi::Region& geometry, HBRUSH brush, bool invert)
+{
+    const auto manager = CurrentManagerOrFail();
+    MiniGdi::DcHandle handle;
+    if (!manager || !HasValidDc(manager, dc, &handle)) return FALSE;
+    auto& gdi = manager->Gdi();
+    MiniGdi::BrushPaint paint;
+    if (!gdi.GetBrushPaint(handle, &paint)) return FALSE;
+    if (brush && !gdi.GetBrush(FromGuestObject(brush), &paint.brush))
+    { BridgeSetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    auto* surface = gdi.GetSurface(handle);
+    if (!surface) return TRUE;
+
+    const auto state = DcState(dc);
+    MiniGdi::Region device;
+    const bool axisAligned = state.graphicsMode != GM_ADVANCED ||
+        (state.worldTransform.eM12 == 0.0f && state.worldTransform.eM21 == 0.0f);
+    if (geometry.Empty()) return TRUE;
+    if (axisAligned)
+    {
+        device.rectangles.reserve(geometry.rectangles.size());
+        for (const auto& rectangle : geometry.rectangles)
+        {
+            const auto a = LogicalToDevicePoint(state, rectangle.left, rectangle.top);
+            const auto b = LogicalToDevicePoint(state, rectangle.right, rectangle.bottom);
+            const MiniGdi::Rect mapped = MiniGdi::NormalizeRect({a.x, a.y, b.x, b.y});
+            if (!mapped.Empty()) device.rectangles.push_back(mapped);
+        }
+    }
+    else
+    {
+        std::vector<POINT> points;
+        std::vector<int> counts(geometry.rectangles.size(), 4);
+        points.reserve(geometry.rectangles.size() * 4);
+        for (const auto& rectangle : geometry.rectangles)
+        {
+            points.push_back(LogicalToDevicePoint(state, rectangle.left, rectangle.top));
+            points.push_back(LogicalToDevicePoint(state, rectangle.right, rectangle.top));
+            points.push_back(LogicalToDevicePoint(state, rectangle.right, rectangle.bottom));
+            points.push_back(LogicalToDevicePoint(state, rectangle.left, rectangle.bottom));
+        }
+        if (!RasterizePolygonRegion(points.data(), counts.data(), static_cast<int>(counts.size()), WINDING, &device))
+            return FALSE;
+    }
+    MiniGdi::Region clip;
+    if (!gdi.GetClipRegion(handle, &clip)) return FALSE;
+    const auto clipped = MiniGdi::IntersectRegion(device, clip);
+    const unsigned mix = (static_cast<unsigned>(state.rop2) - 1u) & 0xfu;
+    const DWORD operation = invert ? DSTINVERT : (((mix & 3u) * 5u + (mix >> 2) * 0x50u) << 16);
+    for (const auto& rectangle : clipped.rectangles)
+        for (int y = rectangle.top; y < rectangle.bottom; ++y)
+            for (int x = rectangle.left; x < rectangle.right; ++x)
+                if (auto* pixel = surface->PixelAt(x, y))
+                    *pixel = ApplyRasterOperation(operation, MiniGdi::Transparent, *pixel, paint.Sample(x, y));
+    return TRUE;
+}
+
+BOOL WINAPI BridgeFillRgn(HDC dc, HRGN region, HBRUSH brush)
+{
+    MiniGdi::Region geometry;
+    if (!brush || !CopyRegionHandle(region, &geometry))
+    { BridgeSetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    return DrawGuestRegion(dc, geometry, brush, false);
+}
+
+BOOL WINAPI BridgePaintRgn(HDC dc, HRGN region)
+{
+    MiniGdi::Region geometry;
+    if (!CopyRegionHandle(region, &geometry))
+    { BridgeSetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    return DrawGuestRegion(dc, geometry, nullptr, false);
+}
+
+BOOL WINAPI BridgeInvertRgn(HDC dc, HRGN region)
+{
+    MiniGdi::Region geometry;
+    if (!CopyRegionHandle(region, &geometry))
+    { BridgeSetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    return DrawGuestRegion(dc, geometry, nullptr, true);
+}
+
+BOOL WINAPI BridgeFrameRgn(HDC dc, HRGN region, HBRUSH brush, int width, int height)
+{
+    MiniGdi::Region geometry;
+    if (!brush || !CopyRegionHandle(region, &geometry) || geometry.Empty())
+    { BridgeSetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    const long long dx = std::abs(static_cast<long long>(width));
+    const long long dy = std::abs(static_cast<long long>(height));
+    constexpr long long CoordinateLimit = (1ll << 26) - 1;
+    if (dx > CoordinateLimit || dy > CoordinateLimit)
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    MiniGdi::Region interior = geometry;
+    for (const long long x : {-dx, dx})
+        for (const long long y : {-dy, dy})
+        {
+            MiniGdi::Region offset = geometry;
+            for (auto& rectangle : offset.rectangles)
+                rectangle = {SaturateToLong(rectangle.left + x), SaturateToLong(rectangle.top + y),
+                    SaturateToLong(rectangle.right + x), SaturateToLong(rectangle.bottom + y)};
+            interior = MiniGdi::IntersectRegion(interior, offset);
+        }
+    return DrawGuestRegion(dc, MiniGdi::SubtractRegion(geometry, interior), brush, false);
 }
 
 HRGN WINAPI BridgeCreateRectRgn(int left, int top, int right, int bottom)
@@ -1151,9 +1501,16 @@ BOOL WINAPI BridgeRectVisible(HDC dc, const RECT* rect)
 BOOL WINAPI BridgePolyline(HDC dc, const POINT* points, int count)
 {
     if (!points || count < 2) return FALSE;
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    auto& gdi = manager->Gdi();
+    const auto handle = FromGuestDc(dc);
+    MiniGdi::Point previous{};
+    if (!gdi.GetCurrentPosition(handle, &previous)) return FALSE;
     BOOL result = BridgeMoveToEx(dc, points[0].x, points[0].y, nullptr);
     for (int index = 1; result && index < count; ++index)
         result = BridgeLineTo(dc, points[index].x, points[index].y);
+    gdi.MoveTo(handle, previous);
     return result;
 }
 
@@ -1175,15 +1532,17 @@ BOOL WINAPI BridgePolygon(HDC dc, const POINT* points, int count)
 
 BOOL WINAPI BridgePolyPolygon(HDC dc, const POINT* points, const INT* counts, int polygonCount)
 {
-    if (!points || !counts || polygonCount <= 0 || !BridgeBeginPath(dc)) return FALSE;
+    if (!points || !counts || polygonCount <= 0) return FALSE;
+    const bool existingPath = DcState(dc).pathOpen;
+    if (!existingPath && !BridgeBeginPath(dc)) return FALSE;
     size_t offset = 0;
     for (int polygon = 0; polygon < polygonCount; ++polygon)
     {
         if (counts[polygon] < 2 || !BridgePolyline(dc, points + offset, counts[polygon]) || !BridgeCloseFigure(dc))
-        { BridgeAbortPath(dc); return FALSE; }
+        { if (!existingPath) BridgeAbortPath(dc); return FALSE; }
         offset += static_cast<size_t>(counts[polygon]);
     }
-    return BridgeEndPath(dc) && BridgeStrokeAndFillPath(dc);
+    return existingPath || (BridgeEndPath(dc) && BridgeStrokeAndFillPath(dc));
 }
 
 BOOL WINAPI BridgePolyPolyline(HDC dc, const POINT* points, const DWORD* counts, DWORD lineCount)
@@ -1230,55 +1589,141 @@ BOOL WINAPI BridgePolyBezierTo(HDC dc, const POINT* points, DWORD count)
     return DrawBezierSegments(dc, current, points, count);
 }
 
-std::vector<POINT> ArcPoints(int left, int top, int right, int bottom,
-    int startX, int startY, int endX, int endY)
+int WINAPI BridgeGetArcDirection(HDC dc)
 {
-    std::vector<POINT> result; const double cx = (left + right) / 2.0, cy = (top + bottom) / 2.0;
-    const double rx = std::abs(right - left) / 2.0, ry = std::abs(bottom - top) / 2.0;
-    if (rx <= 0 || ry <= 0) return result;
-    double first = std::atan2((startY - cy) / ry, (startX - cx) / rx);
-    double last = std::atan2((endY - cy) / ry, (endX - cx) / rx);
-    while (last <= first) last += 6.2831853071795864769;
-    const int steps = (std::max)(8, static_cast<int>(std::ceil((last - first) * (std::max)(rx, ry) / 4.0)));
-    result.reserve(steps + 1);
+    const auto manager = CurrentManagerOrFail();
+    if (!manager || !HasValidDc(manager, dc, nullptr)) return 0;
+    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
+    return g_dcCompatibility[reinterpret_cast<ULONG_PTR>(dc)].arcDirection;
+}
+
+int WINAPI BridgeGetPolyFillMode(HDC dc)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager || !HasValidDc(manager, dc, nullptr)) return 0;
+    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
+    return g_dcCompatibility[reinterpret_cast<ULONG_PTR>(dc)].polygonFillMode;
+}
+
+int WINAPI BridgeSetPolyFillMode(HDC dc, int mode)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager || !HasValidDc(manager, dc, nullptr)) return 0;
+    if (mode != ALTERNATE && mode != WINDING)
+    {
+        BridgeSetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
+    auto& state = g_dcCompatibility[reinterpret_cast<ULONG_PTR>(dc)];
+    const int previous = state.polygonFillMode;
+    state.polygonFillMode = mode;
+    return previous;
+}
+
+int WINAPI BridgeSetArcDirection(HDC dc, int direction)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager || !HasValidDc(manager, dc, nullptr)) return 0;
+    if (direction != AD_CLOCKWISE && direction != AD_COUNTERCLOCKWISE)
+    {
+        BridgeSetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
+    auto& state = g_dcCompatibility[reinterpret_cast<ULONG_PTR>(dc)];
+    const int previous = state.arcDirection;
+    state.arcDirection = direction;
+    return previous;
+}
+
+constexpr double ArcPi = 3.14159265358979323846;
+
+void AppendEllipseArc(std::vector<POINT>& result, double cx, double cy, double rx, double ry,
+    double first, double sweep)
+{
+    // Keep the chord close to the ellipse, with an upper bound on work for very large bounds.
+    const double density = (std::max)(4.0, std::sqrt((std::max)(rx, ry)));
+    const int steps = static_cast<int>((std::max)(1.0, (std::min)(16384.0, std::ceil(std::abs(sweep) * density))));
+    const auto coordinate = [](double value)
+    {
+        return static_cast<LONG>(std::llround((std::max)(static_cast<double>(LONG_MIN),
+            (std::min)(static_cast<double>(LONG_MAX), value))));
+    };
+    result.reserve(result.size() + steps + 1);
     for (int index = 0; index <= steps; ++index)
     {
-        const double angle = first + (last - first) * index / steps;
-        result.push_back({ static_cast<LONG>(std::llround(cx + std::cos(angle) * rx)),
-            static_cast<LONG>(std::llround(cy + std::sin(angle) * ry)) });
+        const double angle = first + sweep * index / steps;
+        result.push_back({coordinate(cx + std::cos(angle) * rx), coordinate(cy + std::sin(angle) * ry)});
     }
+}
+
+std::vector<POINT> ArcPoints(HDC dc, int left, int top, int right, int bottom,
+    int startX, int startY, int endX, int endY)
+{
+    std::vector<POINT> result;
+    const double cx = (static_cast<double>(left) + right) / 2.0;
+    const double cy = (static_cast<double>(top) + bottom) / 2.0;
+    const double rx = std::abs(static_cast<double>(right) - left) / 2.0;
+    const double ry = std::abs(static_cast<double>(bottom) - top) / 2.0;
+    const int direction = BridgeGetArcDirection(dc);
+    if (!direction || rx <= 0 || ry <= 0) return result;
+    const double first = std::atan2((startY - cy) / ry, (startX - cx) / rx);
+    const double last = std::atan2((endY - cy) / ry, (endX - cx) / rx);
+    double sweep = std::fmod(last - first, 2.0 * ArcPi);
+    if (direction == AD_CLOCKWISE && sweep <= 0) sweep += 2.0 * ArcPi;
+    if (direction == AD_COUNTERCLOCKWISE && sweep >= 0) sweep -= 2.0 * ArcPi;
+    AppendEllipseArc(result, cx, cy, rx, ry, first, sweep);
     return result;
 }
 
 BOOL WINAPI BridgeArc(HDC dc, int left, int top, int right, int bottom,
     int startX, int startY, int endX, int endY)
 {
-    const auto points = ArcPoints(left, top, right, bottom, startX, startY, endX, endY);
+    const auto points = ArcPoints(dc, left, top, right, bottom, startX, startY, endX, endY);
     return points.size() >= 2 ? BridgePolyline(dc, points.data(), static_cast<int>(points.size())) : FALSE;
 }
 
 BOOL WINAPI BridgeArcTo(HDC dc, int left, int top, int right, int bottom,
     int startX, int startY, int endX, int endY)
 {
-    const auto points = ArcPoints(left, top, right, bottom, startX, startY, endX, endY);
-    if (points.size() < 2 || !BridgeLineTo(dc, points.front().x, points.front().y)) return FALSE;
-    for (size_t index = 1; index < points.size(); ++index)
-        if (!BridgeLineTo(dc, points[index].x, points[index].y)) return FALSE;
+    const auto points = ArcPoints(dc, left, top, right, bottom, startX, startY, endX, endY);
+    if (points.empty()) return FALSE;
+    for (const auto& point : points)
+        if (!BridgeLineTo(dc, point.x, point.y)) return FALSE;
+    return TRUE;
+}
+
+BOOL WINAPI BridgeAngleArc(HDC dc, int x, int y, DWORD radius, FLOAT start, FLOAT sweep)
+{
+    if (!radius || radius > static_cast<DWORD>(INT_MAX) || !std::isfinite(start) || !std::isfinite(sweep))
+    {
+        BridgeSetLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    std::vector<POINT> points;
+    const double revolution = std::fmod(static_cast<double>(sweep), 360.0);
+    const double drawnSweep = std::abs(sweep) >= 360.0 ? std::copysign(360.0, sweep) + revolution : revolution;
+    AppendEllipseArc(points, x, y, radius, radius, -std::fmod(start, 360.0) * ArcPi / 180.0,
+        -drawnSweep * ArcPi / 180.0);
+    for (const auto& point : points)
+        if (!BridgeLineTo(dc, point.x, point.y)) return FALSE;
     return TRUE;
 }
 
 BOOL WINAPI BridgePie(HDC dc, int left, int top, int right, int bottom,
     int startX, int startY, int endX, int endY)
 {
-    auto points = ArcPoints(left, top, right, bottom, startX, startY, endX, endY);
-    points.push_back({ (left + right) / 2, (top + bottom) / 2 });
+    auto points = ArcPoints(dc, left, top, right, bottom, startX, startY, endX, endY);
+    points.push_back({static_cast<LONG>((static_cast<long long>(left) + right) / 2),
+        static_cast<LONG>((static_cast<long long>(top) + bottom) / 2)});
     return points.size() >= 4 ? BridgePolygon(dc, points.data(), static_cast<int>(points.size())) : FALSE;
 }
 
 BOOL WINAPI BridgeChord(HDC dc, int left, int top, int right, int bottom,
     int startX, int startY, int endX, int endY)
 {
-    const auto points = ArcPoints(left, top, right, bottom, startX, startY, endX, endY);
+    const auto points = ArcPoints(dc, left, top, right, bottom, startX, startY, endX, endY);
     return points.size() >= 3 ? BridgePolygon(dc, points.data(), static_cast<int>(points.size())) : FALSE;
 }
 
@@ -1316,9 +1761,10 @@ BOOL WINAPI BridgeCloseFigure(HDC dc)
     state.pathTypes.back() |= PT_CLOSEFIGURE; return TRUE;
 }
 
-MiniGdi::Region PathRegion(const GuestDcCompatibilityState& state)
+bool RasterizePathRegion(const GuestDcCompatibilityState& state, MiniGdi::Region* region)
 {
-    MiniGdi::Region result;
+    std::vector<POINT> points;
+    std::vector<int> counts;
     size_t begin = 0;
     while (begin < state.pathPoints.size())
     {
@@ -1326,30 +1772,31 @@ MiniGdi::Region PathRegion(const GuestDcCompatibilityState& state)
         while (end < state.pathPoints.size() && (state.pathTypes[end] & ~PT_CLOSEFIGURE) != PT_MOVETO) ++end;
         if (end - begin >= 3)
         {
-            int top = state.pathPoints[begin].y, bottom = top;
-            for (size_t index = begin + 1; index < end; ++index)
-            {
-                top = state.pathPoints[index].y < top ? state.pathPoints[index].y : top;
-                bottom = state.pathPoints[index].y > bottom ? state.pathPoints[index].y : bottom;
-            }
-            for (int y = top; y < bottom; ++y)
-            {
-                std::vector<int> crossings;
-                for (size_t index = begin, previous = end - 1; index < end; previous = index++)
-                {
-                    const POINT& a = state.pathPoints[previous]; const POINT& b = state.pathPoints[index];
-                    if ((a.y <= y && b.y > y) || (b.y <= y && a.y > y))
-                        crossings.push_back(a.x + static_cast<int>((static_cast<long long>(y - a.y) * (b.x - a.x)) / (b.y - a.y)));
-                }
-                std::sort(crossings.begin(), crossings.end());
-                for (size_t index = 1; index < crossings.size(); index += 2)
-                    if (crossings[index - 1] < crossings[index])
-                        result.rectangles.push_back({ crossings[index - 1], y, crossings[index], y + 1 });
-            }
+            points.insert(points.end(), state.pathPoints.begin() + begin, state.pathPoints.begin() + end);
+            counts.push_back(static_cast<int>(end - begin));
         }
         begin = end;
     }
-    return result;
+    if (counts.empty()) return true;
+    return RasterizePolygonRegion(points.data(), counts.data(), static_cast<int>(counts.size()),
+        state.polygonFillMode, region);
+}
+
+HRGN WINAPI BridgePathToRegion(HDC dc)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager || !HasValidDc(manager, dc, nullptr)) return nullptr;
+    const auto state = DcState(dc);
+    if (!state.pathReady || state.pathPoints.empty())
+    {
+        BridgeSetLastError(ERROR_CAN_NOT_COMPLETE);
+        return nullptr;
+    }
+    MiniGdi::Region geometry;
+    if (!RasterizePathRegion(state, &geometry)) return nullptr;
+    const auto region = StoreRegion(geometry);
+    if (region) BridgeAbortPath(dc);
+    return region;
 }
 
 BOOL PaintCurrentPath(HDC dc, bool fill, bool stroke)
@@ -1365,8 +1812,10 @@ BOOL PaintCurrentPath(HDC dc, bool fill, bool stroke)
     manager->Gdi().GetSelectedPen(FromGuestDc(dc), &pen);
     if (fill && !brush.isNull)
     {
-        MiniGdi::Region painted = MiniGdi::IntersectRegion(PathRegion(state), clip);
-        for (const auto& rectangle : painted.rectangles) MiniGdi::FillRect(*surface, rectangle, brush.color, nullptr);
+        MiniGdi::Region geometry;
+        if (!RasterizePathRegion(state, &geometry)) return FALSE;
+        MiniGdi::Region painted = MiniGdi::IntersectRegion(geometry, clip);
+        for (const auto& rectangle : painted.rectangles) manager->Gdi().FillRect(FromGuestDc(dc), rectangle);
     }
     if (stroke && !pen.isNull)
     {
@@ -1408,7 +1857,8 @@ BOOL WINAPI BridgeSelectClipPath(HDC dc, int mode)
     GuestWindowManager* manager = CurrentManagerOrFail(); const auto state = DcState(dc);
     if (!manager || !state.pathReady) return FALSE;
     MiniGdi::Region existing; manager->Gdi().GetClipRegion(FromGuestDc(dc), &existing);
-    MiniGdi::Region path = PathRegion(state), result;
+    MiniGdi::Region path, result;
+    if (!RasterizePathRegion(state, &path)) return FALSE;
     if (mode == RGN_COPY) result = path;
     else if (mode == RGN_AND) result = MiniGdi::IntersectRegion(existing, path);
     else if (mode == RGN_OR) result = MiniGdi::UnionRegion(existing, path);
@@ -1418,15 +1868,32 @@ BOOL WINAPI BridgeSelectClipPath(HDC dc, int mode)
     BridgeAbortPath(dc); return manager->Gdi().SetClipRegion(FromGuestDc(dc), result);
 }
 
-BOOL WINAPI BridgeRoundRect(HDC dc, int left, int top, int right, int bottom, int, int)
+BOOL WINAPI BridgeRoundRect(HDC dc, int left, int top, int right, int bottom, int width, int height)
 {
-    // MiniGDI's antialiased ellipse/rectangle primitives share the same
-    // selected pen and brush. Until path geometry is added, a zero-radius
-    // compatible rectangle preserves bounds, clipping and object selection.
-    return BridgeRectangle(dc, left, top, right, bottom);
+    if (left > right) std::swap(left, right);
+    if (top > bottom) std::swap(top, bottom);
+    const double rx = (std::min)(std::abs(static_cast<double>(width)), static_cast<double>(right) - left) / 2.0;
+    const double ry = (std::min)(std::abs(static_cast<double>(height)), static_cast<double>(bottom) - top) / 2.0;
+    if (rx == 0.0 || ry == 0.0) return BridgeRectangle(dc, left, top, right, bottom);
+    std::vector<POINT> points;
+    AppendEllipseArc(points, right - rx, top + ry, rx, ry, -ArcPi / 2.0, ArcPi / 2.0);
+    AppendEllipseArc(points, right - rx, bottom - ry, rx, ry, 0.0, ArcPi / 2.0);
+    AppendEllipseArc(points, left + rx, bottom - ry, rx, ry, ArcPi / 2.0, ArcPi / 2.0);
+    AppendEllipseArc(points, left + rx, top + ry, rx, ry, ArcPi, ArcPi / 2.0);
+    if (BridgeGetArcDirection(dc) == AD_COUNTERCLOCKWISE) std::reverse(points.begin() + 1, points.end());
+    return BridgePolygon(dc, points.data(), static_cast<int>(points.size()));
 }
 
-HBRUSH WINAPI BridgeCreateHatchBrush(int, COLORREF color) { return BridgeCreateSolidBrush(color); }
+HBRUSH WINAPI BridgeCreateHatchBrush(int hatch, COLORREF color)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return nullptr;
+    if (hatch < 0 || hatch > 5)
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+    const auto brush = manager->Gdi().CreateHatchBrush(hatch, ColorFromColorRef(color));
+    if (brush == MiniGdi::InvalidObject) BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return reinterpret_cast<HBRUSH>(ToGuestObject(brush));
+}
 
 struct GuestLogBrush { UINT style; COLORREF color; ULONG_PTR hatch; };
 HPEN WINAPI BridgeExtCreatePen(DWORD style, DWORD width, const GuestLogBrush* brush,
@@ -1621,6 +2088,7 @@ MiniGdi::Color ApplyRasterOperation(
     MiniGdi::Color pattern)
 {
     const BYTE rop = static_cast<BYTE>((operation >> 16) & 0xffu);
+    if (!MiniGdi::Alpha(pattern) && ((rop ^ (rop >> 4)) & 0x0fu)) return destination;
     const DWORD s = source & 0x00ffffffu;
     const DWORD d = destination & 0x00ffffffu;
     const DWORD p = pattern & 0x00ffffffu;
@@ -1636,11 +2104,12 @@ MiniGdi::Color ApplyRasterOperation(
     return (result & 0x00ffffffu) | 0xff000000u;
 }
 
-MiniGdi::Color SelectedPatternColor(GuestWindowManager* manager, HDC dc)
+bool IsMonochromeBitmapDc(MiniGdi::GdiContext& gdi, MiniGdi::DcHandle dc)
 {
-    MiniGdi::Brush brush{};
-    return manager && manager->Gdi().GetSelectedBrush(FromGuestDc(dc), &brush) && !brush.isNull
-        ? brush.color : MiniGdi::OpaqueWhite;
+    MiniGdi::BitmapFormat format;
+    return gdi.IsMemoryDc(dc) &&
+        gdi.GetBitmapFormat(gdi.GetCurrentObject(dc, MiniGdi::ObjectKind::Bitmap), &format) &&
+        format.bitsPerPixel == 1;
 }
 
 BOOL WINAPI BridgeStretchBlt(HDC destination, int x, int y, int width, int height,
@@ -1649,8 +2118,11 @@ BOOL WINAPI BridgeStretchBlt(HDC destination, int x, int y, int width, int heigh
     if (width == 0 || height == 0 || sourceWidth == 0 || sourceHeight == 0) return TRUE;
     GuestWindowManager* manager = CurrentManagerOrFail();
     if (!manager) return FALSE;
-    MiniGdi::Surface* output = manager->Gdi().GetSurface(FromGuestDc(destination));
-    const MiniGdi::Surface* input = manager->Gdi().GetSurface(FromGuestDc(source));
+    auto& gdi = manager->Gdi();
+    const auto destinationDc = FromGuestDc(destination);
+    const auto sourceDc = FromGuestDc(source);
+    MiniGdi::Surface* output = gdi.GetSurface(destinationDc);
+    const MiniGdi::Surface* input = gdi.GetSurface(sourceDc);
     if (!output || !input) return FALSE;
     const auto destinationState = DcState(destination);
     const auto sourceState = DcState(source);
@@ -1674,8 +2146,19 @@ BOOL WINAPI BridgeStretchBlt(HDC destination, int x, int y, int width, int heigh
     sourceHeight = (std::abs)(sourceSecond.y - sourceFirst.y);
     if (width == 0 || height == 0 || sourceWidth == 0 || sourceHeight == 0) return TRUE;
     MiniGdi::Region clip;
-    manager->Gdi().GetClipRegion(FromGuestDc(destination), &clip);
-    const MiniGdi::Color pattern = SelectedPatternColor(manager, destination);
+    gdi.GetClipRegion(destinationDc, &clip);
+    const bool sourceMono = IsMonochromeBitmapDc(gdi, sourceDc);
+    const bool destinationMono = IsMonochromeBitmapDc(gdi, destinationDc);
+    const auto monochrome = [](bool white) { return white ? MiniGdi::OpaqueWhite : MiniGdi::OpaqueBlack; };
+    MiniGdi::BrushPaint paint;
+    gdi.GetBrushPaint(destinationDc, &paint);
+    MiniGdi::Color background = MiniGdi::OpaqueWhite;
+    MiniGdi::Color foreground = MiniGdi::OpaqueBlack;
+    if (sourceMono != destinationMono)
+    {
+        gdi.GetBackgroundColor(sourceMono ? destinationDc : sourceDc, &background);
+        if (sourceMono) gdi.GetTextColor(destinationDc, &foreground);
+    }
     // Sampling first is required when source and destination refer to the same
     // surface and their rectangles overlap.  GDI blits behave as if the source
     // rectangle were immutable for the duration of the operation.
@@ -1694,8 +2177,20 @@ BOOL WINAPI BridgeStretchBlt(HDC destination, int x, int y, int width, int heigh
         if (!clip.Contains({ tx, ty })) continue;
         MiniGdi::Color* target = output->PixelAt(tx, ty);
         if (!target) continue;
-        const MiniGdi::Color sourcePixel = samples[static_cast<size_t>(dy) * width + dx];
-        *target = ApplyRasterOperation(operation, sourcePixel, *target, pattern);
+        auto sourcePixel = samples[static_cast<size_t>(dy) * width + dx];
+        if (sourceMono)
+        {
+            const bool white = MiniGdi::MonochromeBit(sourcePixel);
+            sourcePixel = destinationMono ? monochrome(white) : (white ? background : foreground);
+        }
+        else if (destinationMono)
+        {
+            sourcePixel = monochrome((sourcePixel & 0xffffffu) == (background & 0xffffffu));
+        }
+        const auto destinationPixel = destinationMono ? monochrome(MiniGdi::MonochromeBit(*target)) : *target;
+        auto pattern = paint.Sample(tx, ty);
+        if (destinationMono && MiniGdi::Alpha(pattern)) pattern = monochrome(MiniGdi::MonochromeBit(pattern));
+        *target = ApplyRasterOperation(operation, sourcePixel, destinationPixel, pattern);
     }
     BridgeSetLastError(ERROR_SUCCESS);
     return TRUE;
@@ -1743,7 +2238,8 @@ BOOL WINAPI BridgeMaskBlt(HDC destination, int x, int y, int width, int height,
         }
     const DWORD foreground = rasterOperation & 0x00ffffffu;
     const DWORD background = (rasterOperation & 0xff000000u) >> 8;
-    const MiniGdi::Color pattern = SelectedPatternColor(manager, destination);
+    MiniGdi::BrushPaint paint;
+    manager->Gdi().GetBrushPaint(FromGuestDc(destination), &paint);
     for (int row = 0; row < destinationHeight; ++row)
         for (int column = 0; column < destinationWidth; ++column)
         {
@@ -1758,7 +2254,7 @@ BOOL WINAPI BridgeMaskBlt(HDC destination, int x, int y, int width, int height,
             const bool set = (MiniGdi::Red(*maskPixel) + MiniGdi::Green(*maskPixel) +
                 MiniGdi::Blue(*maskPixel)) >= 384;
             *target = ApplyRasterOperation(set ? foreground : background,
-                samples[static_cast<size_t>(row) * destinationWidth + column], *target, pattern);
+                samples[static_cast<size_t>(row) * destinationWidth + column], *target, paint.Sample(targetX, targetY));
         }
     return TRUE;
 }
@@ -2079,15 +2575,20 @@ const RGBQUAD* DibPalette(const BITMAPINFO* information)
     return reinterpret_cast<const RGBQUAD*>(reinterpret_cast<const BYTE*>(information) + offset);
 }
 
+unsigned DibPixelIndex(const BYTE* row, int x, unsigned depth)
+{
+    if (depth == 8) return row[x];
+    if (depth == 4) return (row[x / 2] >> ((x & 1) ? 0 : 4)) & 0xfu;
+    return (row[x / 8] >> (7 - (x & 7))) & 1u;
+}
+
 bool ReadDibPixel(const BITMAPINFO* information, const BYTE* row, int x, MiniGdi::Color* color)
 {
     const auto& header = information->bmiHeader;
     if (!color || x < 0) return false;
     if (header.biBitCount <= 8)
     {
-        unsigned index = header.biBitCount == 8 ? row[x] : header.biBitCount == 4
-            ? ((row[x / 2] >> ((x & 1) ? 0 : 4)) & 0xfu)
-            : ((row[x / 8] >> (7 - (x & 7))) & 1u);
+        const unsigned index = DibPixelIndex(row, x, header.biBitCount);
         const unsigned count = header.biClrUsed ? header.biClrUsed : (1u << header.biBitCount);
         if (index >= count) return false;
         const RGBQUAD& entry = DibPalette(information)[index];
@@ -2122,11 +2623,8 @@ DWORD PackDibChannel(BYTE channel, DWORD mask)
     return static_cast<DWORD>((static_cast<unsigned long long>(channel) * maximum + 127) / 255) << shift;
 }
 
-unsigned ClosestPaletteIndex(const BITMAPINFO* information, MiniGdi::Color color)
+unsigned ClosestPaletteIndex(const RGBQUAD* palette, unsigned count, MiniGdi::Color color)
 {
-    const auto& header = information->bmiHeader;
-    const unsigned count = header.biClrUsed ? header.biClrUsed : (1u << header.biBitCount);
-    const RGBQUAD* palette = DibPalette(information);
     unsigned best = 0; unsigned long bestDistance = (std::numeric_limits<unsigned long>::max)();
     for (unsigned index = 0; index < count; ++index)
     {
@@ -2139,14 +2637,14 @@ unsigned ClosestPaletteIndex(const BITMAPINFO* information, MiniGdi::Color color
     return best;
 }
 
-bool WriteDibPixel(BITMAPINFO* information, BYTE* row, int x, MiniGdi::Color color)
+void WriteDibPixel(unsigned depth, const DWORD (&masks)[4], const RGBQUAD* palette,
+    unsigned colors, BYTE* row, int x, MiniGdi::Color color)
 {
-    const auto& header = information->bmiHeader;
-    if (header.biBitCount <= 8)
+    if (colors)
     {
-        const unsigned index = ClosestPaletteIndex(information, color);
-        if (header.biBitCount == 8) row[x] = static_cast<BYTE>(index);
-        else if (header.biBitCount == 4)
+        const unsigned index = ClosestPaletteIndex(palette, colors, color);
+        if (depth == 8) row[x] = static_cast<BYTE>(index);
+        else if (depth == 4)
         {
             BYTE& value = row[x / 2];
             value = static_cast<BYTE>((x & 1) ? ((value & 0xf0) | index) : ((value & 0x0f) | (index << 4)));
@@ -2156,54 +2654,346 @@ bool WriteDibPixel(BITMAPINFO* information, BYTE* row, int x, MiniGdi::Color col
             BYTE& value = row[x / 8]; const BYTE bit = static_cast<BYTE>(1u << (7 - (x & 7)));
             value = index ? static_cast<BYTE>(value | bit) : static_cast<BYTE>(value & ~bit);
         }
-        return true;
     }
-    if (header.biBitCount == 24)
+    else if (depth == 24)
     {
         BYTE* pixel = row + static_cast<size_t>(x) * 3;
-        pixel[0] = MiniGdi::Blue(color); pixel[1] = MiniGdi::Green(color); pixel[2] = MiniGdi::Red(color); return true;
+        pixel[0] = MiniGdi::Blue(color); pixel[1] = MiniGdi::Green(color); pixel[2] = MiniGdi::Red(color);
     }
-    if (header.biBitCount == 16 || header.biBitCount == 32)
+    else
     {
-        DWORD red = 0, green = 0, blue = 0, alpha = 0;
-        if (!DibMasks(information, &red, &green, &blue, &alpha)) return false;
-        const DWORD value = PackDibChannel(MiniGdi::Red(color), red) |
-            PackDibChannel(MiniGdi::Green(color), green) | PackDibChannel(MiniGdi::Blue(color), blue) |
-            PackDibChannel(MiniGdi::Alpha(color), alpha);
-        if (header.biBitCount == 16) reinterpret_cast<WORD*>(row)[x] = static_cast<WORD>(value);
-        else reinterpret_cast<DWORD*>(row)[x] = value;
-        return true;
+        const DWORD value = PackDibChannel(MiniGdi::Red(color), masks[0]) |
+            PackDibChannel(MiniGdi::Green(color), masks[1]) | PackDibChannel(MiniGdi::Blue(color), masks[2]) |
+            PackDibChannel(MiniGdi::Alpha(color), masks[3]);
+        if (depth == 16)
+        {
+            const WORD pixel = static_cast<WORD>(value);
+            memcpy(row + static_cast<size_t>(x) * sizeof(pixel), &pixel, sizeof(pixel));
+        }
+        else memcpy(row + static_cast<size_t>(x) * sizeof(value), &value, sizeof(value));
     }
+}
+
+bool IsRleDib(const BITMAPINFOHEADER& header)
+{
+    return header.biCompression == BI_RLE4 || header.biCompression == BI_RLE8;
+}
+
+bool ReadDibDimensions(const BITMAPINFOHEADER* source, BITMAPINFOHEADER& header, int& height)
+{
+    if (!CopyGuestGdiBytes(&header, source, sizeof(header)) || header.biSize < sizeof(header) ||
+        header.biWidth <= 0 || !header.biHeight || header.biHeight == (std::numeric_limits<LONG>::min)() ||
+        header.biPlanes != 1)
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return false; }
+    height = std::abs(header.biHeight);
+    constexpr size_t MaximumPixels = 256 * 1024 * 1024 / sizeof(MiniGdi::Color);
+    if (static_cast<size_t>(header.biWidth) > MaximumPixels / height)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return false; }
+    return true;
+}
+
+bool DecodeRleDib(const BITMAPINFOHEADER& header, const void* bits,
+    const MiniGdi::Color* colors, size_t colorCount, MiniGdi::Surface& surface)
+{
+    const bool fourBit = header.biCompression == BI_RLE4;
+    constexpr size_t MaximumEncodedBytes = 256 * 1024 * 1024;
+    if (header.biHeight <= 0 || header.biBitCount != (fourBit ? 4 : 8) || !colorCount ||
+        header.biSizeImage < 2 || header.biSizeImage > MaximumEncodedBytes)
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return false; }
+    try
+    {
+        std::vector<BYTE> input(header.biSizeImage);
+        if (!CopyGuestGdiBytes(input.data(), bits, input.size()))
+        { BridgeSetLastError(ERROR_NOACCESS); return false; }
+        surface.Clear(colors[0]);
+        size_t cursor = 0;
+        int x = 0, row = 0;
+        while (input.size() - cursor >= 2)
+        {
+            const unsigned length = input[cursor++];
+            const unsigned value = input[cursor++];
+            if (!length)
+            {
+                if (value == 1) return true;
+                if (row >= surface.Height()) break;
+                if (value == 0) { x = 0; ++row; continue; }
+                if (value == 2)
+                {
+                    if (input.size() - cursor < 2) break;
+                    const int moveX = input[cursor++];
+                    const int moveY = input[cursor++];
+                    if (moveX > surface.Width() - x || moveY >= surface.Height() - row) break;
+                    x += moveX;
+                    row += moveY;
+                    continue;
+                }
+            }
+            const unsigned count = length ? length : value;
+            if (row >= surface.Height() || count > static_cast<unsigned>(surface.Width() - x)) break;
+            const unsigned dataBytes = length ? 0 : fourBit ? (count + 1) / 2 : count;
+            const unsigned paddedBytes = dataBytes + (dataBytes & 1);
+            if (input.size() - cursor < paddedBytes) break;
+            auto* output = surface.PixelAt(x, surface.Height() - 1 - row);
+            for (unsigned i = 0; i < count; ++i)
+            {
+                const unsigned packed = length ? value : input[cursor + (fourBit ? i / 2 : i)];
+                const unsigned index = fourBit ? ((packed >> ((i & 1) ? 0 : 4)) & 0xfu) : packed;
+                if (index >= colorCount) { BridgeSetLastError(ERROR_INVALID_DATA); return false; }
+                output[i] = colors[index];
+            }
+            x += static_cast<int>(count);
+            cursor += paddedBytes;
+        }
+    }
+    catch (const std::bad_alloc&)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return false; }
+    BridgeSetLastError(ERROR_INVALID_DATA);
     return false;
 }
 
-bool CopyDibToSurface(const BITMAPINFO* information, const void* bits,
-    MiniGdi::Surface* surface, UINT start, UINT lines)
+UINT CopyDibToSurface(const BITMAPINFO* information, const void* bits,
+    MiniGdi::Surface* surface, UINT start, UINT lines, UINT usage, const MiniGdi::Palette* palette)
 {
-    if (!information || !bits || !surface || information->bmiHeader.biSize < sizeof(BITMAPINFOHEADER)) return false;
-    const auto& header = information->bmiHeader;
+    BITMAPINFOHEADER header{};
+    int height = 0;
+    if (!bits || !surface || !ReadDibDimensions(reinterpret_cast<const BITMAPINFOHEADER*>(information), header, height) ||
+        start >= static_cast<UINT>(height) || !lines || (usage != DIB_RGB_COLORS && usage != DIB_PAL_COLORS)) return 0;
     const int width = header.biWidth;
-    const int height = header.biHeight < 0 ? -header.biHeight : header.biHeight;
-    if (width <= 0 || height <= 0 || header.biPlanes != 1 ||
-        (header.biBitCount != 1 && header.biBitCount != 4 && header.biBitCount != 8 &&
-         header.biBitCount != 16 && header.biBitCount != 24 && header.biBitCount != 32) ||
-        (header.biCompression != BI_RGB && header.biCompression != BI_BITFIELDS)) return false;
-    const size_t stride = ((static_cast<size_t>(width) * header.biBitCount + 31) / 32) * 4;
-    const UINT copiedLines = (std::min)(lines, static_cast<UINT>((std::max)(0, height - static_cast<int>(start))));
-    const BYTE* source = static_cast<const BYTE*>(bits);
-    for (UINT row = 0; row < copiedLines; ++row)
+    const unsigned depth = header.biBitCount;
+    const bool rle = IsRleDib(header);
+    if ((depth != 1 && depth != 4 && depth != 8 && depth != 16 && depth != 24 && depth != 32) ||
+        (header.biCompression != BI_RGB && header.biCompression != BI_BITFIELDS && !rle) ||
+        (header.biCompression == BI_BITFIELDS && depth != 16 && depth != 32) ||
+        (rle && depth != (header.biCompression == BI_RLE4 ? 4u : 8u))) return 0;
+    const size_t colorCount = depth <= 8 ? (header.biClrUsed ? header.biClrUsed : (1u << depth)) : 0;
+    if (depth <= 8 && colorCount > (1u << depth)) return 0;
+    MiniGdi::Color colors[256]{};
+    const auto* metadata = reinterpret_cast<const BYTE*>(information);
+    if (colorCount && usage == DIB_PAL_COLORS)
     {
-        const int logicalY = static_cast<int>(start + row);
-        const int destinationY = header.biHeight < 0 ? logicalY : height - 1 - logicalY;
-        for (int x = 0; x < width; ++x)
+        WORD indices[256]{};
+        if (!CopyGuestGdiBytes(indices, metadata + header.biSize, colorCount * sizeof(WORD))) return 0;
+        const auto entries = std::atomic_load(&(palette ? palette : &MiniGdi::DefaultPalette())->entries);
+        for (size_t i = 0; i < colorCount; ++i)
         {
-            MiniGdi::Color* target = surface->PixelAt(x, destinationY);
-            MiniGdi::Color color{};
-            if (target && ReadDibPixel(information, source + static_cast<size_t>(row) * stride, x, &color))
-                *target = color;
+            const auto& entry = (*entries)[indices[i] % entries->size()];
+            colors[i] = MiniGdi::MakeColor(entry.red, entry.green, entry.blue);
         }
     }
-    return true;
+    else if (colorCount)
+    {
+        RGBQUAD paletteColors[256]{};
+        if (!CopyGuestGdiBytes(paletteColors, metadata + header.biSize, colorCount * sizeof(RGBQUAD))) return 0;
+        for (size_t i = 0; i < colorCount; ++i)
+            colors[i] = MiniGdi::MakeColor(paletteColors[i].rgbRed, paletteColors[i].rgbGreen, paletteColors[i].rgbBlue);
+    }
+    const UINT copiedLines = (std::min)(lines, static_cast<UINT>(height) - start);
+    const int copiedWidth = (std::min)(width, surface->Width());
+    if (rle)
+    {
+        MiniGdi::Surface decoded;
+        if (!decoded.Resize(width, height) || !DecodeRleDib(header, bits, colors, colorCount, decoded)) return 0;
+        for (UINT row = 0; row < copiedLines; ++row)
+        {
+            const int y = height - 1 - static_cast<int>(start + row);
+            if (auto* target = surface->PixelAt(0, y))
+                std::copy_n(decoded.PixelAt(0, y), copiedWidth, target);
+        }
+        return copiedLines;
+    }
+
+    // Capture the masks and each scan line before decoding them.
+    alignas(DWORD) BYTE captured[56]{};
+    memcpy(captured, &header, sizeof(header));
+    if (header.biCompression == BI_BITFIELDS)
+    {
+        const size_t maskBytes = header.biSize >= 56 ? 16 : 12;
+        if (!CopyGuestGdiBytes(captured + sizeof(header), metadata + sizeof(header), maskBytes)) return 0;
+    }
+    const auto* info = reinterpret_cast<const BITMAPINFO*>(captured);
+    const size_t stride = ((static_cast<size_t>(width) * depth + 31) / 32) * 4;
+    try
+    {
+        std::vector<BYTE> rowBytes(stride);
+        for (UINT row = 0; row < copiedLines; ++row)
+        {
+            const int scan = static_cast<int>(start + row);
+            const int y = header.biHeight < 0 ? scan : height - 1 - scan;
+            auto* target = surface->PixelAt(0, y);
+            if (!target) continue;
+            if (!CopyGuestGdiBytes(rowBytes.data(), static_cast<const BYTE*>(bits) + row * stride, stride)) return 0;
+            for (int x = 0; x < copiedWidth; ++x)
+            {
+                if (colorCount)
+                {
+                    const unsigned index = DibPixelIndex(rowBytes.data(), x, depth);
+                    if (index >= colorCount) return 0;
+                    target[x] = colors[index];
+                }
+                else if (!ReadDibPixel(info, rowBytes.data(), x, target + x)) return 0;
+            }
+        }
+    }
+    catch (const std::bad_alloc&)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    return copiedLines;
+}
+
+HBRUSH CreatePackedDibBrush(const void* input, size_t available, UINT usage, ULONG_PTR source)
+{
+    if (usage != DIB_RGB_COLORS && usage != DIB_PAL_COLORS)
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return nullptr;
+
+    constexpr size_t MaximumHeaderSize = 124;
+    alignas(DWORD) BYTE metadata[MaximumHeaderSize + 256 * sizeof(RGBQUAD)]{};
+    DWORD headerSize = 0;
+    const auto* bytes = static_cast<const BYTE*>(input);
+    if (!bytes || available < sizeof(headerSize))
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+    if (!CopyGuestGdiBytes(&headerSize, bytes, sizeof(headerSize)))
+    { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
+    const bool core = headerSize == sizeof(GuestBitmapCoreHeader);
+    if (headerSize > available || (!core && headerSize != sizeof(BITMAPINFOHEADER) &&
+        headerSize != 52 && headerSize != 56 && headerSize != 108 && headerSize != MaximumHeaderSize))
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+
+    auto* info = reinterpret_cast<BITMAPINFO*>(metadata);
+    if (core)
+    {
+        GuestBitmapCoreHeader original{};
+        if (!CopyGuestGdiBytes(&original, bytes, sizeof(original)))
+        { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
+        info->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info->bmiHeader.biWidth = original.width;
+        info->bmiHeader.biHeight = original.height;
+        info->bmiHeader.biPlanes = original.planes;
+        info->bmiHeader.biBitCount = original.bitCount;
+    }
+    else if (!CopyGuestGdiBytes(metadata, bytes, headerSize))
+    { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
+
+    const auto& header = info->bmiHeader;
+    const unsigned depth = header.biBitCount;
+    if (header.biWidth <= 0 || !header.biHeight || header.biHeight == (std::numeric_limits<LONG>::min)() ||
+        header.biPlanes != 1 || (depth != 1 && depth != 4 && depth != 8 && depth != 16 && depth != 24 && depth != 32))
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+    const bool rle = IsRleDib(header);
+    if (header.biCompression != BI_RGB && !rle &&
+        (header.biCompression != BI_BITFIELDS || (depth != 16 && depth != 32)))
+    { BridgeSetLastError(ERROR_NOT_SUPPORTED); return nullptr; }
+
+    const unsigned defaultColors = depth <= 8 ? 1u << depth : 0;
+    const bool paletteIndexed = usage == DIB_PAL_COLORS && defaultColors != 0;
+    const size_t colors = header.biClrUsed ? header.biClrUsed : defaultColors;
+    if (defaultColors && colors > defaultColors)
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+    const size_t externalMasks = headerSize == sizeof(BITMAPINFOHEADER) && header.biCompression == BI_BITFIELDS
+        ? 3 * sizeof(DWORD) : 0;
+    const size_t colorOffset = headerSize + externalMasks;
+    const size_t colorBytes = colors * (paletteIndexed ? sizeof(WORD) : core ? 3 : sizeof(RGBQUAD));
+    const size_t pixelOffset = colorOffset + colorBytes;
+    const int width = header.biWidth, height = std::abs(header.biHeight);
+    constexpr size_t MaximumPixels = 256 * 1024 * 1024 / sizeof(MiniGdi::Color);
+    if (static_cast<size_t>(width) > MaximumPixels / height)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+    const size_t stride = ((static_cast<size_t>(width) * depth + 31) / 32) * 4;
+    const size_t pixelBytes = rle ? header.biSizeImage : stride * height;
+    if (pixelOffset > available || pixelBytes > available - pixelOffset ||
+        pixelOffset + pixelBytes > (std::numeric_limits<ULONG_PTR>::max)() - reinterpret_cast<ULONG_PTR>(bytes))
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+
+    if (externalMasks && !CopyGuestGdiBytes(metadata + headerSize, bytes + headerSize, externalMasks))
+    { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
+    if (header.biCompression == BI_BITFIELDS)
+    {
+        DWORD red = 0, green = 0, blue = 0, alpha = 0;
+        if (!DibMasks(info, &red, &green, &blue, &alpha) || (red & green) || (red & blue) || (green & blue) ||
+            (depth == 16 && ((red | green | blue) & 0xffff0000u)))
+        { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+    }
+    WORD paletteIndices[256]{};
+    if (paletteIndexed)
+    {
+        if (!CopyGuestGdiBytes(paletteIndices, bytes + colorOffset, colorBytes))
+        { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
+    }
+    else if (defaultColors)
+    {
+        auto* palette = const_cast<RGBQUAD*>(DibPalette(info));
+        if (core)
+        {
+            BYTE triples[256 * 3]{};
+            if (!CopyGuestGdiBytes(triples, bytes + colorOffset, colorBytes))
+            { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
+            for (size_t i = 0; i < colors; ++i)
+                palette[i] = {triples[i * 3], triples[i * 3 + 1], triples[i * 3 + 2], 0};
+        }
+        else if (!CopyGuestGdiBytes(palette, bytes + colorOffset, colorBytes))
+        { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
+    }
+
+    try
+    {
+        MiniGdi::Surface surface;
+        if (!surface.Resize(width, height))
+        { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+        if (rle)
+        {
+            MiniGdi::Color decodedColors[256]{};
+            const auto* palette = DibPalette(info);
+            for (size_t i = 0; i < colors; ++i)
+                decodedColors[i] = paletteIndexed ? paletteIndices[i] :
+                    MiniGdi::MakeColor(palette[i].rgbRed, palette[i].rgbGreen, palette[i].rgbBlue);
+            if (!DecodeRleDib(header, bytes + pixelOffset, decodedColors, colors, surface)) return nullptr;
+        }
+        else
+        {
+            std::vector<BYTE> row(stride);
+            for (int y = 0; y < height; ++y)
+            {
+                if (!CopyGuestGdiBytes(row.data(), bytes + pixelOffset + static_cast<size_t>(y) * stride, stride))
+                { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
+                auto* target = surface.PixelAt(0, header.biHeight < 0 ? y : height - 1 - y);
+                for (int x = 0; x < width; ++x)
+                {
+                    if (paletteIndexed)
+                    {
+                        const auto index = DibPixelIndex(row.data(), x, depth);
+                        if (index >= colors)
+                        { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+                        target[x] = paletteIndices[index];
+                    }
+                    else if (!ReadDibPixel(info, row.data(), x, target + x))
+                    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+                }
+            }
+        }
+        const auto brush = manager->Gdi().CreatePatternBrush(std::move(surface), source, false, true, paletteIndexed);
+        BridgeSetLastError(brush == MiniGdi::InvalidObject ? ERROR_NOT_ENOUGH_MEMORY : ERROR_SUCCESS);
+        return reinterpret_cast<HBRUSH>(ToGuestObject(brush));
+    }
+    catch (const std::bad_alloc&)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+}
+
+HBRUSH WINAPI BridgeCreateDIBPatternBrushPt(const void* input, UINT usage)
+{
+    return CreatePackedDibBrush(input, (std::numeric_limits<size_t>::max)(), usage, reinterpret_cast<ULONG_PTR>(input));
+}
+
+HBRUSH WINAPI BridgeCreateDIBPatternBrush(HGLOBAL memory, UINT usage)
+{
+    const auto size = BridgeGlobalSize(memory);
+    if (!size) return nullptr;
+    const auto input = BridgeGlobalLock(memory);
+    if (!input) return nullptr;
+    const auto brush = CreatePackedDibBrush(input, size, usage, reinterpret_cast<ULONG_PTR>(memory));
+    const DWORD error = BridgeGetLastError();
+    BridgeGlobalUnlock(memory);
+    BridgeSetLastError(error);
+    return brush;
 }
 
 HBITMAP WINAPI BridgeCreateDIBSection(HDC, const BITMAPINFO* information, UINT usage,
@@ -2258,10 +3048,22 @@ HBITMAP WINAPI BridgeCreateDIBSection(HDC, const BITMAPINFO* information, UINT u
         return nullptr;
     }
 
-    HBITMAP bitmap = BridgeCreateBitmap(width, height, 1, 32, nullptr);
     GuestWindowManager* manager = CurrentManagerOrFail();
-    MiniGdi::Surface* surface = manager && bitmap
-        ? manager->Gdi().GetBitmapSurface(FromGuestObject(bitmap)) : nullptr;
+    if (!manager) return nullptr;
+    MiniGdi::BitmapFormat format;
+    format.dibHeight = header.biHeight;
+    format.dibCompression = header.biCompression;
+    if (header.biCompression == BI_BITFIELDS)
+    {
+        const auto* masks = reinterpret_cast<const DWORD*>(reinterpret_cast<const BYTE*>(information) + sizeof(BITMAPINFOHEADER));
+        DWORD values[3]{};
+        if (!CopyGuestGdiBytes(values, masks, sizeof(values)))
+        { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
+        format.redMask = values[0]; format.greenMask = values[1]; format.blueMask = values[2];
+    }
+    const auto object = manager->Gdi().CreateBitmap(width, height, MiniGdi::Transparent, format);
+    const auto bitmap = reinterpret_cast<HBITMAP>(static_cast<ULONG_PTR>(object));
+    MiniGdi::Surface* surface = manager->Gdi().GetBitmapSurface(object);
     if (!surface)
     {
         if (bitmap) BridgeDeleteObject(bitmap);
@@ -2273,71 +3075,221 @@ HBITMAP WINAPI BridgeCreateDIBSection(HDC, const BITMAPINFO* information, UINT u
     return bitmap;
 }
 
-int WINAPI BridgeSetDIBits(HDC, HBITMAP bitmap, UINT start, UINT lines,
-    const void* bits, const BITMAPINFO* information, UINT)
+int WINAPI BridgeSetDIBits(HDC dc, HBITMAP bitmap, UINT start, UINT lines,
+    const void* bits, const BITMAPINFO* information, UINT usage)
 {
     GuestWindowManager* manager = CurrentManagerOrFail();
     MiniGdi::Surface* surface = manager
         ? manager->Gdi().GetBitmapSurface(FromGuestObject(bitmap)) : nullptr;
-    return CopyDibToSurface(information, bits, surface, start, lines) ? static_cast<int>(lines) : 0;
+    if (!surface) return 0;
+    return static_cast<int>(CopyDibToSurface(information, bits, surface, start, lines, usage,
+        manager->Gdi().GetPalette(FromGuestDc(dc))));
 }
 
-int WINAPI BridgeGetDIBits(HDC, HBITMAP bitmap, UINT start, UINT lines,
-    void* bits, BITMAPINFO* information, UINT)
+HBITMAP WINAPI BridgeCreateDIBitmap(HDC dc, const BITMAPINFOHEADER* description, DWORD flags,
+    const void* bits, const BITMAPINFO* information, UINT usage)
 {
-    GuestWindowManager* manager = CurrentManagerOrFail();
-    const MiniGdi::Surface* surface = manager
-        ? manager->Gdi().GetBitmapSurface(FromGuestObject(bitmap)) : nullptr;
-    if (!surface || !information) return 0;
-    auto& header = information->bmiHeader;
-    if (header.biSize < sizeof(BITMAPINFOHEADER)) return 0;
-    if (header.biWidth == 0) header.biWidth = surface->Width();
-    if (header.biHeight == 0) header.biHeight = surface->Height();
-    if (header.biPlanes == 0) header.biPlanes = 1;
-    if (header.biBitCount == 0) header.biBitCount = 32;
-    if (header.biCompression != BI_RGB && header.biCompression != BI_BITFIELDS) return 0;
-    if (header.biBitCount != 1 && header.biBitCount != 4 && header.biBitCount != 8 &&
-        header.biBitCount != 16 && header.biBitCount != 24 && header.biBitCount != 32) return 0;
-    if (header.biBitCount <= 8 && header.biClrUsed == 0)
+    constexpr DWORD InitializeBitmap = 4; // CBM_INIT
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return nullptr;
+    MiniGdi::DcHandle handle = MiniGdi::InvalidDc;
+    if ((dc && !HasValidDc(manager, dc, &handle)) || (flags & ~InitializeBitmap) || usage > DIB_PAL_COLORS)
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+    BITMAPINFOHEADER header{};
+    int height = 0;
+    if (!ReadDibDimensions(description, header, height)) return nullptr;
+    auto& gdi = manager->Gdi();
+    MiniGdi::BitmapFormat format;
+    if (gdi.IsMemoryDc(handle))
     {
-        const unsigned count = 1u << header.biBitCount;
-        RGBQUAD* palette = const_cast<RGBQUAD*>(DibPalette(information));
-        for (unsigned index = 0; index < count; ++index)
+        MiniGdi::BitmapFormat selected;
+        if (!gdi.GetBitmapFormat(gdi.GetCurrentObject(handle, MiniGdi::ObjectKind::Bitmap), &selected)) return nullptr;
+        format.bitsPerPixel = selected.bitsPerPixel;
+    }
+    const auto bitmap = gdi.CreateBitmap(header.biWidth, height, MiniGdi::Transparent, format);
+    if (bitmap == MiniGdi::InvalidObject)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+    if ((flags & InitializeBitmap) && bits)
+    {
+        auto* surface = gdi.GetBitmapSurface(bitmap);
+        if (!CopyDibToSurface(information, bits, surface, 0, static_cast<UINT>(height), usage, gdi.GetPalette(handle)))
+        { gdi.DeleteObject(bitmap); return nullptr; }
+        if (format.bitsPerPixel == 1)
+            for (size_t i = 0; i < static_cast<size_t>(header.biWidth) * height; ++i)
+                surface->Data()[i] = MiniGdi::MonochromeBit(surface->Data()[i]) ? MiniGdi::OpaqueWhite : MiniGdi::OpaqueBlack;
+    }
+    BridgeSetLastError(ERROR_SUCCESS);
+    return reinterpret_cast<HBITMAP>(ToGuestObject(bitmap));
+}
+
+int WINAPI BridgeGetDIBits(HDC dc, HBITMAP bitmap, UINT start, UINT lines,
+    void* bits, BITMAPINFO* information, UINT usage)
+{
+    const auto manager = CurrentManagerOrFail();
+    if (!manager || !information || usage > DIB_PAL_COLORS) return 0;
+    const auto& gdi = manager->Gdi();
+    const auto object = FromGuestObject(bitmap);
+    const auto* surface = gdi.GetBitmapSurface(object);
+    MiniGdi::BitmapFormat format;
+    if (!surface || !gdi.GetBitmapFormat(object, &format)) return 0;
+
+    DWORD headerSize = 0;
+    if (!CopyGuestGdiBytes(&headerSize, information, sizeof(headerSize))) return 0;
+    const bool core = headerSize == sizeof(GuestBitmapCoreHeader);
+    BITMAPINFOHEADER header{};
+    if (core)
+    {
+        GuestBitmapCoreHeader input{};
+        if (!CopyGuestGdiBytes(&input, information, sizeof(input))) return 0;
+        header.biWidth = input.width;
+        header.biHeight = input.height;
+        header.biBitCount = input.bitCount;
+    }
+    else if ((headerSize != sizeof(header) && headerSize != 52 && headerSize != 56 && headerSize != 108 && headerSize != 124) ||
+        !CopyGuestGdiBytes(&header, information, sizeof(header))) return 0;
+
+    const bool nativeFormat = !header.biBitCount;
+    if (nativeFormat)
+    {
+        if ((bits && lines) || header.biWidth < 0) return 0;
+        header.biWidth = surface->Width();
+        header.biHeight = !core && format.dibHeight < 0 ? -surface->Height() : surface->Height();
+        header.biBitCount = static_cast<WORD>(format.bitsPerPixel);
+        header.biCompression = format.dibHeight ? format.dibCompression :
+            (header.biBitCount == 16 || header.biBitCount == 32 ? BI_BITFIELDS : BI_RGB);
+        header.biXPelsPerMeter = header.biYPelsPerMeter = 0;
+    }
+    const unsigned depth = header.biBitCount;
+    if (header.biWidth <= 0 || !header.biHeight || header.biHeight == (std::numeric_limits<LONG>::min)() ||
+        (depth != 1 && depth != 4 && depth != 8 && depth != 16 && depth != 24 && depth != 32) ||
+        (header.biCompression != BI_RGB && (header.biCompression != BI_BITFIELDS || (depth != 16 && depth != 32))))
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    const int outputHeight = std::abs(header.biHeight);
+    const size_t stride = ((static_cast<size_t>(header.biWidth) * depth + 31) / 32) * 4;
+    if (stride > (std::numeric_limits<DWORD>::max)() / static_cast<size_t>(outputHeight))
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return 0; }
+
+    const unsigned colors = depth <= 8 ? 1u << depth : 0;
+    header.biPlanes = 1;
+    header.biSizeImage = static_cast<DWORD>(stride * outputHeight);
+    header.biClrUsed = nativeFormat ? colors : 0;
+    header.biClrImportant = colors;
+    if (core)
+    {
+        if (header.biWidth > 0xffff || outputHeight > 0xffff) return 0;
+        const GuestBitmapCoreHeader result{headerSize, static_cast<WORD>(header.biWidth),
+            static_cast<WORD>(outputHeight), 1, header.biBitCount};
+        if (!CopyGuestGdiBytes(information, &result, sizeof(result))) return 0;
+    }
+    else if (!CopyGuestGdiBytes(information, &header, sizeof(header))) return 0;
+    if (nativeFormat) return 1;
+
+    auto* table = reinterpret_cast<BYTE*>(information) + headerSize;
+    DWORD masks[4]{0xff0000, 0x00ff00, 0x0000ff, 0};
+    if (depth == 16)
+    {
+        masks[0] = header.biCompression == BI_BITFIELDS ? 0xf800 : 0x7c00;
+        masks[1] = header.biCompression == BI_BITFIELDS ? 0x07e0 : 0x03e0;
+        masks[2] = 0x001f;
+    }
+    if (header.biCompression == BI_BITFIELDS)
+    {
+        if (format.dibCompression == BI_BITFIELDS && format.bitsPerPixel == depth &&
+            format.redMask && format.greenMask && format.blueMask)
         {
-            const BYTE value = static_cast<BYTE>(index * 255u / (count - 1u));
-            palette[index] = RGBQUAD{ value, value, value, 0 };
+            masks[0] = format.redMask;
+            masks[1] = format.greenMask;
+            masks[2] = format.blueMask;
         }
-        header.biClrUsed = count;
+        auto* outputMasks = reinterpret_cast<BYTE*>(information) + sizeof(header);
+        if (!CopyGuestGdiBytes(outputMasks, masks, (headerSize >= 56 ? 4 : 3) * sizeof(DWORD))) return 0;
     }
-    header.biSizeImage = static_cast<DWORD>(((static_cast<size_t>(surface->Width()) *
-        header.biBitCount + 31) / 32) * 4 * surface->Height());
-    if (!bits) return static_cast<int>(lines);
-    const size_t stride = ((static_cast<size_t>(surface->Width()) * header.biBitCount + 31) / 32) * 4;
-    BYTE* destination = static_cast<BYTE*>(bits);
-    const UINT copied = (std::min)(lines, static_cast<UINT>((std::max)(0, surface->Height() - static_cast<int>(start))));
-    for (UINT row = 0; row < copied; ++row) for (int x = 0; x < surface->Width(); ++x)
+    else if (depth == 32) masks[3] = 0xff000000u;
+
+    RGBQUAD palette[256]{};
+    if (colors)
     {
-        const int sourceY = header.biHeight < 0 ? static_cast<int>(start + row)
-            : surface->Height() - 1 - static_cast<int>(start + row);
-        const MiniGdi::Color* color = surface->PixelAt(x, sourceY);
-        BYTE* outputRow = destination + static_cast<size_t>(row) * stride;
-        if (color && !WriteDibPixel(information, outputRow, x, *color)) return 0;
+        const auto toQuad = [](const MiniGdi::PaletteEntry& entry) { return RGBQUAD{entry.blue, entry.green, entry.red, 0}; };
+        if (usage == DIB_PAL_COLORS)
+        {
+            const auto* selected = gdi.GetPalette(FromGuestDc(dc));
+            const auto entries = std::atomic_load(&(selected ? selected : &MiniGdi::DefaultPalette())->entries);
+            WORD lookup[256]{};
+            for (unsigned i = 0; i < colors; ++i)
+            {
+                lookup[i] = static_cast<WORD>(i % entries->size());
+                palette[i] = toQuad((*entries)[lookup[i]]);
+            }
+            if (!CopyGuestGdiBytes(table, lookup, colors * sizeof(WORD))) return 0;
+        }
+        else
+        {
+            const auto& defaults = *MiniGdi::DefaultPalette().entries;
+            if (depth == 1) palette[1] = {255, 255, 255, 0};
+            else if (depth == 4)
+            {
+                constexpr unsigned ega[] = {0, 1, 2, 3, 4, 5, 6, 12, 7, 13, 14, 15, 16, 17, 18, 19};
+                for (unsigned i = 0; i < colors; ++i) palette[i] = toQuad(defaults[ega[i]]);
+            }
+            else
+            {
+                for (unsigned i = 0; i < 10; ++i)
+                {
+                    palette[i] = toQuad(defaults[i]);
+                    palette[246 + i] = toQuad(defaults[10 + i]);
+                }
+                for (unsigned i = 10; i < 246; ++i)
+                    palette[i] = {static_cast<BYTE>(i & 0xc0), static_cast<BYTE>((i & 0x38) << 2),
+                        static_cast<BYTE>((i & 0x07) << 5), 0};
+            }
+            if (core)
+            {
+                BYTE triples[256 * 3]{};
+                for (unsigned i = 0; i < colors; ++i) memcpy(triples + i * 3, &palette[i], 3);
+                if (!CopyGuestGdiBytes(table, triples, colors * 3)) return 0;
+            }
+            else if (!CopyGuestGdiBytes(table, palette, colors * sizeof(RGBQUAD))) return 0;
+        }
     }
+    if (!bits || !lines) return 1;
+    const auto height = static_cast<UINT>((std::min)(outputHeight, surface->Height()));
+    if (start >= height) return 0;
+    const UINT copied = (std::min)(lines, height - start);
+    const UINT firstY = height - start - copied;
+    const int width = (std::min)(static_cast<int>(header.biWidth), surface->Width());
+    constexpr size_t MaximumRowBytes = 256 * 1024 * 1024;
+    if (stride > MaximumRowBytes) return 0;
+    try
+    {
+        std::vector<BYTE> row(stride);
+        for (UINT y = 0; y < copied; ++y)
+        {
+            std::fill(row.begin(), row.end(), BYTE{});
+            const auto sourceY = header.biHeight < 0 ? firstY + y : height - 1 - start - y;
+            const auto* pixels = surface->PixelAt(0, static_cast<int>(sourceY));
+            for (int x = 0; x < width; ++x) WriteDibPixel(depth, masks, palette, colors, row.data(), x, pixels[x]);
+            if (!CopyGuestGdiBytes(static_cast<BYTE*>(bits) + y * stride, row.data(), stride))
+            { BridgeSetLastError(ERROR_NOACCESS); return 0; }
+        }
+    }
+    catch (const std::bad_alloc&)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
     return static_cast<int>(copied);
 }
 
 int WINAPI BridgeStretchDIBits(HDC destination, int x, int y, int width, int height,
     int sourceX, int sourceY, int sourceWidth, int sourceHeight, const void* bits,
-    const BITMAPINFO* information, UINT, DWORD operation)
+    const BITMAPINFO* information, UINT usage, DWORD operation)
 {
-    if (!information || !bits) return GDI_ERROR;
-    const int bitmapHeight = information->bmiHeader.biHeight < 0
-        ? -information->bmiHeader.biHeight : information->bmiHeader.biHeight;
-    MiniGdi::Surface source(information->bmiHeader.biWidth, bitmapHeight, MiniGdi::Transparent);
-    if (!CopyDibToSurface(information, bits, &source, 0, static_cast<UINT>(bitmapHeight))) return GDI_ERROR;
     GuestWindowManager* manager = CurrentManagerOrFail();
     MiniGdi::Surface* output = manager ? manager->Gdi().GetSurface(FromGuestDc(destination)) : nullptr;
     if (!output) return GDI_ERROR;
+    BITMAPINFOHEADER header{};
+    int bitmapHeight = 0;
+    if (!ReadDibDimensions(reinterpret_cast<const BITMAPINFOHEADER*>(information), header, bitmapHeight)) return GDI_ERROR;
+    MiniGdi::Surface source;
+    if (!source.Resize(header.biWidth, bitmapHeight) || !CopyDibToSurface(information, bits, &source, 0,
+        static_cast<UINT>(bitmapHeight), usage, manager->Gdi().GetPalette(FromGuestDc(destination)))) return GDI_ERROR;
     const auto destinationState = DcState(destination);
     const POINT destinationFirst = LogicalToDevicePoint(destinationState, x, y);
     const POINT destinationSecond = LogicalToDevicePoint(
@@ -2351,7 +3303,8 @@ int WINAPI BridgeStretchDIBits(HDC destination, int x, int y, int width, int hei
     if (width == 0 || height == 0) return 0;
     MiniGdi::Region clip;
     manager->Gdi().GetClipRegion(FromGuestDc(destination), &clip);
-    const MiniGdi::Color pattern = SelectedPatternColor(manager, destination);
+    MiniGdi::BrushPaint paint;
+    manager->Gdi().GetBrushPaint(FromGuestDc(destination), &paint);
     const int sourceBaseX = sourceWidth < 0 ? sourceX + sourceWidth : sourceX;
     const int sourceBaseY = sourceHeight < 0 ? sourceY + sourceHeight : sourceY;
     for (int dy = 0; dy < height; ++dy) for (int dx = 0; dx < width; ++dx)
@@ -2365,7 +3318,7 @@ int WINAPI BridgeStretchDIBits(HDC destination, int x, int y, int width, int hei
         MiniGdi::Color* target = output->PixelAt(tx, ty);
         if (!target) continue;
         const MiniGdi::Color sourcePixel = pixel ? *pixel : MiniGdi::Transparent;
-        *target = ApplyRasterOperation(operation, sourcePixel, *target, pattern);
+        *target = ApplyRasterOperation(operation, sourcePixel, *target, paint.Sample(tx, ty));
     }
     BridgeSetLastError(ERROR_SUCCESS);
     return height;
@@ -2375,23 +3328,25 @@ int WINAPI BridgeSetDIBitsToDevice(HDC destination, int x, int y, DWORD width,
     DWORD height, int sourceX, int sourceY, UINT startScan, UINT scanLines,
     const void* bits, const BITMAPINFO* information, UINT colorUse)
 {
-    if (!information || !bits || colorUse != DIB_RGB_COLORS ||
+    if (!information || !bits || colorUse > DIB_PAL_COLORS ||
         width > static_cast<DWORD>((std::numeric_limits<int>::max)()) ||
         height > static_cast<DWORD>((std::numeric_limits<int>::max)()))
     {
         BridgeSetLastError(ERROR_INVALID_PARAMETER);
         return 0;
     }
-    const int bitmapHeight = information->bmiHeader.biHeight < 0
-        ? -information->bmiHeader.biHeight : information->bmiHeader.biHeight;
-    MiniGdi::Surface source(information->bmiHeader.biWidth, bitmapHeight,
-        MiniGdi::Transparent);
-    if (!CopyDibToSurface(information, bits, &source, startScan, scanLines))
-        return 0;
     GuestWindowManager* manager = CurrentManagerOrFail();
     MiniGdi::Surface* output = manager
         ? manager->Gdi().GetSurface(FromGuestDc(destination)) : nullptr;
     if (!output) { BridgeSetLastError(ERROR_INVALID_HANDLE); return 0; }
+    BITMAPINFOHEADER header{};
+    int bitmapHeight = 0;
+    if (!ReadDibDimensions(reinterpret_cast<const BITMAPINFOHEADER*>(information), header, bitmapHeight)) return 0;
+    MiniGdi::Surface source;
+    if (!source.Resize(header.biWidth, bitmapHeight)) return 0;
+    const UINT copiedLines = CopyDibToSurface(information, bits, &source, startScan, scanLines, colorUse,
+        manager->Gdi().GetPalette(FromGuestDc(destination)));
+    if (!copiedLines) return 0;
     const auto state = DcState(destination);
     const POINT first = LogicalToDevicePoint(state, x, y);
     const POINT second = LogicalToDevicePoint(state,
@@ -2404,7 +3359,7 @@ int WINAPI BridgeSetDIBitsToDevice(HDC destination, int x, int y, DWORD width,
     MiniGdi::Region clip;
     manager->Gdi().GetClipRegion(FromGuestDc(destination), &clip);
     const int availableLines = (std::min)(destinationHeight,
-        static_cast<int>(scanLines));
+        static_cast<int>(copiedLines));
     for (int row = 0; row < availableLines; ++row)
     {
         for (int column = 0; column < destinationWidth; ++column)
@@ -2722,81 +3677,174 @@ DWORD WINAPI BridgeGetCharacterPlacementW(HDC dc, LPCWSTR text, int count,
 
 HPALETTE WINAPI BridgeCreatePalette(const LOGPALETTE* palette)
 {
-    if (!palette || !palette->palNumEntries) return nullptr;
-    GuestPalette value; value.entries.assign(palette->palPalEntry,
-        palette->palPalEntry + palette->palNumEntries);
+    WORD header[2]{};
+    if (!CopyGuestGdiBytes(header, palette, sizeof(header)) || !header[1])
+    { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+    try
+    {
+        auto entries = std::make_shared<std::vector<MiniGdi::PaletteEntry>>(header[1]);
+        if (!CopyGuestGdiBytes(entries->data(), reinterpret_cast<const BYTE*>(palette) + sizeof(header),
+            entries->size() * sizeof(PALETTEENTRY)))
+        { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
+        auto value = std::make_shared<MiniGdi::Palette>();
+        value->entries = std::move(entries);
+        std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
+        value->handle = ++g_nextPalette;
+        const auto token = value->handle;
+        g_palettes.emplace(token, std::move(value));
+        return reinterpret_cast<HPALETTE>(token);
+    }
+    catch (const std::bad_alloc&)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+}
+
+std::shared_ptr<const std::vector<MiniGdi::PaletteEntry>> GetGuestPaletteEntries(ULONG_PTR token)
+{
+    if (token == MiniGdi::DefaultPaletteHandle) return MiniGdi::DefaultPalette().entries;
     std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
-    ULONG_PTR token = ++g_nextPalette; if (!token) token = ++g_nextPalette;
-    g_palettes.emplace(token, std::move(value));
-    return reinterpret_cast<HPALETTE>(token);
+    const auto found = g_palettes.find(token);
+    return found == g_palettes.end() ? nullptr : std::atomic_load(&found->second->entries);
 }
 
 bool BridgeDeletePalette(HGDIOBJ palette)
 {
+    const auto token = reinterpret_cast<ULONG_PTR>(palette);
+    if (token == MiniGdi::DefaultPaletteHandle) return true;
     std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
-    return g_palettes.erase(reinterpret_cast<ULONG_PTR>(palette)) != 0;
+    const auto found = g_palettes.find(token);
+    if (found == g_palettes.end() || found->second.use_count() != 1) return false;
+    g_palettes.erase(found);
+    return true;
 }
 
 HPALETTE WINAPI BridgeSelectPalette(HDC dc, HPALETTE palette, BOOL)
 {
+    const auto manager = CurrentManagerOrFail();
+    const auto handle = FromGuestDc(dc);
+    if (!manager) return nullptr;
     std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
-    if (palette && g_palettes.find(reinterpret_cast<ULONG_PTR>(palette)) == g_palettes.end()) return nullptr;
-    auto& state = g_dcCompatibility[reinterpret_cast<ULONG_PTR>(dc)];
-    const HPALETTE previous = state.selectedPalette; state.selectedPalette = palette; return previous;
+    auto& gdi = manager->Gdi();
+    const auto* previous = gdi.GetPalette(handle);
+    if (!previous) { BridgeSetLastError(ERROR_INVALID_HANDLE); return nullptr; }
+    const auto previousHandle = previous->handle;
+    const auto token = reinterpret_cast<ULONG_PTR>(palette);
+    std::shared_ptr<MiniGdi::Palette> selected;
+    if (token != MiniGdi::DefaultPaletteHandle)
+    {
+        const auto found = g_palettes.find(token);
+        if (found == g_palettes.end()) { BridgeSetLastError(ERROR_INVALID_HANDLE); return nullptr; }
+        selected = found->second;
+    }
+    return gdi.SelectPalette(handle, selected) ? reinterpret_cast<HPALETTE>(previousHandle) : nullptr;
 }
 
 UINT WINAPI BridgeRealizePalette(HDC dc)
 {
-    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
-    const auto selected = g_dcCompatibility[reinterpret_cast<ULONG_PTR>(dc)].selectedPalette;
-    const auto found = g_palettes.find(reinterpret_cast<ULONG_PTR>(selected));
-    return found == g_palettes.end() ? 0 : static_cast<UINT>(found->second.entries.size());
+    const auto manager = CurrentManagerOrFail();
+    if (!manager || !HasValidDc(manager, dc, nullptr)) return GDI_ERROR;
+    // The bridge's output is true color. No physical color table is changed.
+    return 0;
 }
 
 UINT WINAPI BridgeGetPaletteEntries(HPALETTE palette, UINT start, UINT count, LPPALETTEENTRY entries)
 {
-    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
-    const auto found = g_palettes.find(reinterpret_cast<ULONG_PTR>(palette));
-    if (found == g_palettes.end() || start >= found->second.entries.size()) return 0;
-    const UINT copied = (std::min)(count, static_cast<UINT>(found->second.entries.size() - start));
-    if (entries && copied) memcpy(entries, found->second.entries.data() + start, copied * sizeof(PALETTEENTRY));
+    const auto snapshot = GetGuestPaletteEntries(reinterpret_cast<ULONG_PTR>(palette));
+    if (!snapshot) return 0;
+    if (!entries) return static_cast<UINT>(snapshot->size());
+    if (start >= snapshot->size()) return 0;
+    const UINT copied = (std::min)(count, static_cast<UINT>(snapshot->size() - start));
+    if (copied && !CopyGuestGdiBytes(entries, snapshot->data() + start, copied * sizeof(PALETTEENTRY)))
+    { BridgeSetLastError(ERROR_NOACCESS); return 0; }
     return copied;
 }
 
 UINT WINAPI BridgeSetPaletteEntries(HPALETTE palette, UINT start, UINT count, const PALETTEENTRY* entries)
 {
-    if (!entries && count) return 0; std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
-    auto found = g_palettes.find(reinterpret_cast<ULONG_PTR>(palette));
-    if (found == g_palettes.end() || start >= found->second.entries.size()) return 0;
-    const UINT copied = (std::min)(count, static_cast<UINT>(found->second.entries.size() - start));
-    if (copied) memcpy(found->second.entries.data() + start, entries, copied * sizeof(PALETTEENTRY));
-    return copied;
+    if (!entries || !count) return 0;
+    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
+    const auto found = g_palettes.find(reinterpret_cast<ULONG_PTR>(palette));
+    if (found == g_palettes.end()) return 0;
+    auto& published = found->second->entries;
+    const auto current = std::atomic_load(&published);
+    if (start >= current->size()) return 0;
+    const UINT copied = (std::min)(count, static_cast<UINT>(current->size() - start));
+    try
+    {
+        auto updated = std::make_shared<std::vector<MiniGdi::PaletteEntry>>(*current);
+        if (!CopyGuestGdiBytes(updated->data() + start, entries, copied * sizeof(PALETTEENTRY)))
+        { BridgeSetLastError(ERROR_NOACCESS); return 0; }
+        std::atomic_store(&published, std::shared_ptr<const std::vector<MiniGdi::PaletteEntry>>(std::move(updated)));
+        return copied;
+    }
+    catch (const std::bad_alloc&)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
 }
 
 BOOL WINAPI BridgeResizePalette(HPALETTE palette, UINT count)
 {
+    if (!count || count > 0xffffu) return FALSE;
     std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
-    auto found = g_palettes.find(reinterpret_cast<ULONG_PTR>(palette)); if (found == g_palettes.end()) return FALSE;
-    try { found->second.entries.resize(count); } catch (...) { return FALSE; } return TRUE;
+    const auto found = g_palettes.find(reinterpret_cast<ULONG_PTR>(palette));
+    if (found == g_palettes.end()) return FALSE;
+    auto& published = found->second->entries;
+    try
+    {
+        auto updated = std::make_shared<std::vector<MiniGdi::PaletteEntry>>(*std::atomic_load(&published));
+        updated->resize(count);
+        std::atomic_store(&published, std::shared_ptr<const std::vector<MiniGdi::PaletteEntry>>(std::move(updated)));
+        return TRUE;
+    }
+    catch (const std::bad_alloc&)
+    { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
 }
 
 UINT WINAPI BridgeGetNearestPaletteIndex(HPALETTE palette, COLORREF color)
 {
-    std::lock_guard<std::mutex> guard(g_gdiCompatibilityLock);
-    const auto found = g_palettes.find(reinterpret_cast<ULONG_PTR>(palette));
-    if (found == g_palettes.end() || found->second.entries.empty()) return CLR_INVALID;
+    const auto snapshot = GetGuestPaletteEntries(reinterpret_cast<ULONG_PTR>(palette));
+    if (!snapshot || snapshot->empty()) return CLR_INVALID;
     UINT best = 0; unsigned long bestDistance = (std::numeric_limits<unsigned long>::max)();
-    for (UINT index = 0; index < found->second.entries.size(); ++index)
+    for (UINT index = 0; index < snapshot->size(); ++index)
     {
-        const auto& entry = found->second.entries[index];
-        const long dr = GetRValue(color) - entry.peRed, dg = GetGValue(color) - entry.peGreen, db = GetBValue(color) - entry.peBlue;
+        const auto& entry = (*snapshot)[index];
+        const long dr = GetRValue(color) - entry.red, dg = GetGValue(color) - entry.green, db = GetBValue(color) - entry.blue;
         const unsigned long distance = static_cast<unsigned long>(dr*dr + dg*dg + db*db);
         if (distance < bestDistance) { bestDistance = distance; best = index; }
     }
     return best;
 }
 
-BOOL WINAPI BridgeUpdateColors(HDC dc) { return BridgeRealizePalette(dc) || !DcState(dc).selectedPalette; }
+COLORREF WINAPI BridgeGetNearestColor(HDC dc, COLORREF color)
+{
+    const auto manager = CurrentManagerOrFail();
+    MiniGdi::DcHandle handle;
+    if (!manager || !HasValidDc(manager, dc, &handle)) return CLR_INVALID;
+    auto& gdi = manager->Gdi();
+    MiniGdi::BitmapFormat format;
+    if (gdi.IsMemoryDc(handle) && !gdi.GetBitmapFormat(
+        gdi.GetCurrentObject(handle, MiniGdi::ObjectKind::Bitmap), &format)) return CLR_INVALID;
+
+    if ((color & 0xff000000u) == 0x01000000u)
+    {
+        const auto* palette = gdi.GetPalette(handle);
+        const auto entries = std::atomic_load(&palette->entries);
+        const size_t index = LOWORD(color);
+        const auto& entry = (*entries)[index < entries->size() ? index : 0];
+        color = RGB(entry.red, entry.green, entry.blue);
+    }
+    const auto red = GetRValue(color), green = GetGValue(color), blue = GetBValue(color);
+    if (format.bitsPerPixel == 1)
+        return red + green + blue >= 383 ? RGB(255, 255, 255) : RGB(0, 0, 0);
+    if (format.bitsPerPixel == 16)
+    {
+        const auto quantize = [](BYTE channel) { return ExpandDibChannel(PackDibChannel(channel, 31u), 31u); };
+        return RGB(quantize(red), quantize(green), quantize(blue));
+    }
+    if (format.bitsPerPixel == 24 || format.bitsPerPixel == 32) return RGB(red, green, blue);
+    BridgeSetLastError(ERROR_NOT_SUPPORTED);
+    return CLR_INVALID;
+}
+
+BOOL WINAPI BridgeUpdateColors(HDC dc) { return BridgeRealizePalette(dc) != GDI_ERROR; }
 int WINAPI BridgeSetICMMode(HDC dc, int mode)
 {
     if (mode != 1 && mode != 2 && mode != 3) return 0;

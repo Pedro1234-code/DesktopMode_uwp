@@ -686,6 +686,727 @@ struct PreserveNativeLastError
     ~PreserveNativeLastError() { SetGuestLastError(saved); }
 };
 
+constexpr size_t MaximumEnvironmentCharacters = 512u * 1024u;
+constexpr LONG NtVariableNotFound = static_cast<LONG>(0xc0000100u);
+constexpr LONG NtBufferTooSmall = static_cast<LONG>(0xc0000023u);
+
+ProcessEnvironment* NativeProcessEnvironment()
+{
+    const auto loader = CurrentGuestModuleLoader();
+    return loader ? &loader->Environment() : nullptr;
+}
+
+LONG CaptureEnvironmentBlock(const wchar_t* input, size_t capacity, ProcessEnvironment& environment)
+{
+    std::vector<std::wstring> entries;
+    std::wstring entry;
+    for (size_t offset = 0; offset < capacity; ++offset)
+    {
+        wchar_t value = 0;
+        if (!CopyConsoleBytes(&value, input + offset, sizeof(value))) return NtAccessViolation;
+        if (value) entry.push_back(value);
+        else if (entry.empty())
+        {
+            environment.Initialize(entries);
+            return 0;
+        }
+        else
+        {
+            entries.push_back(std::move(entry));
+            entry.clear();
+        }
+    }
+    return NtInvalidParameter;
+}
+
+LONG CaptureNativeWideText(const wchar_t* input, size_t count, std::wstring& text)
+{
+    if (count > MaximumEnvironmentCharacters) return NtInvalidParameter;
+    text.resize(count);
+    if (count && (!input || !CopyConsoleBytes(&text[0], input, count * sizeof(wchar_t)))) return NtAccessViolation;
+    return 0;
+}
+
+LONG CaptureNativeWideText(const GuestUnicodeString* input, std::wstring& text)
+{
+    GuestUnicodeString captured{};
+    if (!input) return NtInvalidParameter;
+    if (!CopyConsoleBytes(&captured, input, sizeof(captured))) return NtAccessViolation;
+    if (captured.length > captured.maximumLength || captured.length % sizeof(wchar_t)) return NtInvalidParameter;
+    return CaptureNativeWideText(captured.buffer, captured.length / sizeof(wchar_t), text);
+}
+
+LONG ReadNativeEnvironmentValue(const wchar_t* block, const std::wstring& name, std::wstring& value)
+{
+    if (name.empty() || name.find(L'\0') != std::wstring::npos) return NtVariableNotFound;
+    ProcessEnvironment temporary;
+    auto* environment = NativeProcessEnvironment();
+    if (block)
+    {
+        const LONG status = CaptureEnvironmentBlock(block, MaximumEnvironmentCharacters, temporary);
+        if (status) return status;
+        environment = &temporary;
+    }
+    return environment && environment->Get(name, &value) ? 0 : NtVariableNotFound;
+}
+
+LONG ReturnNativeEnvironmentBlock(ProcessEnvironment& environment, const std::vector<wchar_t>& contents,
+    wchar_t** output)
+{
+    if (contents.size() > MaximumEnvironmentCharacters) return NtInvalidParameter;
+    auto* block = environment.AllocateNativeBlock(contents);
+    if (!block) return NativeStatus(ERROR_NOT_ENOUGH_MEMORY);
+    if (CopyConsoleBytes(output, &block, sizeof(block))) return 0;
+    environment.FreeNativeBlock(block);
+    return NtAccessViolation;
+}
+
+LONG NTAPI GuestRtlCreateEnvironment(BOOLEAN inherit, wchar_t** output)
+{
+    const auto environment = NativeProcessEnvironment();
+    if (!environment) return NtInvalidHandle;
+    if (!ProbeNativeOutput(output, sizeof(*output))) return NtAccessViolation;
+    try
+    {
+        const auto contents = inherit ? environment->Block() : std::vector<wchar_t>(2, L'\0');
+        return ReturnNativeEnvironmentBlock(*environment, contents, output);
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG NTAPI GuestRtlCreateEnvironmentEx(const wchar_t* source, wchar_t** output, ULONG flags)
+{
+    constexpr ULONG Empty = 4;
+    if (flags & ~Empty) return NtNotSupported;
+    if ((flags & Empty) || !source) return GuestRtlCreateEnvironment((flags & Empty) == 0, output);
+    const auto environment = NativeProcessEnvironment();
+    if (!environment) return NtInvalidHandle;
+    if (!ProbeNativeOutput(output, sizeof(*output))) return NtAccessViolation;
+    try
+    {
+        ProcessEnvironment temporary;
+        const LONG status = CaptureEnvironmentBlock(source, MaximumEnvironmentCharacters, temporary);
+        return status ? status : ReturnNativeEnvironmentBlock(*environment, temporary.Block(), output);
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG NTAPI GuestRtlDestroyEnvironment(wchar_t* block)
+{
+    const auto environment = NativeProcessEnvironment();
+    return !block || (environment && environment->FreeNativeBlock(block)) ? 0 : NtInvalidParameter;
+}
+
+LONG NTAPI GuestRtlQueryEnvironmentVariable(const wchar_t* block, const wchar_t* name, SIZE_T nameLength,
+    wchar_t* output, SIZE_T capacity, SIZE_T* returned)
+{
+    if (!returned) return NtInvalidParameter;
+    try
+    {
+        std::wstring key, value;
+        LONG status = CaptureNativeWideText(name, nameLength, key);
+        if (status) return status;
+        status = ReadNativeEnvironmentValue(block, key, value);
+        SIZE_T length = value.size();
+        if (!status && length >= capacity)
+        {
+            status = NtBufferTooSmall;
+            ++length;
+            constexpr wchar_t empty = 0;
+            if (capacity && (!output || !CopyConsoleBytes(output, &empty, sizeof(empty)))) return NtAccessViolation;
+        }
+        if (!CopyConsoleBytes(returned, &length, sizeof(length))) return NtAccessViolation;
+        if (status) return status;
+        const SIZE_T copied = (std::min)(capacity, length + 1);
+        return (!copied || (output && CopyConsoleBytes(output, value.c_str(), copied * sizeof(wchar_t))))
+            ? 0 : NtAccessViolation;
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG NTAPI GuestRtlQueryEnvironmentVariableU(const wchar_t* block, const GuestUnicodeString* name,
+    GuestUnicodeString* output)
+{
+    if (!output) return NtInvalidParameter;
+    try
+    {
+        GuestUnicodeString result{};
+        if (!CopyConsoleBytes(&result, output, sizeof(result))) return NtAccessViolation;
+        std::wstring key, value;
+        LONG status = CaptureNativeWideText(name, key);
+        if (status) return status;
+        status = ReadNativeEnvironmentValue(block, key, value);
+        const size_t bytes = value.size() * sizeof(wchar_t);
+        if (bytes > USHRT_MAX) return NtInvalidParameter;
+        result.length = static_cast<USHORT>(bytes);
+        if (!status && bytes + sizeof(wchar_t) > result.maximumLength)
+        {
+            status = NtBufferTooSmall;
+            constexpr wchar_t empty = 0;
+            if (result.maximumLength >= sizeof(wchar_t) &&
+                (!result.buffer || !CopyConsoleBytes(result.buffer, &empty, sizeof(empty)))) return NtAccessViolation;
+        }
+        if (!status)
+        {
+            const size_t capacity = result.maximumLength - result.maximumLength % sizeof(wchar_t);
+            const size_t copied = (std::min)(capacity, bytes + sizeof(wchar_t));
+            if (copied && (!result.buffer || !CopyConsoleBytes(result.buffer, value.c_str(), copied)))
+                return NtAccessViolation;
+        }
+        return CopyConsoleBytes(output, &result, sizeof(result)) ? status : NtAccessViolation;
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG SetNativeEnvironmentVariable(wchar_t** block, const std::wstring& name, const wchar_t* value)
+{
+    auto* current = NativeProcessEnvironment();
+    if (!current) return NtInvalidHandle;
+    wchar_t* original = nullptr;
+    ProcessEnvironment temporary;
+    auto* selected = current;
+    if (block)
+    {
+        if (!ProbeNativeOutput(block, sizeof(*block)) || !CopyConsoleBytes(&original, block, sizeof(original)))
+            return NtAccessViolation;
+        if (original)
+        {
+            if (!current->OwnsNativeBlock(original)) return NtInvalidParameter;
+            const LONG status = CaptureEnvironmentBlock(original, MaximumEnvironmentCharacters, temporary);
+            if (status) return status;
+        }
+        selected = &temporary;
+    }
+    const DWORD error = selected->Set(name.c_str(), value, true);
+    if (error) return error == ERROR_ENVVAR_NOT_FOUND ? NtVariableNotFound : NativeStatus(error);
+    if (!block) return 0;
+    const auto contents = temporary.Block();
+    if (contents.size() > MaximumEnvironmentCharacters) return NtInvalidParameter;
+    auto* replacement = current->AllocateNativeBlock(contents);
+    if (!replacement) return NativeStatus(ERROR_NOT_ENOUGH_MEMORY);
+    if (!CopyConsoleBytes(block, &replacement, sizeof(replacement)))
+    {
+        current->FreeNativeBlock(replacement);
+        return NtAccessViolation;
+    }
+    if (original) current->FreeNativeBlock(original);
+    return 0;
+}
+
+LONG NTAPI GuestRtlSetEnvironmentVariable(wchar_t** block, const GuestUnicodeString* name,
+    const GuestUnicodeString* value)
+{
+    try
+    {
+        std::wstring key, data;
+        const LONG nameStatus = CaptureNativeWideText(name, key);
+        if (nameStatus) return nameStatus;
+        const LONG valueStatus = value ? CaptureNativeWideText(value, data) : 0;
+        if (valueStatus) return valueStatus;
+        if (key.find(L'\0') != std::wstring::npos || data.find(L'\0') != std::wstring::npos) return NtInvalidParameter;
+        return SetNativeEnvironmentVariable(block, key, value ? data.c_str() : nullptr);
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG NTAPI GuestRtlSetEnvironmentVar(wchar_t** block, const wchar_t* name, SIZE_T nameLength,
+    const wchar_t* value, SIZE_T valueLength)
+{
+    try
+    {
+        std::wstring key, data;
+        const LONG nameStatus = CaptureNativeWideText(name, nameLength, key);
+        if (nameStatus) return nameStatus;
+        const LONG valueStatus = CaptureNativeWideText(value, valueLength, data);
+        if (valueStatus) return valueStatus;
+        if (key.find(L'\0') != std::wstring::npos || data.find(L'\0') != std::wstring::npos) return NtInvalidParameter;
+        return SetNativeEnvironmentVariable(block, key, value ? data.c_str() : nullptr);
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG NTAPI GuestRtlSetEnvironmentStrings(const wchar_t* block, SIZE_T bytes)
+{
+    const auto environment = NativeProcessEnvironment();
+    if (!environment) return NtInvalidHandle;
+    if (!block || !bytes || bytes % sizeof(wchar_t) || bytes / sizeof(wchar_t) > MaximumEnvironmentCharacters)
+        return NtInvalidParameter;
+    try { return CaptureEnvironmentBlock(block, bytes / sizeof(wchar_t), *environment); }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG NTAPI GuestRtlExpandEnvironmentStrings(const wchar_t* block, const wchar_t* source, SIZE_T sourceLength,
+    wchar_t* output, SIZE_T capacity, SIZE_T* returned)
+{
+    try
+    {
+        std::wstring text;
+        LONG status = CaptureNativeWideText(source, sourceLength, text);
+        if (status) return status;
+        ProcessEnvironment temporary;
+        auto* environment = NativeProcessEnvironment();
+        if (block)
+        {
+            status = CaptureEnvironmentBlock(block, MaximumEnvironmentCharacters, temporary);
+            if (status) return status;
+            environment = &temporary;
+        }
+        if (!environment) return NtInvalidHandle;
+        const auto expanded = environment->Expand(text);
+        const SIZE_T required = expanded.size() + 1;
+        if (returned && !CopyConsoleBytes(returned, &required, sizeof(required))) return NtAccessViolation;
+        if (!output || capacity < required) return NtBufferTooSmall;
+        return CopyConsoleBytes(output, expanded.c_str(), required * sizeof(wchar_t)) ? 0 : NtAccessViolation;
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG NTAPI GuestRtlExpandEnvironmentStringsU(const wchar_t* block, const GuestUnicodeString* source,
+    GuestUnicodeString* output, ULONG* returned)
+{
+    if (!source || !output) return NtInvalidParameter;
+    GuestUnicodeString input{}, result{};
+    if (!CopyConsoleBytes(&input, source, sizeof(input)) || !CopyConsoleBytes(&result, output, sizeof(result)))
+        return NtAccessViolation;
+    if (input.length > input.maximumLength || input.length % sizeof(wchar_t)) return NtInvalidParameter;
+    SIZE_T required = 0;
+    const LONG status = GuestRtlExpandEnvironmentStrings(block, input.buffer, input.length / sizeof(wchar_t),
+        result.buffer, result.maximumLength / sizeof(wchar_t), &required);
+    if (required > ULONG_MAX / sizeof(wchar_t)) return NtInvalidParameter;
+    const ULONG bytes = static_cast<ULONG>(required * sizeof(wchar_t));
+    if (returned && !CopyConsoleBytes(returned, &bytes, sizeof(bytes))) return NtAccessViolation;
+    if (status) return status;
+    result.length = static_cast<USHORT>(bytes - sizeof(wchar_t));
+    return CopyConsoleBytes(output, &result, sizeof(result)) ? 0 : NtAccessViolation;
+}
+
+ULONG NTAPI GuestRtlGetCurrentDirectoryU(ULONG capacity, wchar_t* output)
+{
+    const auto storage = CurrentGuestStorageContext();
+    if (!storage) return 0;
+    try
+    {
+        const auto path = storage->CurrentDirectory();
+        const ULONG bytes = static_cast<ULONG>(path.size() * sizeof(wchar_t));
+        const ULONG required = bytes + sizeof(wchar_t);
+        if (capacity < required) return required;
+        return output && CopyConsoleBytes(output, path.c_str(), required) ? bytes : 0;
+    }
+    catch (const std::bad_alloc&) { return 0; }
+}
+
+LONG NTAPI GuestRtlSetCurrentDirectoryU(const GuestUnicodeString* input)
+{
+    const auto storage = CurrentGuestStorageContext();
+    if (!storage) return NtInvalidHandle;
+    try
+    {
+        std::wstring path;
+        const LONG status = CaptureNativeWideText(input, path);
+        if (status) return status;
+        if (path.find(L'\0') != std::wstring::npos) return NtObjectNameInvalid;
+        DWORD error = ERROR_SUCCESS;
+        return storage->SetCurrentDirectory(path.c_str(), &error) ? 0 : NativeObjectStatus(error);
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+struct GuestThreadAttribute
+{
+    ULONG_PTR attribute;
+    SIZE_T size;
+    void* value;
+    SIZE_T* returned;
+};
+static_assert(sizeof(GuestThreadAttribute) == 32, "PS_ATTRIBUTE x64 ABI");
+
+LONG CreateNativeGuestThread(HANDLE process, DWORD access, LPTHREAD_START_ROUTINE entry, void* argument,
+    bool suspended, bool inherit, HANDLE* output, GuestClientId* clientId, SIZE_T* clientIdLength)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    const auto runtime = CurrentGuestRuntime();
+    if (!kernel || !runtime || !kernel->IsCurrentProcessHandle(process, PROCESS_CREATE_THREAD))
+        return NtInvalidHandle;
+    if (!entry || (suspended && !output)) return NtInvalidParameter;
+    if ((output && !ProbeNativeOutput(output, sizeof(*output))) ||
+        (clientId && !ProbeNativeOutput(clientId, sizeof(*clientId))) ||
+        (clientIdLength && !ProbeNativeOutput(clientIdLength, sizeof(*clientIdLength))))
+        return NtAccessViolation;
+    DWORD error = ERROR_SUCCESS, id = 0;
+    const HANDLE thread = runtime->LaunchThread(0, entry, argument, suspended ? CREATE_SUSPENDED : 0,
+        &id, &error, inherit, access);
+    if (!thread)
+        return error == ERROR_OPERATION_ABORTED ? static_cast<LONG>(0xc0000120u) : NativeStatus(error);
+    const GuestClientId identity{reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(BridgeGetCurrentProcessId())),
+        reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(id))};
+    constexpr SIZE_T IdentitySize = sizeof(identity);
+    const bool copied = (!clientId || CopyConsoleBytes(clientId, &identity, sizeof(identity))) &&
+        (!clientIdLength || CopyConsoleBytes(clientIdLength, &IdentitySize, sizeof(IdentitySize))) &&
+        (!output || CopyConsoleBytes(output, &thread, sizeof(thread)));
+    if (!copied && suspended) kernel->TerminateGuestThread(thread, ERROR_OPERATION_ABORTED, nullptr, false);
+    if (!copied || !output) kernel->CloseHandle(thread, nullptr);
+    return copied ? 0 : NtAccessViolation;
+}
+
+LONG NTAPI GuestNtCreateThreadEx(HANDLE* output, DWORD access, const GuestObjectAttributes* attributes,
+    HANDLE process, LPTHREAD_START_ROUTINE entry, void* argument, ULONG flags, SIZE_T zeroBits,
+    SIZE_T stackCommit, SIZE_T stackReserve, const void* attributeList)
+{
+    const PreserveNativeLastError preserve;
+    constexpr ULONG Suspended = 1, Inherit = 2;
+    if (!output) return NtInvalidParameter;
+    if ((flags & ~Suspended) || zeroBits || stackCommit || stackReserve) return NtNotSupported;
+    bool inherit = false;
+    if (attributes)
+    {
+        GuestObjectAttributes object{};
+        if (!CopyConsoleBytes(&object, attributes, sizeof(object))) return NtAccessViolation;
+        if (object.length != sizeof(object)) return NtInvalidParameter;
+        if (object.root || object.name || object.security || object.qos || (object.attributes & ~Inherit))
+            return NtNotSupported;
+        inherit = (object.attributes & Inherit) != 0;
+    }
+    GuestThreadAttribute attr{};
+    if (attributeList)
+    {
+        SIZE_T totalLength = 0;
+        if (!CopyConsoleBytes(&totalLength, attributeList, sizeof(totalLength))) return NtAccessViolation;
+        if (totalLength != sizeof(totalLength))
+        {
+            if (totalLength != sizeof(totalLength) + sizeof(attr)) return NtNotSupported;
+            if (!CopyConsoleBytes(&attr, static_cast<const BYTE*>(attributeList) + sizeof(totalLength), sizeof(attr)))
+                return NtAccessViolation;
+            constexpr ULONG_PTR ClientIdAttribute = 0x10003;
+            if (attr.attribute != ClientIdAttribute) return NtNotSupported;
+            if (attr.size != sizeof(GuestClientId) || !attr.value) return NtInvalidParameter;
+        }
+    }
+    return CreateNativeGuestThread(process, access, entry, argument, (flags & Suspended) != 0,
+        inherit, output, static_cast<GuestClientId*>(attr.value), attr.returned);
+}
+
+LONG NTAPI GuestRtlCreateUserThread(HANDLE process, void* security, BOOLEAN suspend, ULONG zeroBits,
+    SIZE_T stackReserve, SIZE_T stackCommit, LPTHREAD_START_ROUTINE entry, void* argument,
+    HANDLE* output, GuestClientId* clientId)
+{
+    const PreserveNativeLastError preserve;
+    if (security || zeroBits || stackReserve || stackCommit) return NtNotSupported;
+    return CreateNativeGuestThread(process, THREAD_ALL_ACCESS, entry, argument,
+        suspend != FALSE, false, output, clientId, nullptr);
+}
+
+LONG NTAPI GuestNtSuspendThread(HANDLE thread, ULONG* previousCount)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    if (!kernel) return NtInvalidHandle;
+    if (previousCount && !ProbeNativeOutput(previousCount, sizeof(*previousCount))) return NtAccessViolation;
+    DWORD count = 0, error = ERROR_SUCCESS;
+    if (!kernel->SuspendStartingThread(thread, &count, &error))
+        return error == ERROR_SIGNAL_REFUSED ? static_cast<LONG>(0xc000004au) : NativeStatus(error);
+    return !previousCount || CopyConsoleBytes(previousCount, &count, sizeof(count)) ? 0 : NtAccessViolation;
+}
+
+LONG NTAPI GuestNtTerminateThread(HANDLE thread, LONG status)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    return kernel && kernel->TerminateGuestThread(thread ? thread : BridgeGetCurrentThread(),
+        static_cast<DWORD>(status), &error) ? 0 : NativeStatus(error);
+}
+
+void NTAPI GuestRtlExitUserThread(LONG status)
+{
+    BridgeExitThread(static_cast<DWORD>(status));
+}
+
+DWORD NativeSectionHandleAccess(DWORD access)
+{
+    if (access & (MAXIMUM_ALLOWED | GENERIC_ALL)) access |= SECTION_ALL_ACCESS;
+    if (access & GENERIC_READ) access |= STANDARD_RIGHTS_READ | SECTION_QUERY | SECTION_MAP_READ;
+    if (access & GENERIC_WRITE) access |= STANDARD_RIGHTS_WRITE | SECTION_MAP_WRITE;
+    if (access & GENERIC_EXECUTE) access |= STANDARD_RIGHTS_EXECUTE | SECTION_MAP_EXECUTE;
+    if (access & SECTION_MAP_EXECUTE) access |= FILE_MAP_EXECUTE;
+    return access & ~(MAXIMUM_ALLOWED | GENERIC_ALL | GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE);
+}
+
+LONG NTAPI GuestNtCreateSection(HANDLE* output, DWORD access, const GuestObjectAttributes* attributes,
+    const LARGE_INTEGER* maximumSize, ULONG protection, ULONG allocationAttributes, HANDLE file)
+{
+    const PreserveNativeLastError preserve;
+    if ((allocationAttributes & ~(SEC_COMMIT | SEC_FILE)) || (protection & ~0xffu)) return NtNotSupported;
+    if ((allocationAttributes & SEC_FILE) && !file) return NtInvalidParameter;
+    if (file == INVALID_HANDLE_VALUE) return NtInvalidHandle;
+    LARGE_INTEGER captured{};
+    if (maximumSize && !CopyConsoleBytes(&captured, maximumSize, sizeof(captured))) return NtAccessViolation;
+    if (captured.QuadPart < 0 || (!file && !captured.QuadPart)) return NtInvalidParameter;
+    try
+    {
+        return WithNativeObjectName(output, attributes, false,
+            [&](GuestKernelContext&, LPCWSTR name, bool inherit,
+                const GuestKernelContext::NativeObjectNameOptions& options, DWORD& error)
+            {
+                SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, inherit};
+                const auto section = CreateGuestFileMapping(file ? file : INVALID_HANDLE_VALUE, &security,
+                    protection | SEC_COMMIT, static_cast<DWORD>(captured.HighPart), captured.LowPart,
+                    name, NativeSectionHandleAccess(access), options.openIf);
+                error = BridgeGetLastError();
+                return section;
+            });
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG NTAPI GuestNtOpenSection(HANDLE* output, DWORD access, const GuestObjectAttributes* attributes)
+{
+    const PreserveNativeLastError preserve;
+    try
+    {
+        return WithNativeObjectName(output, attributes, true,
+            [&](GuestKernelContext&, LPCWSTR name, bool inherit,
+                const GuestKernelContext::NativeObjectNameOptions&, DWORD& error)
+            {
+                const auto section = OpenGuestFileMapping(NativeSectionHandleAccess(access), inherit, name);
+                error = BridgeGetLastError();
+                return section;
+            });
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+bool OwnNativeMemoryProcess(HANDLE process, DWORD access)
+{
+    if (process == BridgeGetCurrentProcess()) return true;
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD id = 0;
+    return kernel && kernel->GetCompletionId(process, true, &id, nullptr, access) &&
+        id == BridgeGetCurrentProcessId();
+}
+
+LONG NativeSectionStatus(DWORD error)
+{
+    if (error == ERROR_MAPPED_ALIGNMENT) return static_cast<LONG>(0xc0000220u);
+    if (error == ERROR_INVALID_ADDRESS) return static_cast<LONG>(0xc0000019u);
+    if (error == ERROR_FILE_INVALID) return static_cast<LONG>(0xc000011eu);
+    return NativeObjectStatus(error);
+}
+
+LONG NTAPI GuestNtMapViewOfSection(HANDLE section, HANDLE process, void** base, ULONG_PTR zeroBits,
+    SIZE_T commitSize, LARGE_INTEGER* sectionOffset, SIZE_T* viewSize, ULONG inheritDisposition,
+    ULONG allocationType, ULONG protection)
+{
+    const PreserveNativeLastError preserve;
+    if (!OwnNativeMemoryProcess(process, PROCESS_VM_OPERATION)) return NtInvalidHandle;
+    if (!ProbeNativeOutput(base, sizeof(*base)) || !ProbeNativeOutput(viewSize, sizeof(*viewSize)) ||
+        (sectionOffset && !ProbeNativeOutput(sectionOffset, sizeof(*sectionOffset)))) return NtAccessViolation;
+    if (inheritDisposition != 1 && inheritDisposition != 2) return NtInvalidParameter;
+    void* requestedAddress = nullptr;
+    SIZE_T size = 0;
+    LARGE_INTEGER offset{};
+    if (!CopyConsoleBytes(&requestedAddress, base, sizeof(requestedAddress)) ||
+        !CopyConsoleBytes(&size, viewSize, sizeof(size)) ||
+        (sectionOffset && !CopyConsoleBytes(&offset, sectionOffset, sizeof(offset)))) return NtAccessViolation;
+    if (requestedAddress || zeroBits || allocationType) return NtNotSupported;
+    if (offset.QuadPart < 0) return NtInvalidParameter;
+    DWORD mapAccess = 0;
+    switch (protection)
+    {
+    case PAGE_READONLY: mapAccess = FILE_MAP_READ; break;
+    case PAGE_READWRITE: mapAccess = FILE_MAP_WRITE; break;
+    case PAGE_WRITECOPY: mapAccess = FILE_MAP_COPY; break;
+    case PAGE_EXECUTE_READ: mapAccess = FILE_MAP_EXECUTE | FILE_MAP_READ; break;
+    case PAGE_EXECUTE_READWRITE: mapAccess = FILE_MAP_EXECUTE | FILE_MAP_WRITE; break;
+    case PAGE_EXECUTE_WRITECOPY: mapAccess = FILE_MAP_EXECUTE | FILE_MAP_COPY; break;
+    default: return NtNotSupported;
+    }
+    const auto kernel = CurrentGuestKernelContext();
+    const auto mapping = kernel ? std::static_pointer_cast<GuestFileMapping>(kernel->LookupFileMappingHandle(section))
+                                : nullptr;
+    if (!mapping) return NtInvalidHandle;
+    if (mapping->protection & SEC_RESERVE) return NtNotSupported;
+    SYSTEM_INFO system{};
+    BridgeGetSystemInfo(&system);
+    const DWORD granularity = system.dwAllocationGranularity ? system.dwAllocationGranularity : 65536u;
+    offset.QuadPart -= offset.QuadPart % granularity;
+    if (static_cast<ULONGLONG>(offset.QuadPart) >= mapping->size) return NtInvalidParameter;
+    const SIZE_T remaining = mapping->size - static_cast<SIZE_T>(offset.QuadPart);
+    if (!size) size = remaining;
+    if (size > remaining || commitSize > size) return NtInvalidParameter;
+    const SIZE_T pageSize = system.dwPageSize ? system.dwPageSize : 4096u;
+    const SIZE_T padding = (pageSize - size % pageSize) % pageSize;
+    if (padding > (std::numeric_limits<SIZE_T>::max)() - size) return NtInvalidParameter;
+    const SIZE_T mappedExtent = size + padding;
+    try
+    {
+        void* address = BridgeMapViewOfFile(section, mapAccess, static_cast<DWORD>(offset.HighPart),
+            offset.LowPart, size);
+        if (!address) return NativeSectionStatus(BridgeGetLastError());
+        if (CopyConsoleBytes(viewSize, &mappedExtent, sizeof(mappedExtent)) &&
+            (!sectionOffset || CopyConsoleBytes(sectionOffset, &offset, sizeof(offset))) &&
+            CopyConsoleBytes(base, &address, sizeof(address))) return 0;
+        UnmapGuestFileView(address, false);
+        return NtAccessViolation;
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG NTAPI GuestNtUnmapViewOfSection(HANDLE process, void* address)
+{
+    const PreserveNativeLastError preserve;
+    if (!OwnNativeMemoryProcess(process, PROCESS_VM_OPERATION)) return NtInvalidHandle;
+    return UnmapGuestFileView(address, true) ? 0 : NativeSectionStatus(BridgeGetLastError());
+}
+
+LONG NTAPI GuestNtQuerySection(HANDLE section, ULONG kind, void* output, SIZE_T length, SIZE_T* returned)
+{
+    if (kind != 0) return NtInvalidInfoClass;
+    struct BasicSection { void* base; ULONG attributes; LARGE_INTEGER size; };
+    static_assert(sizeof(BasicSection) == 24, "SECTION_BASIC_INFORMATION x64 ABI");
+    constexpr SIZE_T Required = sizeof(BasicSection);
+    if (length < Required) return NtLengthMismatch;
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD access = 0;
+    const auto mapping = kernel ? std::static_pointer_cast<GuestFileMapping>(
+        kernel->LookupFileMappingHandle(section, &access)) : nullptr;
+    if (!mapping) return NtInvalidHandle;
+    if (!(access & SECTION_QUERY)) return static_cast<LONG>(0xc0000022u);
+    BasicSection info{};
+    info.attributes = mapping->protection & ~0xffu;
+    if (mapping->backing) info.attributes |= SEC_FILE;
+    if (!(info.attributes & (SEC_COMMIT | SEC_RESERVE))) info.attributes |= SEC_COMMIT;
+    info.size.QuadPart = static_cast<LONGLONG>(mapping->size);
+    if (!output || !CopyConsoleBytes(output, &info, Required) ||
+        (returned && !CopyConsoleBytes(returned, &Required, sizeof(Required)))) return NtAccessViolation;
+    return 0;
+}
+
+LONG CaptureNativeMemoryRange(void** base, SIZE_T* size, void*& address, SIZE_T& bytes)
+{
+    if (!ProbeNativeOutput(base, sizeof(*base)) || !ProbeNativeOutput(size, sizeof(*size)) ||
+        !CopyConsoleBytes(&address, base, sizeof(address)) || !CopyConsoleBytes(&bytes, size, sizeof(bytes)))
+        return NtAccessViolation;
+    return 0;
+}
+
+LONG ReturnNativeMemoryRange(void** base, SIZE_T* size, void* address, SIZE_T bytes)
+{
+    return CopyConsoleBytes(base, &address, sizeof(address)) &&
+        CopyConsoleBytes(size, &bytes, sizeof(bytes)) ? 0 : NtAccessViolation;
+}
+
+LONG NTAPI GuestNtAllocateVirtualMemory(HANDLE process, void** base, ULONG_PTR zeroBits, SIZE_T* size,
+    ULONG allocationType, ULONG protection)
+{
+    const PreserveNativeLastError preserve;
+    if (!OwnNativeMemoryProcess(process, PROCESS_VM_OPERATION)) return NtInvalidHandle;
+    if (zeroBits) return NtNotSupported;
+    void* address = nullptr;
+    SIZE_T bytes = 0;
+    const LONG captured = CaptureNativeMemoryRange(base, size, address, bytes);
+    if (captured) return captured;
+
+    SYSTEM_INFO system{};
+    BridgeGetSystemInfo(&system);
+    const bool reserve = !address || (allocationType & MEM_RESERVE);
+    const auto alignment = reserve ? system.dwAllocationGranularity : system.dwPageSize;
+    if (!RoundGuestMemoryRange(address, bytes, alignment, system.dwPageSize, address, bytes))
+        return NtInvalidParameter;
+    void* allocation = BridgeVirtualAlloc(address, bytes, allocationType, protection);
+    if (!allocation) return NativeSectionStatus(BridgeGetLastError());
+    const LONG status = ReturnNativeMemoryRange(base, size, allocation, bytes);
+    if (status && reserve) BridgeVirtualFree(allocation, 0, MEM_RELEASE);
+    return status;
+}
+
+LONG NTAPI GuestNtFreeVirtualMemory(HANDLE process, void** base, SIZE_T* size, ULONG freeType)
+{
+    const PreserveNativeLastError preserve;
+    if (!OwnNativeMemoryProcess(process, PROCESS_VM_OPERATION)) return NtInvalidHandle;
+    void* address = nullptr;
+    SIZE_T bytes = 0;
+    const LONG captured = CaptureNativeMemoryRange(base, size, address, bytes);
+    if (captured) return captured;
+    if (!address || (freeType != MEM_RELEASE && freeType != MEM_DECOMMIT) ||
+        (freeType == MEM_RELEASE && bytes)) return NtInvalidParameter;
+
+    SYSTEM_INFO system{};
+    BridgeGetSystemInfo(&system);
+    if (bytes && !RoundGuestMemoryRange(address, bytes, system.dwPageSize, system.dwPageSize, address, bytes))
+        return NtInvalidParameter;
+    SIZE_T extent = 0;
+    if (!FreeGuestVirtualMemory(address, bytes, freeType, &extent))
+        return NativeSectionStatus(BridgeGetLastError());
+    return ReturnNativeMemoryRange(base, size, address, extent);
+}
+
+LONG NTAPI GuestNtProtectVirtualMemory(HANDLE process, void** base, SIZE_T* size,
+    ULONG protection, ULONG* oldProtection)
+{
+    const PreserveNativeLastError preserve;
+    if (!OwnNativeMemoryProcess(process, PROCESS_VM_OPERATION)) return NtInvalidHandle;
+    if (!ProbeNativeOutput(oldProtection, sizeof(*oldProtection))) return NtAccessViolation;
+    void* address = nullptr;
+    SIZE_T bytes = 0;
+    const LONG captured = CaptureNativeMemoryRange(base, size, address, bytes);
+    if (captured) return captured;
+
+    SYSTEM_INFO system{};
+    BridgeGetSystemInfo(&system);
+    if (!address || !RoundGuestMemoryRange(address, bytes, system.dwPageSize, system.dwPageSize, address, bytes))
+        return NtInvalidParameter;
+    const auto kernel = CurrentGuestKernelContext();
+    std::lock_guard<std::mutex> guard(g_guestVirtualMemoryLock);
+    if (FindGuestVirtualReservation(kernel, reinterpret_cast<ULONG_PTR>(address), bytes) == g_guestVirtualMemory.end())
+        return static_cast<LONG>(0xc0000019u);
+    DWORD previous = 0;
+    if (!BridgeVirtualProtect(address, bytes, protection, &previous)) return NativeSectionStatus(BridgeGetLastError());
+    return !CopyConsoleBytes(oldProtection, &previous, sizeof(previous)) ? NtAccessViolation :
+        ReturnNativeMemoryRange(base, size, address, bytes);
+}
+
+bool ReadGuestMemoryBasicInformation(void* address, MEMORY_BASIC_INFORMATION& result)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    const auto value = reinterpret_cast<ULONG_PTR>(address);
+    {
+        std::lock_guard<std::mutex> guard(g_guestVirtualMemoryLock);
+        if (FindGuestVirtualReservation(kernel, value, 1) != g_guestVirtualMemory.end())
+            return ::VirtualQuery(address, &result, sizeof(result)) != 0;
+    }
+    {
+        std::lock_guard<std::mutex> guard(g_fileMappingsLock);
+        const auto found = std::find_if(g_fileMappingViews.begin(), g_fileMappingViews.end(), [=](const auto& entry)
+        {
+            const auto start = reinterpret_cast<ULONG_PTR>(entry.first);
+            return entry.second.owner == kernel && value >= start && value - start < entry.second.size;
+        });
+        if (found != g_fileMappingViews.end()) return ::VirtualQuery(address, &result, sizeof(result)) != 0;
+    }
+    const ULONG_PTR image = reinterpret_cast<ULONG_PTR>(CurrentGuestImageBase());
+    HMODULE module = nullptr;
+    if (image && value >= image && value - image < CurrentGuestImageSize())
+        module = reinterpret_cast<HMODULE>(image);
+    else if (const auto loader = CurrentGuestModuleLoader())
+        loader->GetModuleHandleFromAddress(value, &module, nullptr, false, false);
+    if (!module || !::VirtualQuery(address, &result, sizeof(result)) || result.AllocationBase != module) return false;
+    result.Type = MEM_IMAGE;
+    return true;
+}
+
+LONG NTAPI GuestNtQueryVirtualMemory(HANDLE process, void* address, ULONG kind, void* output,
+    SIZE_T length, SIZE_T* returned)
+{
+    if (!OwnNativeMemoryProcess(process, PROCESS_QUERY_INFORMATION)) return NtInvalidHandle;
+    if (kind != 0) return NtInvalidInfoClass;
+    constexpr SIZE_T Required = sizeof(MEMORY_BASIC_INFORMATION);
+    if (length < Required) return NtLengthMismatch;
+    MEMORY_BASIC_INFORMATION result{};
+    if (!ReadGuestMemoryBasicInformation(address, result)) return static_cast<LONG>(0xc0000019u);
+    if (!output || !CopyConsoleBytes(output, &result, Required) ||
+        (returned && !CopyConsoleBytes(returned, &Required, sizeof(Required)))) return NtAccessViolation;
+    return 0;
+}
+
+
 LONG NativeLoaderStatus(DWORD error, bool ordinal = false)
 {
     switch (error)
@@ -841,7 +1562,158 @@ LONG WINAPI GuestNtClose(HANDLE handle)
     const PreserveNativeLastError preserve;
     const auto registry = CurrentGuestRegistryContext();
     if (registry && registry->CloseKey(reinterpret_cast<HKEY>(handle), nullptr)) return 0;
-    return BridgeCloseHandle(handle) ? 0 : NativeStatus(BridgeGetLastError());
+    if (BridgeCloseHandle(handle)) return 0;
+    const DWORD error = BridgeGetLastError();
+    DWORD flags = 0;
+    if (error == ERROR_INVALID_HANDLE && BridgeGetHandleInformation(handle, &flags) &&
+        (flags & GuestKernelContext::HandleProtectFromClose)) return static_cast<LONG>(0xc0000235u);
+    return NativeStatus(error);
+}
+
+struct GuestObjectHandleFlags
+{
+    BOOLEAN inherit;
+    BOOLEAN protectFromClose;
+};
+static_assert(sizeof(GuestObjectHandleFlags) == 2, "OBJECT_HANDLE_FLAG_INFORMATION ABI");
+
+constexpr ULONG GuestObjectBasicInformation = 0;
+constexpr ULONG GuestObjectNameInformation = 1;
+constexpr ULONG GuestObjectTypeInformation = 2;
+constexpr ULONG GuestObjectHandleFlagInformation = 4;
+
+LONG WriteGuestObjectInformation(void* output, ULONG length, ULONG* returned,
+    const void* information, ULONG required)
+{
+    if (returned && !CopyConsoleBytes(returned, &required, sizeof(required))) return NtAccessViolation;
+    if (length < required) return NtLengthMismatch;
+    return output && CopyConsoleBytes(output, information, required) ? 0 : NtAccessViolation;
+}
+
+LONG WriteGuestObjectString(void* output, ULONG length, ULONG* returned, const std::wstring& name, bool type)
+{
+    struct ObjectTypeHeader { GuestUnicodeString name; ULONG reserved[22]; };
+    static_assert(sizeof(ObjectTypeHeader) == 104, "OBJECT_TYPE_INFORMATION x64 ABI");
+    const ULONG prefix = static_cast<ULONG>(type ? sizeof(ObjectTypeHeader) : sizeof(GuestUnicodeString));
+    const size_t bytes = name.size() * sizeof(wchar_t);
+    if (bytes > USHRT_MAX - sizeof(wchar_t)) return NtObjectNameInvalid;
+    const auto stringSpace = name.empty() ? 0u : static_cast<ULONG>(bytes + sizeof(wchar_t));
+    const ULONG required = prefix + stringSpace;
+    if (returned && !CopyConsoleBytes(returned, &required, sizeof(required))) return NtAccessViolation;
+    if (length < required) return NtLengthMismatch;
+    if (!output) return NtAccessViolation;
+    ObjectTypeHeader info{};
+    auto* buffer = static_cast<BYTE*>(output) + prefix;
+    if (stringSpace) info.name = {static_cast<USHORT>(bytes), static_cast<USHORT>(stringSpace),
+        reinterpret_cast<wchar_t*>(buffer)};
+    if (!CopyConsoleBytes(output, &info, prefix) ||
+        (stringSpace && !CopyConsoleBytes(buffer, name.c_str(), stringSpace))) return NtAccessViolation;
+    return 0;
+}
+
+LONG NTAPI GuestNtQueryObject(HANDLE handle, ULONG kind, void* output, ULONG length, ULONG* returned)
+{
+    const PreserveNativeLastError preserve;
+    if (kind != GuestObjectHandleFlagInformation && kind != GuestObjectBasicInformation &&
+        kind != GuestObjectTypeInformation && kind != GuestObjectNameInformation) return NtInvalidInfoClass;
+    const auto kernel = CurrentGuestKernelContext();
+    if (!kernel) return NtInvalidHandle;
+    DWORD flags = 0;
+    const bool process = handle == BridgeGetCurrentProcess();
+    const bool thread = handle == BridgeGetCurrentThread();
+    if (!process && !thread && !BridgeGetHandleInformation(handle, &flags))
+        return NativeStatus(BridgeGetLastError());
+    if (kind == GuestObjectHandleFlagInformation)
+    {
+        const GuestObjectHandleFlags info{static_cast<BOOLEAN>((flags & GuestKernelContext::HandleInherit) != 0),
+            static_cast<BOOLEAN>((flags & GuestKernelContext::HandleProtectFromClose) != 0)};
+        return WriteGuestObjectInformation(output, length, returned, &info, sizeof(info));
+    }
+
+    try
+    {
+        LPCWSTR type = nullptr;
+        DWORD access = 0, count = 0;
+        const auto storage = CurrentGuestStorageContext();
+        const bool file = storage && storage->GetFileGrantedAccess(handle, &access, nullptr, &count);
+        if (file) type = L"File";
+        else if (process || thread)
+        {
+            type = process ? L"Process" : L"Thread";
+            access = process ? PROCESS_ALL_ACCESS : THREAD_ALL_ACCESS;
+        }
+        else if (const DWORD pipeAccess = kernel->Pipes().DataAccess(handle))
+        {
+            type = L"File";
+            access = pipeAccess == GENERIC_READ ? FILE_GENERIC_READ : FILE_GENERIC_WRITE;
+        }
+        else if (kernel->Console().Owns(handle)) type = L"File";
+        else if (!kernel->DescribeHandle(handle, type, access, count)) return NtInvalidHandle;
+
+        if (kind == GuestObjectTypeInformation) return WriteGuestObjectString(output, length, returned, type, true);
+        if (kind == GuestObjectNameInformation)
+        {
+            if (!file) return NtNotSupported;
+            std::wstring path;
+            DWORD error = ERROR_SUCCESS;
+            if (!storage->GetFilePath(handle, &path, &error)) return NativeStatus(error);
+            return WriteGuestObjectString(output, length, returned, L"\\??\\" + path, false);
+        }
+        // Pool charges and pointer references are host implementation details.
+        struct BasicObject { ULONG attributes, access, handles, references, reserved[10]; };
+        static_assert(sizeof(BasicObject) == 56, "OBJECT_BASIC_INFORMATION x64 ABI");
+        const ULONG attributes = ((flags & GuestKernelContext::HandleInherit) ? 2u : 0u) |
+            ((flags & GuestKernelContext::HandleProtectFromClose) ? 1u : 0u);
+        const BasicObject info{attributes, access, count, 0, {}};
+        return WriteGuestObjectInformation(output, length, returned, &info, sizeof(info));
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG NTAPI GuestNtSetInformationObject(HANDLE handle, ULONG kind, const void* input, ULONG length)
+{
+    const PreserveNativeLastError preserve;
+    if (kind != GuestObjectHandleFlagInformation) return NtInvalidInfoClass;
+    if (length != sizeof(GuestObjectHandleFlags)) return NtLengthMismatch;
+    GuestObjectHandleFlags flags{};
+    if (!input || !CopyConsoleBytes(&flags, input, sizeof(flags))) return NtAccessViolation;
+    constexpr DWORD Mask = GuestKernelContext::HandleInherit | GuestKernelContext::HandleProtectFromClose;
+    const DWORD value = (flags.inherit ? GuestKernelContext::HandleInherit : 0) |
+        (flags.protectFromClose ? GuestKernelContext::HandleProtectFromClose : 0);
+    return BridgeSetHandleInformation(handle, Mask, value) ? 0 : NativeStatus(BridgeGetLastError());
+}
+
+LONG NTAPI GuestNtDuplicateObject(HANDLE sourceProcess, HANDLE source, HANDLE targetProcess, HANDLE* output,
+    DWORD access, ULONG attributes, ULONG options)
+{
+    const PreserveNativeLastError preserve;
+    constexpr ULONG CloseSource = 1, SameAccess = 2, SameAttributes = 4, Inherit = 2;
+    if ((options & ~(CloseSource | SameAccess | SameAttributes)) || (attributes & ~Inherit))
+        return NtInvalidParameter;
+    const auto kernel = CurrentGuestKernelContext();
+    if (!kernel || !kernel->IsCurrentProcessHandle(sourceProcess, PROCESS_DUP_HANDLE)) return NtInvalidHandle;
+    if (!targetProcess && (options & CloseSource)) return GuestNtClose(source);
+    if (!output || !ProbeNativeOutput(output, sizeof(*output))) return NtAccessViolation;
+    if (!kernel->IsCurrentProcessHandle(targetProcess, PROCESS_DUP_HANDLE)) return NtNotSupported;
+    DWORD flags = (attributes & Inherit) ? GuestKernelContext::HandleInherit : 0;
+    if ((options & SameAttributes) && source != BridgeGetCurrentProcess() && source != BridgeGetCurrentThread() &&
+        !BridgeGetHandleInformation(source, &flags)) return NativeStatus(BridgeGetLastError());
+    if (!(options & SameAccess) && kernel->LookupFileMappingHandle(source)) access = NativeSectionHandleAccess(access);
+    HANDLE duplicate = nullptr;
+    if (!BridgeDuplicateHandle(sourceProcess, source, targetProcess, &duplicate, access,
+        (flags & GuestKernelContext::HandleInherit) != 0, options & (CloseSource | SameAccess)))
+        return NativeStatus(BridgeGetLastError());
+    if ((flags & GuestKernelContext::HandleProtectFromClose) &&
+        !BridgeSetHandleInformation(duplicate, GuestKernelContext::HandleProtectFromClose, flags))
+    {
+        const DWORD error = BridgeGetLastError();
+        BridgeCloseHandle(duplicate);
+        return NativeStatus(error);
+    }
+    if (CopyConsoleBytes(output, &duplicate, sizeof(duplicate))) return 0;
+    BridgeSetHandleInformation(duplicate, GuestKernelContext::HandleProtectFromClose, 0);
+    BridgeCloseHandle(duplicate);
+    return NtAccessViolation;
 }
 
 LONG NativeRegistryStatus(DWORD error)
@@ -1321,7 +2193,9 @@ ULONG WINAPI GuestRtlNtStatusToDosError(LONG status){
     case 0x80000006u:return ERROR_NO_MORE_FILES;case 0x8000001au:return ERROR_NO_MORE_ITEMS;
     case 0xc0000010u:return ERROR_INVALID_FUNCTION;case 0xc0000011u:return ERROR_HANDLE_EOF;
     case 0xc0000033u:return ERROR_INVALID_NAME;
+    case 0xc000000fu:return ERROR_FILE_NOT_FOUND;
     case 0xc000017cu:return ERROR_KEY_DELETED;
+    case 0xc0000100u:return ERROR_ENVVAR_NOT_FOUND;
     case 0xc0000095u:return ERROR_ARITHMETIC_OVERFLOW;
     case 0xc00000bau:return ERROR_ACCESS_DENIED;case 0xc0000103u:return ERROR_DIRECTORY;
     case 0xc00000d4u:return ERROR_NOT_SAME_DEVICE;case 0xc0000101u:return ERROR_DIR_NOT_EMPTY;
@@ -1356,18 +2230,296 @@ BOOLEAN WINAPI GuestRtlCreateUnicodeStringFromAsciiz(GuestUnicodeString* output,
     *output={static_cast<USHORT>((length-1)*2),static_cast<USHORT>(length*2),buffer};return TRUE;
 }
 void WINAPI GuestRtlFreeUnicodeString(GuestUnicodeString* text){if(text){if(text->buffer)BridgeHeapFree(BridgeGetProcessHeap(),0,text->buffer);*text={};}}
-BOOLEAN WINAPI GuestRtlDosPathNameToNtPathName_U(const wchar_t* path,GuestUnicodeString* output,wchar_t** filePart,GuestRelativeName* relative){
-    if(!path||!output)return FALSE;*output={};if(filePart)*filePart=nullptr;if(relative)*relative={};
-    auto storage=CurrentGuestStorageContext();std::wstring resolved;DWORD error=0;
-    if(!storage||!storage->CanonicalPath(path,&resolved,&error))return FALSE;
-    const std::wstring nt=L"\\??\\"+resolved;
-    if(nt.size()>32766)return FALSE;auto buffer=static_cast<wchar_t*>(BridgeHeapAlloc(BridgeGetProcessHeap(),0,(nt.size()+1)*sizeof(wchar_t)));
-    if(!buffer)return FALSE;memcpy(buffer,nt.c_str(),(nt.size()+1)*sizeof(wchar_t));
-    *output={static_cast<USHORT>(nt.size()*2),static_cast<USHORT>((nt.size()+1)*2),buffer};
-    if(filePart){const auto slash=nt.find_last_of(L'\\');if(slash!=std::wstring::npos&&slash+1<nt.size())*filePart=buffer+slash+1;}
-    return TRUE;
+LONG CaptureNativeDosPath(const wchar_t* input, std::wstring& path, bool allowEmpty = false)
+{
+    if (!input) return NtInvalidParameter;
+    for (size_t index = 0; index < 32767; ++index)
+    {
+        wchar_t character = 0;
+        if (!CopyConsoleBytes(&character, input + index, sizeof(character))) return NtAccessViolation;
+        if (!character) return path.empty() && !allowEmpty ? NtObjectNameInvalid : 0;
+        path.push_back(character);
+    }
+    return static_cast<LONG>(0xc0000106u);
 }
-LONG WINAPI GuestRtlDosPathNameToRelativeNtPathName_U_WithStatus(const wchar_t* path,GuestUnicodeString* output,wchar_t** part,GuestRelativeName* relative){return GuestRtlDosPathNameToNtPathName_U(path,output,part,relative)?0:static_cast<LONG>(0xc0000033u);}
+
+ULONG NativeDosDeviceName(std::wstring_view path)
+{
+    const auto kind = ClassifyDosPath(path);
+    if (kind == GuestDosPathType::LocalDevice)
+        return path.size() == 7 && _wcsnicmp(path.data(), L"\\\\.\\CON", 7) == 0 ? (8u << 16) | 6u : 0;
+    if (kind == GuestDosPathType::UncAbsolute || kind == GuestDosPathType::RootLocalDevice) return 0;
+    if (!path.empty() && path.back() == L':') path.remove_suffix(1);
+    while (!path.empty() && (path.back() == L'.' || path.back() == L' ')) path.remove_suffix(1);
+    const size_t slash = path.find_last_of(L"/\\");
+    const size_t offset = slash != std::wstring_view::npos ? slash + 1 :
+        kind == GuestDosPathType::DriveRelative ? 2 : 0;
+    if (offset >= path.size()) return 0;
+    auto leaf = path.substr(offset);
+    leaf = leaf.substr(0, leaf.find_first_of(L".:"));
+    while (!leaf.empty() && leaf.back() == L' ') leaf.remove_suffix(1);
+    const auto match = [&](std::wstring_view text)
+    {
+        return leaf.size() == text.size() &&
+            _wcsnicmp(leaf.data(), text.data(), leaf.size()) == 0;
+    };
+    const bool port = leaf.size() == 4 && leaf[3] >= L'1' && leaf[3] <= L'9' &&
+        (_wcsnicmp(leaf.data(), L"COM", 3) == 0 || _wcsnicmp(leaf.data(), L"LPT", 3) == 0);
+    if (!port && !match(L"CON") && !match(L"PRN") && !match(L"AUX") && !match(L"NUL") &&
+        !match(L"CONIN$") && !match(L"CONOUT$")) return 0;
+    return static_cast<ULONG>(((offset * sizeof(wchar_t)) << 16) | (leaf.size() * sizeof(wchar_t)));
+}
+
+ULONG NTAPI GuestRtlIsDosDeviceNameU(const wchar_t* input)
+{
+    try
+    {
+        std::wstring path;
+        return CaptureNativeDosPath(input, path) ? 0 : NativeDosDeviceName(path);
+    }
+    catch (const std::bad_alloc&) { return 0; }
+}
+
+LONG AllocateNativePathString(const std::wstring& path, GuestUnicodeString& result)
+{
+    const size_t bytes = path.size() * sizeof(wchar_t);
+    if (bytes > USHRT_MAX - sizeof(wchar_t)) return static_cast<LONG>(0xc0000106u);
+    const auto buffer = static_cast<wchar_t*>(BridgeHeapAlloc(BridgeGetProcessHeap(), 0, bytes + sizeof(wchar_t)));
+    if (!buffer) return NativeStatus(ERROR_NOT_ENOUGH_MEMORY);
+    memcpy(buffer, path.c_str(), bytes + sizeof(wchar_t));
+    result = {static_cast<USHORT>(bytes), static_cast<USHORT>(bytes + sizeof(wchar_t)), buffer};
+    return 0;
+}
+
+LONG NTAPI GuestRtlDosPathNameToNtPathNameStatus(const wchar_t* input, GuestUnicodeString* output,
+    wchar_t** filePart, GuestRelativeName* relative)
+{
+    const PreserveNativeLastError preserve;
+    if (!ProbeNativeOutput(output, sizeof(*output)) || (filePart && !ProbeNativeOutput(filePart, sizeof(*filePart))) ||
+        (relative && !ProbeNativeOutput(relative, sizeof(*relative)))) return NtAccessViolation;
+    try
+    {
+        std::wstring path;
+        const LONG captured = CaptureNativeDosPath(input, path);
+        if (captured) return captured;
+        std::wstring nt = L"\\??\\";
+        size_t part = std::wstring::npos;
+        if (const ULONG device = NativeDosDeviceName(path))
+            nt.append(path, (device >> 16) / sizeof(wchar_t), (device & 0xffffu) / sizeof(wchar_t));
+        else
+        {
+            std::wstring absolute;
+            if (!BuildGuestFullPath(path.c_str(), absolute, part)) return NtObjectNameInvalid;
+            const auto kind = ClassifyDosPath(absolute);
+            size_t skipped = 0;
+            if (kind == GuestDosPathType::LocalDevice)
+                skipped = 4;
+            else if (kind == GuestDosPathType::UncAbsolute)
+            {
+                nt.append(L"UNC\\");
+                skipped = 2;
+            }
+            if (part != std::wstring::npos) part = nt.size() + part - skipped;
+            nt.append(absolute, skipped, std::wstring::npos);
+        }
+        GuestUnicodeString converted{};
+        const LONG status = AllocateNativePathString(nt, converted);
+        if (status) return status;
+        wchar_t* const leaf = part == std::wstring::npos ? nullptr : converted.buffer + part;
+        const GuestRelativeName empty{};
+        if ((!relative || CopyConsoleBytes(relative, &empty, sizeof(empty))) &&
+            (!filePart || CopyConsoleBytes(filePart, &leaf, sizeof(leaf))) &&
+            CopyConsoleBytes(output, &converted, sizeof(converted))) return 0;
+        BridgeHeapFree(BridgeGetProcessHeap(), 0, converted.buffer);
+        return NtAccessViolation;
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+BOOLEAN NTAPI GuestRtlDosPathNameToNtPathName_U(const wchar_t* path, GuestUnicodeString* output,
+    wchar_t** filePart, GuestRelativeName* relative)
+{
+    return GuestRtlDosPathNameToNtPathNameStatus(path, output, filePart, relative) == 0;
+}
+
+BOOLEAN NTAPI GuestRtlDoesFileExistsU(const wchar_t* input)
+{
+    const auto storage = CurrentGuestStorageContext();
+    if (!storage) return FALSE;
+    try
+    {
+        std::wstring path;
+        if (CaptureNativeDosPath(input, path)) return FALSE;
+        DWORD error = ERROR_SUCCESS;
+        return storage->GetGuestFileAttributes(path.c_str(), &error) != INVALID_FILE_ATTRIBUTES ||
+            error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED;
+    }
+    catch (const std::bad_alloc&) { return FALSE; }
+}
+
+LONG WriteNativeFullPath(const std::wstring& path, size_t part, ULONG capacity,
+    wchar_t* output, wchar_t** filePart, ULONG* bytes)
+{
+    const ULONG written = static_cast<ULONG>(path.size() * sizeof(wchar_t));
+    const ULONG required = written + sizeof(wchar_t);
+    const bool fits = output && capacity >= required;
+    wchar_t* const leaf = fits && part != std::wstring::npos ? output + part : nullptr;
+    const ULONG result = fits ? written : required;
+    if ((fits && !CopyConsoleBytes(output, path.c_str(), required)) ||
+        (filePart && !CopyConsoleBytes(filePart, &leaf, sizeof(leaf))) ||
+        (bytes && !CopyConsoleBytes(bytes, &result, sizeof(result)))) return NtAccessViolation;
+    return 0;
+}
+
+LONG NTAPI GuestRtlGetFullPathNameUEx(const wchar_t* input, ULONG capacity, wchar_t* output,
+    wchar_t** filePart, ULONG* bytes)
+{
+    const PreserveNativeLastError preserve;
+    try
+    {
+        std::wstring path, full;
+        const LONG status = CaptureNativeDosPath(input, path);
+        if (status) return status;
+        size_t part = std::wstring::npos;
+        if (!BuildGuestFullPath(path.c_str(), full, part)) return NtObjectNameInvalid;
+        return WriteNativeFullPath(full, part, capacity, output, filePart, bytes);
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG WriteNativeFullPathStrings(const std::wstring& full, size_t part, GuestUnicodeString* staticString,
+    GuestUnicodeString* dynamicString, GuestUnicodeString** used, SIZE_T* filePart, SIZE_T* needed)
+{
+    if (staticString && dynamicString && !used) return NtInvalidParameter;
+    GuestUnicodeString result{};
+    if (staticString && !CopyConsoleBytes(&result, staticString, sizeof(result))) return NtAccessViolation;
+    const SIZE_T required = (full.size() + 1) * sizeof(wchar_t);
+    const bool fits = staticString && result.buffer && result.maximumLength >= required;
+    if (!fits && !dynamicString)
+    {
+        if (needed && !CopyConsoleBytes(needed, &required, sizeof(required))) return NtAccessViolation;
+        return NtBufferTooSmall;
+    }
+    GuestUnicodeString* selected = fits ? staticString : dynamicString;
+    if (fits)
+    {
+        result.length = static_cast<USHORT>(required - sizeof(wchar_t));
+        if (!CopyConsoleBytes(result.buffer, full.c_str(), required)) return NtAccessViolation;
+    }
+    else
+    {
+        const LONG status = AllocateNativePathString(full, result);
+        if (status) return status;
+    }
+    const SIZE_T partCharacters = part == std::wstring::npos ? 0 : part;
+    const SIZE_T sufficient = 0;
+    if ((!used || CopyConsoleBytes(used, &selected, sizeof(selected))) &&
+        (!filePart || CopyConsoleBytes(filePart, &partCharacters, sizeof(partCharacters))) &&
+        (!needed || CopyConsoleBytes(needed, &sufficient, sizeof(sufficient))) &&
+        CopyConsoleBytes(selected, &result, sizeof(result))) return 0;
+    if (!fits) BridgeHeapFree(BridgeGetProcessHeap(), 0, result.buffer);
+    return NtAccessViolation;
+}
+
+LONG NTAPI GuestRtlGetFullPathNameUstrEx(const GuestUnicodeString* input, GuestUnicodeString* staticString,
+    GuestUnicodeString* dynamicString, GuestUnicodeString** used, SIZE_T* filePart, BOOLEAN* invalid,
+    ULONG* pathType, SIZE_T* needed)
+{
+    const PreserveNativeLastError preserve;
+    try
+    {
+        std::wstring path, full;
+        const LONG status = CaptureNativeWideText(input, path);
+        if (status) return status;
+        const auto type = static_cast<ULONG>(ClassifyDosPath(path));
+        size_t part = std::wstring::npos;
+        const bool valid = path.find(L'\0') == std::wstring::npos && BuildGuestFullPath(path.c_str(), full, part);
+        const BOOLEAN nameInvalid = !valid;
+        if ((invalid && !CopyConsoleBytes(invalid, &nameInvalid, sizeof(nameInvalid))) ||
+            (pathType && !CopyConsoleBytes(pathType, &type, sizeof(type)))) return NtAccessViolation;
+        if (!valid) return NtObjectNameInvalid;
+        return WriteNativeFullPathStrings(full, part, staticString, dynamicString, used, filePart, needed);
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+bool FindNativeDosPath(const std::wstring& paths, const std::wstring& name, const std::wstring& extension,
+    bool retryFullName, bool forceExtension, std::wstring& full, size_t& filePart)
+{
+    const auto storage = CurrentGuestStorageContext();
+    if (!storage || name.empty()) return false;
+    const auto tryCandidate = [&](const std::wstring& candidate)
+    {
+        if (!BuildGuestFullPath(candidate.c_str(), full, filePart)) return false;
+        DWORD error = ERROR_SUCCESS;
+        return storage->GetGuestFileAttributes(full.c_str(), &error) != INVALID_FILE_ATTRIBUTES ||
+            error == ERROR_SHARING_VIOLATION || error == ERROR_ACCESS_DENIED;
+    };
+    const auto leafOffset = name.find_last_of(L"/\\");
+    const bool hasExtension = name.find(L'.', leafOffset == std::wstring::npos ? 0 : leafOffset + 1) != std::wstring::npos;
+    if (ClassifyDosPath(name) != GuestDosPathType::Relative)
+        return tryCandidate(name) || (retryFullName && !extension.empty() &&
+            (forceExtension || !hasExtension) && tryCandidate(name + extension));
+
+    const std::wstring relative = hasExtension ? name : name + extension;
+    size_t offset = 0;
+    do
+    {
+        const size_t separator = paths.find(L';', offset);
+        std::wstring directory = paths.substr(offset, separator - offset);
+        if (!directory.empty() && !IsDosSeparator(directory.back())) directory.push_back(L'\\');
+        if (tryCandidate(directory + relative)) return true;
+        if (separator == std::wstring::npos) break;
+        offset = separator + 1;
+    } while (offset <= paths.size());
+    return false;
+}
+
+ULONG NTAPI GuestRtlDosSearchPathU(const wchar_t* paths, const wchar_t* name, const wchar_t* extension,
+    ULONG capacity, wchar_t* output, wchar_t** filePart)
+{
+    const PreserveNativeLastError preserve;
+    try
+    {
+        std::wstring search, file, suffix, full;
+        if (paths && CaptureNativeDosPath(paths, search, true)) return 0;
+        if (CaptureNativeDosPath(name, file) ||
+            (extension && CaptureNativeDosPath(extension, suffix, true))) return 0;
+        size_t part = std::wstring::npos;
+        ULONG bytes = 0;
+        if (!FindNativeDosPath(search, file, suffix, false, false, full, part)) return 0;
+        return WriteNativeFullPath(full, part, capacity, output, filePart, &bytes) ? 0 : bytes;
+    }
+    catch (const std::bad_alloc&) { return 0; }
+}
+
+LONG NTAPI GuestRtlDosSearchPathUstr(ULONG flags, const GuestUnicodeString* paths, const GuestUnicodeString* name,
+    const GuestUnicodeString* extension, GuestUnicodeString* staticString, GuestUnicodeString* dynamicString,
+    GuestUnicodeString** used, SIZE_T* filePart, SIZE_T* needed)
+{
+    const PreserveNativeLastError preserve;
+    if (flags & 1u) return NtNotSupported; // SxS redirection is owned by the guest loader.
+    if (flags & ~6u) return NtInvalidParameter;
+    try
+    {
+        std::wstring search, file, suffix, full;
+        LONG status = CaptureNativeWideText(paths, search);
+        if (!status) status = CaptureNativeWideText(name, file);
+        if (!status && extension) status = CaptureNativeWideText(extension, suffix);
+        if (status) return status;
+        if (search.find(L'\0') != std::wstring::npos || file.find(L'\0') != std::wstring::npos ||
+            suffix.find(L'\0') != std::wstring::npos) return NtObjectNameInvalid;
+        if ((flags & 2u) && (file.compare(0, 2, L".\\") == 0 || file.compare(0, 3, L"..\\") == 0 ||
+            file.compare(0, 2, L"./") == 0 || file.compare(0, 3, L"../") == 0))
+            return static_cast<LONG>(0xc000000fu);
+        size_t part = std::wstring::npos;
+        if (!FindNativeDosPath(search, file, suffix, true, (flags & 4u) != 0, full, part))
+            return static_cast<LONG>(0xc000000fu);
+        return WriteNativeFullPathStrings(full, part, staticString, dynamicString, used, filePart, needed);
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
 void WINAPI GuestRtlReleaseRelativeName(GuestRelativeName* relative){if(relative)*relative={};} // Absolute conversion does not acquire a directory reference.
 CHAR WINAPI GuestRtlFindLeastSignificantBit(ULONGLONG value){if(!value)return -1;CHAR bit=0;while(!(value&1)){value>>=1;++bit;}return bit;}
 PVOID NTAPI GuestRtlCreateHeap(ULONG flags, PVOID base, SIZE_T reserve, SIZE_T commit,
@@ -1474,12 +2626,13 @@ struct GuestFileNetworkOpenInfo
 static_assert(sizeof(GuestFileNetworkOpenInfo) == 56, "FILE_NETWORK_OPEN_INFORMATION x64 ABI");
 
 LONG CaptureNativeFileQueryPath(const GuestObjectAttributes* attributes, GuestStorageContext& storage,
-    std::wstring& path)
+    std::wstring& path, GuestObjectAttributes* captured = nullptr)
 {
     if (!attributes) return NtInvalidParameter;
     GuestObjectAttributes object{};
     if (!CopyConsoleBytes(&object, attributes, sizeof(object))) return NtAccessViolation;
     if (object.length != sizeof(object) || !object.name) return NtInvalidParameter;
+    if (captured) *captured = object;
     GuestUnicodeString name{};
     if (!CopyConsoleBytes(&name, object.name, sizeof(name))) return NtAccessViolation;
     if (!name.length || name.length > name.maximumLength || name.length % sizeof(wchar_t))
@@ -1504,6 +2657,95 @@ LONG CaptureNativeFileQueryPath(const GuestObjectAttributes* attributes, GuestSt
     }
     if (path.empty() || path.find_first_of(L"*?") != std::wstring::npos) return NtObjectNameInvalid;
     return 0;
+}
+
+LONG NTAPI GuestNtCreateFile(HANDLE* output, DWORD access, const GuestObjectAttributes* attributes,
+    GuestIoStatus* io, const LARGE_INTEGER* allocationSize, ULONG fileAttributes,
+    ULONG share, ULONG disposition, ULONG options, const void*, ULONG eaLength)
+{
+    const PreserveNativeLastError preserve;
+    if (!output || !io) return NtInvalidParameter;
+    if (!ProbeNativeOutput(output, sizeof(*output)) || !ProbeNativeOutput(io, sizeof(*io)))
+        return NtAccessViolation;
+
+    constexpr ULONG Supersede = 0, Open = 1, Create = 2, OpenIf = 3, Overwrite = 4, OverwriteIf = 5;
+    constexpr ULONG Synchronous = GuestNtFileSynchronousIoAlert | GuestNtFileSynchronousIoNonalert;
+    constexpr ULONG Sequential = 0x4, RandomAccess = 0x800;
+    constexpr ULONG Supported = GuestNtFileDirectoryFile | GuestNtFileNonDirectoryFile | Synchronous |
+        GuestNtFileOpenForBackupIntent | GuestNtFileOpenReparsePoint | GuestNtFileDeleteOnClose |
+        Sequential | RandomAccess;
+    if (disposition > OverwriteIf || (options & Synchronous) == Synchronous ||
+        ((options & GuestNtFileDirectoryFile) && (options & GuestNtFileNonDirectoryFile)) ||
+        (options & Synchronous && !(access & (SYNCHRONIZE | GENERIC_READ | GENERIC_WRITE |
+            GENERIC_EXECUTE | GENERIC_ALL | MAXIMUM_ALLOWED))) ||
+        (fileAttributes & 0xffff0000u)) return NtInvalidParameter;
+    if (disposition == Supersede || eaLength || (options & ~Supported)) return NtNotSupported;
+    if ((options & GuestNtFileDirectoryFile) && (disposition == Overwrite || disposition == OverwriteIf))
+        return NtInvalidParameter;
+    if ((options & GuestNtFileDeleteOnClose) && !(access & (DELETE | GENERIC_ALL | MAXIMUM_ALLOWED)))
+        return static_cast<LONG>(0xc0000022u);
+    if (allocationSize)
+    {
+        LARGE_INTEGER size{};
+        if (!CopyConsoleBytes(&size, allocationSize, sizeof(size))) return NtAccessViolation;
+        if (size.QuadPart < 0) return NtInvalidParameter;
+        if (size.QuadPart && disposition != Open) return NtNotSupported;
+    }
+
+    const auto storage = CurrentGuestStorageContext();
+    if (!storage) return NtInvalidHandle;
+    try
+    {
+        std::wstring path;
+        GuestObjectAttributes object{};
+        const LONG captured = CaptureNativeFileQueryPath(attributes, *storage, path, &object);
+        if (captured) return captured;
+        // Security descriptors must never be applied to the host filesystem.
+        if (object.security && disposition != Open) return NtNotSupported;
+        const DWORD mode = disposition == Open ? OPEN_EXISTING : disposition == Create ? CREATE_NEW :
+            disposition == OpenIf ? OPEN_ALWAYS : disposition == Overwrite ? TRUNCATE_EXISTING : CREATE_ALWAYS;
+        DWORD flags = fileAttributes | FILE_FLAG_BACKUP_SEMANTICS;
+        if (!(options & Synchronous)) flags |= FILE_FLAG_OVERLAPPED;
+        if (options & GuestNtFileOpenReparsePoint) flags |= FILE_FLAG_OPEN_REPARSE_POINT;
+        if (options & GuestNtFileDeleteOnClose) flags |= FILE_FLAG_DELETE_ON_CLOSE;
+
+        using Type = GuestStorageContext::FileObjectType;
+        const GuestStorageContext::NativeFileOpen native{
+            (options & GuestNtFileDirectoryFile) ? Type::Directory :
+            (options & GuestNtFileNonDirectoryFile) ? Type::RegularFile : Type::Any};
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        DWORD error = ERROR_SUCCESS;
+        if (!storage->CreateFile(path.c_str(), access, share, mode, flags, nullptr, &handle, &error, &native))
+        {
+            LONG status = NativeStatus(error);
+            ULONG_PTR information = 0;
+            if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS)
+            { status = NtObjectNameCollision; information = 4; } // FILE_EXISTS
+            else if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+                information = 5; // FILE_DOES_NOT_EXIST
+            else if (error == ERROR_DIRECTORY_NOT_SUPPORTED) status = static_cast<LONG>(0xc00000bau);
+            else if (error == ERROR_DIRECTORY) status = static_cast<LONG>(0xc0000103u);
+            else if (error == ERROR_INVALID_NAME) status = NtObjectNameInvalid;
+            NativeIoResult(io, status, information);
+            return status;
+        }
+        const bool existing = error == ERROR_ALREADY_EXISTS;
+        constexpr ULONG_PTR Opened = 1, Created = 2, Overwritten = 3;
+        ULONG_PTR information = Created;
+        if (disposition == Open || (disposition == OpenIf && existing)) information = Opened;
+        else if (disposition == Overwrite || (disposition == OverwriteIf && existing)) information = Overwritten;
+        if (object.attributes & 2) // OBJ_INHERIT
+        {
+            DWORD inherit = GuestKernelContext::HandleInherit;
+            storage->FileHandleFlags(handle, &inherit, inherit, true, nullptr);
+        }
+        const GuestIoStatus result{0, information};
+        if (CopyConsoleBytes(output, &handle, sizeof(handle)) && CopyConsoleBytes(io, &result, sizeof(result)))
+            return 0;
+        storage->CloseFile(handle, nullptr);
+        return NtAccessViolation;
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
 }
 
 LONG ReadNativeFileAttributes(GuestStorageContext& storage, HANDLE file, void* output, bool full)
@@ -1567,15 +2809,154 @@ LONG NTAPI GuestNtQueryFullAttributesFile(const GuestObjectAttributes* attribute
     return QueryNativeFileAttributes(attributes, output, true);
 }
 
+enum class GuestDirectoryInfoClass : ULONG { Directory = 1, Full, Both, Names = 12, IdBoth = 37, IdFull };
+
+ULONG DirectoryNameOffset(GuestDirectoryInfoClass kind)
+{
+    // Offsets of FileName in the corresponding NT x64 ABI structures.
+    switch (kind)
+    {
+    case GuestDirectoryInfoClass::Directory: return 64;
+    case GuestDirectoryInfoClass::Full: return 68;
+    case GuestDirectoryInfoClass::Both: return 94;
+    case GuestDirectoryInfoClass::Names: return 12;
+    case GuestDirectoryInfoClass::IdBoth: return 104;
+    case GuestDirectoryInfoClass::IdFull: return 80;
+    }
+    return 0;
+}
+
+struct GuestDirectoryHeader
+{
+    ULONG nextEntryOffset;
+    ULONG fileIndex;
+    FILETIME creationTime, accessTime, writeTime, changeTime;
+    ULONGLONG endOfFile, allocationSize;
+    ULONG attributes, nameBytes;
+};
+static_assert(sizeof(GuestDirectoryHeader) == 64, "FILE_DIRECTORY_INFORMATION header x64 ABI");
+
+void WriteGuestDirectoryHeader(BYTE* output, GuestDirectoryInfoClass kind, const WIN32_FIND_DATAW& item,
+    ULONG nameBytes)
+{
+    if (kind == GuestDirectoryInfoClass::Names)
+    {
+        const ULONG namesHeader[]{0, 0, nameBytes};
+        memcpy(output, namesHeader, sizeof(namesHeader));
+        return;
+    }
+    const ULONGLONG size = (static_cast<ULONGLONG>(item.nFileSizeHigh) << 32) | item.nFileSizeLow;
+    const GuestDirectoryHeader header{0, 0, item.ftCreationTime, item.ftLastAccessTime,
+        item.ftLastWriteTime, item.ftLastWriteTime, size, size, item.dwFileAttributes, nameBytes};
+    memcpy(output, &header, sizeof(header));
+    if (kind == GuestDirectoryInfoClass::Both || kind == GuestDirectoryInfoClass::IdBoth)
+    {
+        const auto shortBytes = static_cast<BYTE>((std::min)(std::wcslen(item.cAlternateFileName), size_t{12})
+            * sizeof(wchar_t));
+        output[68] = shortBytes;
+        memcpy(output + 70, item.cAlternateFileName, shortBytes);
+    }
+}
+
+LONG WriteGuestDirectoryEntries(const std::vector<WIN32_FIND_DATAW>& entries, size_t& next, bool first,
+    GuestDirectoryInfoClass kind, ULONG nameOffset, bool single, void* output, ULONG length, GuestIoStatus* io)
+{
+    constexpr LONG NoSuchFile = static_cast<LONG>(0xc000000fu);
+    constexpr LONG NoMoreFiles = static_cast<LONG>(0x80000006u);
+    constexpr LONG Overflow = static_cast<LONG>(0x80000005u);
+    const ULONG alignment = kind == GuestDirectoryInfoClass::Names ? 4 : 8;
+    std::vector<BYTE> packed;
+    size_t cursor = next;
+    ULONG offset = 0, previousOffset = 0;
+    LONG status = cursor == entries.size() ? (first ? NoSuchFile : NoMoreFiles) : 0;
+    while (cursor < entries.size())
+    {
+        const auto& item = entries[cursor];
+        const ULONG nameBytes = static_cast<ULONG>(std::wcslen(item.cFileName) * sizeof(wchar_t));
+        const ULONG entrySize = nameOffset + nameBytes;
+        const ULONG remaining = length - offset;
+        if (entrySize > remaining && (!first || cursor != next)) break;
+        const ULONG bytes = (std::min)(entrySize, remaining);
+        packed.resize(static_cast<size_t>(offset) + bytes, 0);
+        if (offset)
+        {
+            const ULONG stride = offset - previousOffset;
+            memcpy(packed.data() + previousOffset, &stride, sizeof(stride));
+        }
+        WriteGuestDirectoryHeader(packed.data() + offset, kind, item, nameBytes);
+        memcpy(packed.data() + offset + nameOffset, item.cFileName, bytes - nameOffset);
+        if (bytes < entrySize) { status = Overflow; break; }
+        ++cursor;
+        if (single) break;
+        const auto aligned = (static_cast<ULONGLONG>(offset) + entrySize + alignment - 1) & ~(ULONGLONG{alignment} - 1);
+        if (aligned >= length) break;
+        previousOffset = offset;
+        offset = static_cast<ULONG>(aligned);
+    }
+    if (!packed.empty() && !CopyConsoleBytes(output, packed.data(), packed.size())) return NtAccessViolation;
+    const GuestIoStatus result{status, packed.size()};
+    if (!CopyConsoleBytes(io, &result, sizeof(result))) return NtAccessViolation;
+    next = cursor;
+    return status;
+}
+
+LONG NTAPI GuestNtQueryDirectoryFile(HANDLE handle, HANDLE event, GuestNativeIoApc apc, void* context,
+    GuestIoStatus* io, void* output, ULONG length, GuestDirectoryInfoClass kind,
+    BOOLEAN single, const GuestUnicodeString* filter, BOOLEAN restart)
+{
+    const PreserveNativeLastError preserve;
+    const ULONG nameOffset = DirectoryNameOffset(kind);
+    if (!nameOffset) return NtInvalidInfoClass;
+    if (length < nameOffset) return NtLengthMismatch;
+    const auto storage = CurrentGuestStorageContext();
+    const auto kernel = CurrentGuestKernelContext();
+    if (!storage || !kernel) return NtInvalidHandle;
+    const auto file = storage->CaptureDiskFile(handle);
+    if (!file.Identity()) return NtInvalidHandle;
+    if (apc || storage->IoCompletionBinding(handle).port) return NtNotSupported;
+    if (context || (event && !file.IsOverlapped())) return NtInvalidParameter;
+    if (!ProbeNativeOutput(io, sizeof(*io)) || !ProbeNativeOutput(output, length)) return NtAccessViolation;
+    try
+    {
+        DWORD error = ERROR_SUCCESS;
+        GuestKernelContext::IoEvent completion;
+        if (event && !kernel->CaptureIoEvent(event, completion, &error)) return NativeObjectStatus(error);
+        LONG status = 0;
+        const auto capture = [&](std::wstring& pattern, DWORD* captureError)
+        {
+            if (filter) status = CaptureRegistryString(filter, pattern);
+            if (!status && pattern.find_first_of(L"\\/:") != std::wstring::npos) status = NtObjectNameInvalid;
+            if (status) { *captureError = ERROR_INVALID_NAME; return false; }
+            if (pattern.empty()) pattern = L"*";
+            return true;
+        };
+        const auto read = [&](const std::vector<WIN32_FIND_DATAW>& entries, size_t& next, bool first)
+        {
+            status = WriteGuestDirectoryEntries(entries, next, first, kind, nameOffset, single != FALSE,
+                output, length, io);
+        };
+        if (!storage->QueryDirectory(handle, restart != FALSE, capture, read, &error) && !status)
+            status = error == ERROR_DIRECTORY ? static_cast<LONG>(0xc0000103u) : NativeObjectStatus(error);
+        completion.Set(true);
+        return status;
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
 constexpr ULONG GuestFileCompletionInformation = 30;
 constexpr ULONG GuestFileIoCompletionNotificationInformation = 41;
 constexpr ULONG GuestFileBasicInformation = 4;
 constexpr ULONG GuestFileStandardInformation = 5;
+constexpr ULONG GuestFileEaInformation = 7;
+constexpr ULONG GuestFileAccessInformation = 8;
+constexpr ULONG GuestFileNameInformation = 9;
 constexpr ULONG GuestFileRenameInformation = 10;
 constexpr ULONG GuestFileDispositionInformation = 13;
 constexpr ULONG GuestFilePositionInformation = 14;
 constexpr ULONG GuestFileEndOfFileInformation = 20;
 constexpr ULONG GuestFileNetworkOpenInformation = 34;
+constexpr ULONG GuestFileAttributeTagInformation = 35;
+constexpr ULONG GuestFileNormalizedNameInformation = 48;
 constexpr ULONG GuestFileDispositionInformationEx = 64;
 constexpr ULONG GuestFileRenameInformationEx = 65;
 static_assert(sizeof(FILE_STANDARD_INFO) == 24, "FILE_STANDARD_INFORMATION x64 ABI");
@@ -1761,21 +3142,52 @@ LONG SetNativeFileCompletion(HANDLE handle, GuestIoStatus* io, const void* infor
     return CopyConsoleBytes(io, &result, sizeof(result)) ? 0 : NtAccessViolation;
 }
 
+LONG QueryNativeFileName(GuestStorageContext& storage, HANDLE handle, GuestIoStatus* io,
+    void* information, ULONG length)
+{
+    constexpr ULONG HeaderSize = sizeof(ULONG);
+    if (length < HeaderSize) return NtLengthMismatch;
+    if (!ProbeNativeOutput(io, sizeof(*io))) return NtAccessViolation;
+    try
+    {
+        std::wstring path;
+        DWORD error = ERROR_SUCCESS;
+        if (!storage.GetFilePath(handle, &path, &error)) return NativeStatus(error);
+        // NT file names within this virtual volume omit the DOS drive prefix.
+        const size_t start = path.size() > 2 && path[1] == L':' ? 2 : 0;
+        const ULONG bytes = static_cast<ULONG>((path.size() - start) * sizeof(wchar_t));
+        const ULONG capacity = (length - HeaderSize) & ~ULONG{1};
+        const ULONG copied = (std::min)(bytes, capacity);
+        if (!information || !CopyConsoleBytes(information, &bytes, HeaderSize) ||
+            (copied && !CopyConsoleBytes(static_cast<BYTE*>(information) + HeaderSize, path.data() + start, copied)))
+            return NtAccessViolation;
+        const LONG status = copied < bytes ? static_cast<LONG>(0x80000005u) : 0;
+        const GuestIoStatus result{status, HeaderSize + copied};
+        return CopyConsoleBytes(io, &result, sizeof(result)) ? status : NtAccessViolation;
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
 LONG WINAPI GuestNtQueryInformationFile(HANDLE handle, GuestIoStatus* io, void* information, ULONG length, ULONG kind)
 {
+    const auto storage = CurrentGuestStorageContext();
+    if (kind == GuestFileNameInformation || kind == GuestFileNormalizedNameInformation)
+        return storage ? QueryNativeFileName(*storage, handle, io, information, length) : NtInvalidHandle;
     size_t required = 0;
     switch (kind)
     {
     case GuestFileBasicInformation: required = sizeof(FILE_BASIC_INFO); break;
     case GuestFileNetworkOpenInformation: required = sizeof(GuestFileNetworkOpenInfo); break;
     case GuestFileStandardInformation: required = sizeof(FILE_STANDARD_INFO); break;
+    case GuestFileAttributeTagInformation: required = sizeof(FILE_ATTRIBUTE_TAG_INFO); break;
+    case GuestFileEaInformation:
+    case GuestFileAccessInformation: required = sizeof(ULONG); break;
     case GuestFilePositionInformation: required = sizeof(LARGE_INTEGER); break;
     case GuestFileIoCompletionNotificationInformation: required = sizeof(ULONG); break;
     default: return NtInvalidInfoClass;
     }
     if (length < required) return NtLengthMismatch;
     if (!ProbeNativeOutput(information, required) || !ProbeNativeOutput(io, sizeof(*io))) return NtAccessViolation;
-    const auto storage = CurrentGuestStorageContext();
     if (!storage || !storage->OwnsFile(handle)) return NtInvalidHandle;
     DWORD error = ERROR_SUCCESS;
     if (kind == GuestFileBasicInformation || kind == GuestFileNetworkOpenInformation)
@@ -1789,6 +3201,13 @@ LONG WINAPI GuestNtQueryInformationFile(HANDLE handle, GuestIoStatus* io, void* 
         if (!storage->GetFileStandardInfo(handle, &standard, &error)) return NativeStatus(error);
         if (!CopyConsoleBytes(information, &standard, required)) return NtAccessViolation;
     }
+    else if (kind == GuestFileAttributeTagInformation)
+    {
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (!storage->GetFileInformation(handle, &info, &error)) return NativeStatus(error);
+        const FILE_ATTRIBUTE_TAG_INFO result{info.dwFileAttributes, 0};
+        if (!CopyConsoleBytes(information, &result, required)) return NtAccessViolation;
+    }
     else if (kind == GuestFilePositionInformation)
     {
         LARGE_INTEGER position{};
@@ -1797,8 +3216,11 @@ LONG WINAPI GuestNtQueryInformationFile(HANDLE handle, GuestIoStatus* io, void* 
     }
     else
     {
-        const ULONG modes = storage->IoCompletionBinding(handle).modes;
-        if (!CopyConsoleBytes(information, &modes, required)) return NtAccessViolation;
+        DWORD value = 0; // The virtual filesystem has no extended attribute data.
+        if (kind == GuestFileIoCompletionNotificationInformation) value = storage->IoCompletionBinding(handle).modes;
+        else if (kind == GuestFileAccessInformation && !storage->GetFileGrantedAccess(handle, &value, &error))
+            return NativeStatus(error);
+        if (!CopyConsoleBytes(information, &value, required)) return NtAccessViolation;
     }
     const GuestIoStatus result{0, required};
     return CopyConsoleBytes(io, &result, sizeof(result)) ? 0 : NtAccessViolation;
@@ -1817,6 +3239,42 @@ LONG NativeFileUpdateStatus(DWORD error)
     case ERROR_FILENAME_EXCED_RANGE: return static_cast<LONG>(0xc0000106u);
     default: return NativeStatus(error);
     }
+}
+
+LONG NTAPI GuestNtDeleteFile(const GuestObjectAttributes* attributes)
+{
+    const PreserveNativeLastError preserve;
+    const auto storage = CurrentGuestStorageContext();
+    if (!storage) return NtInvalidHandle;
+    try
+    {
+        std::wstring path;
+        const LONG status = CaptureNativeFileQueryPath(attributes, *storage, path);
+        if (status) return status;
+        DWORD error = ERROR_SUCCESS;
+        return storage->DeleteGuestFile(path.c_str(), &error, true) ? 0 : NativeFileUpdateStatus(error);
+    }
+    catch (const std::bad_alloc&) { return NativeStatus(ERROR_NOT_ENOUGH_MEMORY); }
+}
+
+LONG NTAPI GuestNtFlushBuffersFile(HANDLE handle, GuestIoStatus* io)
+{
+    const PreserveNativeLastError preserve;
+    const auto storage = CurrentGuestStorageContext();
+    if (!storage) return NtInvalidHandle;
+    if (!ProbeNativeOutput(io, sizeof(*io))) return NtAccessViolation;
+    DWORD access = 0, error = ERROR_SUCCESS;
+    if (!storage->GetFileGrantedAccess(handle, &access, &error)) return NativeStatus(error);
+    if (!(access & (FILE_WRITE_DATA | FILE_APPEND_DATA)))
+        return static_cast<LONG>(0xc0000022u);
+    const auto signal = storage->LookupFileSignal(handle);
+    signal.Begin();
+    const bool flushed = storage->FlushFile(handle, &error);
+    const LONG status = flushed ? 0 : static_cast<LONG>(GuestNtStatusForIoError(error));
+    const GuestIoStatus result{status, 0};
+    const bool wrote = CopyConsoleBytes(io, &result, sizeof(result));
+    signal.Complete();
+    return wrote ? status : NtAccessViolation;
 }
 
 LONG WINAPI GuestNtSetInformationFile(HANDLE handle, GuestIoStatus* io, void* buffer, ULONG length, ULONG kind)
@@ -1863,14 +3321,36 @@ LONG WINAPI GuestNtQueryVolumeInformationFile(HANDLE handle,GuestIoStatus* io,vo
     if(kind==4){ULONG device[2]={type==FILE_TYPE_PIPE?0x11u:7u,0};LONG status=length<sizeof(device)?NtLengthMismatch:0;if(!status&&!CopyConsoleBytes(output,device,sizeof(device)))status=NtInvalidParameter;NativeIoResult(io,status,status?0:sizeof(device));return status;}
     NativeIoResult(io,NtNotSupported);return NtNotSupported;
 }
-LONG QueryNativeGuestProcessImageName(HANDLE process, bool nativePath, void* output,
+enum class GuestProcessInformationClass : ULONG
+{
+    Times = 4,
+    DebugPort = 7,
+    Wow64Information = 26,
+    ImageFileName = 27,
+    BreakOnTermination = 29,
+    DebugObjectHandle = 30,
+    DebugFlags = 31,
+    ImageFileNameWin32 = 43,
+    CommandLine = 60,
+    ProtectionInformation = 61,
+    SubsystemInformation = 75
+};
+
+LONG QueryNativeGuestProcessString(HANDLE process, GuestProcessInformationClass kind, void* output,
     ULONG length, ULONG* returned)
 {
     const PreserveNativeLastError preserve;
     try
     {
         std::wstring path;
-        if (!GetGuestProcessImagePath(process, nativePath, path)) return NativeStatus(BridgeGetLastError());
+        if (kind == GuestProcessInformationClass::CommandLine)
+        {
+            const auto kernel = CurrentGuestKernelContext();
+            DWORD error = ERROR_INVALID_HANDLE;
+            if (!kernel || !kernel->GetProcessCommandLine(process, path, &error)) return NativeStatus(error);
+        }
+        else if (!GetGuestProcessImagePath(process, kind == GuestProcessInformationClass::ImageFileName, path))
+            return NativeStatus(BridgeGetLastError());
         if (path.size() > (0xffffu / sizeof(wchar_t)) - 1) return NtLengthMismatch;
         const auto textBytes = static_cast<USHORT>(path.size() * sizeof(wchar_t));
         const auto capacity = static_cast<USHORT>(textBytes + sizeof(wchar_t));
@@ -2064,31 +3544,176 @@ LONG QueryNativeGuestCompletionTimes(HANDLE handle, bool process, void* output, 
     return CopyConsoleBytes(output, &result, sizeof(result)) ? 0 : NtAccessViolation;
 }
 
-LONG WINAPI GuestNtQueryInformationThread(HANDLE thread, ULONG kind, void* output, ULONG length, ULONG* returned)
+// NT 6.1 system information class numbers and the Win32 topology records
+// have the same x64 layout as the corresponding NT query results.
+constexpr ULONG GuestSystemLogicalProcessorInformation = 73;
+constexpr ULONG GuestSystemLogicalProcessorAndGroupInformation = 107;
+
+LONG QueryNativeProcessorTopology(bool extended, LOGICAL_PROCESSOR_RELATIONSHIP relationship,
+    void* output, ULONG length, ULONG* returned)
 {
-    constexpr ULONG ThreadTimes = 1;
-    if (kind == ThreadTimes) return QueryNativeGuestCompletionTimes(thread, false, output, length, returned);
-    return NtInvalidInfoClass;
+    const PreserveNativeLastError preserve;
+    DWORD required = length;
+    const BOOL succeeded = extended
+        ? ::GetLogicalProcessorInformationEx(relationship,
+            static_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(output), &required)
+        : ::GetLogicalProcessorInformation(
+            static_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION>(output), &required);
+    const DWORD error = succeeded ? ERROR_SUCCESS : ::GetLastError();
+    if (error == ERROR_SUCCESS || error == ERROR_INSUFFICIENT_BUFFER)
+    {
+        if (returned && !CopyConsoleBytes(returned, &required, sizeof(required))) return NtAccessViolation;
+        if (!output && length >= required) return NtAccessViolation;
+        return succeeded ? 0 : NtLengthMismatch;
+    }
+    if (error == ERROR_NOACCESS) return NtAccessViolation;
+    return NativeStatus(error);
 }
 
-LONG WINAPI GuestNtQueryInformationProcess(HANDLE process,ULONG kind,void* output,ULONG length,ULONG* returned){
-    constexpr ULONG ProcessTimes = 4;
-    constexpr ULONG processImageFileName = 27;
-    constexpr ULONG processImageFileNameWin32 = 43;
-    if (kind == ProcessTimes) return QueryNativeGuestCompletionTimes(process, true, output, length, returned);
-    if (kind == processImageFileName || kind == processImageFileNameWin32)
-        return QueryNativeGuestProcessImageName(process, kind == processImageFileName, output, length, returned);
-    if(returned)*returned=0;if(process!=BridgeGetCurrentProcess())return NtInvalidHandle;
-    // Guest processes are native x64, not debugged, and cannot terminate the host.
-    ULONG_PTR value=0;ULONG required=sizeof(value);
-    if(kind==29)required=sizeof(ULONG);else if(kind==61)required=1;else if(kind!=7&&kind!=26)return static_cast<LONG>(0xc0000003u);
-    if(returned)*returned=required;if(length<required)return NtLengthMismatch;
-    return CopyConsoleBytes(output,&value,required)?0:NtInvalidParameter;
+LONG NTAPI GuestNtQuerySystemInformation(ULONG kind, void* output, ULONG length, ULONG* returned)
+{
+    if (kind != GuestSystemLogicalProcessorInformation) return NtInvalidInfoClass;
+    return QueryNativeProcessorTopology(false, RelationAll, output, length, returned);
 }
-LONG WINAPI GuestNtSetInformationProcess(HANDLE process,ULONG kind,const void* value,ULONG length){
-    if(process!=BridgeGetCurrentProcess())return NtInvalidHandle;
-    if(kind==29&&value&&length==sizeof(ULONG)){ULONG enabled=1;CopyConsoleBytes(&enabled,value,sizeof(enabled));return enabled?static_cast<LONG>(0xc0000022u):0;}
-    return static_cast<LONG>(0xc0000003u);
+
+LONG NTAPI GuestNtQuerySystemInformationEx(ULONG kind, const void* input, ULONG inputLength,
+    void* output, ULONG length, ULONG* returned)
+{
+    if (kind != GuestSystemLogicalProcessorAndGroupInformation) return NtInvalidInfoClass;
+    if (!input || inputLength < sizeof(LOGICAL_PROCESSOR_RELATIONSHIP)) return NtInvalidParameter;
+    LOGICAL_PROCESSOR_RELATIONSHIP relationship{};
+    if (!CopyConsoleBytes(&relationship, input, sizeof(relationship))) return NtAccessViolation;
+    return QueryNativeProcessorTopology(true, relationship, output, length, returned);
+}
+
+BOOLEAN NTAPI GuestRtlIsProcessorFeaturePresent(ULONG feature)
+{
+    return ::IsProcessorFeaturePresent(feature) != FALSE;
+}
+
+template<typename T>
+LONG ReturnNativeFixedInformation(const T& value, void* output, ULONG length, ULONG* returned)
+{
+    constexpr ULONG required = sizeof(T);
+    if (length != required) return NtLengthMismatch;
+    if (!output || !CopyConsoleBytes(output, &value, required) ||
+        (returned && !CopyConsoleBytes(returned, &required, sizeof(required)))) return NtAccessViolation;
+    return 0;
+}
+
+enum class GuestThreadInformationClass : ULONG
+{
+    Times = 1,
+    Win32StartAddress = 9,
+    PriorityBoost = 14,
+    IsTerminated = 20,
+    SuspendCount = 35,
+    SubsystemInformation = 45
+};
+
+LONG NTAPI GuestNtQueryInformationThread(HANDLE thread, ULONG kind, void* output, ULONG length, ULONG* returned)
+{
+    using Class = GuestThreadInformationClass;
+    const auto type = static_cast<Class>(kind);
+    if (type == Class::Times) return QueryNativeGuestCompletionTimes(thread, false, output, length, returned);
+
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    if (type == Class::PriorityBoost)
+    {
+        if (length != sizeof(ULONG)) return NtLengthMismatch;
+        BOOL disabled = FALSE;
+        if (!kernel || !kernel->ThreadPriorityBoost(thread, disabled, false, &error)) return NativeStatus(error);
+        return ReturnNativeFixedInformation<ULONG>(disabled != FALSE, output, length, returned);
+    }
+    if (type != Class::Win32StartAddress && type != Class::IsTerminated &&
+        type != Class::SuspendCount && type != Class::SubsystemInformation) return NtInvalidInfoClass;
+
+    const bool entryPoint = type == Class::Win32StartAddress;
+    if (length != (entryPoint ? sizeof(ULONG_PTR) : sizeof(ULONG))) return NtLengthMismatch;
+    GuestKernelContext::ThreadExecutionInfo info{};
+    const DWORD access = entryPoint ? THREAD_QUERY_INFORMATION : THREAD_QUERY_LIMITED_INFORMATION;
+    if (!kernel || !kernel->GetThreadExecutionInfo(thread, access, info, &error)) return NativeStatus(error);
+    if (entryPoint)
+        return info.startAddress ? ReturnNativeFixedInformation(info.startAddress, output, length, returned)
+                                 : NtNotSupported;
+    if (type == Class::SuspendCount)
+        return ReturnNativeFixedInformation<ULONG>(info.suspendCount, output, length, returned);
+    if (type == Class::IsTerminated)
+        return ReturnNativeFixedInformation<ULONG>(info.terminated, output, length, returned);
+    return ReturnNativeFixedInformation<ULONG>(0, output, length, returned); // Win32 subsystem
+}
+
+LONG NTAPI GuestNtSetInformationThread(HANDLE thread, ULONG kind, const void* input, ULONG length)
+{
+    if (kind != static_cast<ULONG>(GuestThreadInformationClass::PriorityBoost)) return NtInvalidInfoClass;
+    ULONG value = 0;
+    if (length != sizeof(value)) return NtLengthMismatch;
+    if (!input || !CopyConsoleBytes(&value, input, sizeof(value))) return NtAccessViolation;
+    BOOL disabled = value != 0;
+    DWORD error = ERROR_INVALID_HANDLE;
+    const auto kernel = CurrentGuestKernelContext();
+    return kernel && kernel->ThreadPriorityBoost(thread, disabled, true, &error) ? 0 : NativeStatus(error);
+}
+
+LONG NTAPI GuestNtQueryInformationProcess(HANDLE process, ULONG kind, void* output, ULONG length, ULONG* returned)
+{
+    using Class = GuestProcessInformationClass;
+    const auto type = static_cast<Class>(kind);
+    if (type == Class::Times) return QueryNativeGuestCompletionTimes(process, true, output, length, returned);
+    if (type == Class::ImageFileName || type == Class::ImageFileNameWin32 || type == Class::CommandLine)
+        return QueryNativeGuestProcessString(process, type, output, length, returned);
+
+    DWORD access = PROCESS_QUERY_LIMITED_INFORMATION;
+    switch (type)
+    {
+    case Class::DebugPort:
+    case Class::DebugObjectHandle:
+    case Class::DebugFlags:
+    case Class::BreakOnTermination:
+        access = PROCESS_QUERY_INFORMATION;
+        break;
+    case Class::Wow64Information:
+    case Class::ProtectionInformation:
+    case Class::SubsystemInformation:
+        break;
+    default: return NtInvalidInfoClass;
+    }
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD id = 0, error = ERROR_INVALID_HANDLE;
+    if (!kernel || !kernel->GetCompletionId(process, true, &id, &error, access)) return NativeStatus(error);
+
+    // The guest is a native x64 Win32 process without an attached debugger or a protection level.
+    switch (type)
+    {
+    case Class::DebugObjectHandle:
+    {
+        const LONG status = ReturnNativeFixedInformation<ULONG_PTR>(0, output, length, returned);
+        return status ? status : static_cast<LONG>(0xc0000353u); // STATUS_PORT_NOT_SET
+    }
+    case Class::DebugPort:
+    case Class::Wow64Information:
+        return ReturnNativeFixedInformation<ULONG_PTR>(0, output, length, returned);
+    case Class::ProtectionInformation:
+        return ReturnNativeFixedInformation<BYTE>(0, output, length, returned);
+    case Class::DebugFlags:
+        return ReturnNativeFixedInformation<ULONG>(1, output, length, returned);
+    default:
+        return ReturnNativeFixedInformation<ULONG>(0, output, length, returned);
+    }
+}
+
+LONG NTAPI GuestNtSetInformationProcess(HANDLE process, ULONG kind, const void* input, ULONG length)
+{
+    if (kind != static_cast<ULONG>(GuestProcessInformationClass::BreakOnTermination)) return NtInvalidInfoClass;
+    ULONG enabled = 0;
+    if (length != sizeof(enabled)) return NtLengthMismatch;
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD id = 0, error = ERROR_INVALID_HANDLE;
+    if (!kernel || !kernel->GetCompletionId(process, true, &id, &error, PROCESS_SET_INFORMATION))
+        return NativeStatus(error);
+    if (!input || !CopyConsoleBytes(&enabled, input, sizeof(enabled))) return NtAccessViolation;
+    return enabled ? NativeStatus(ERROR_ACCESS_DENIED) : 0;
 }
 }
 ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
@@ -2108,8 +3733,47 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
 #define NATIVE_EXPORT(exportName,function) if(symbol.name==L##exportName)result.targetAddress=reinterpret_cast<ULONGLONG>(&function);else
     NATIVE_EXPORT("RtlDetermineDosPathNameType_U",GuestRtlDetermineDosPathNameTypeU)
     NATIVE_EXPORT("RtlGetFullPathName_U",GuestRtlGetFullPathNameU)
+    NATIVE_EXPORT("RtlGetFullPathName_UEx",GuestRtlGetFullPathNameUEx)
+    NATIVE_EXPORT("RtlGetFullPathName_UstrEx",GuestRtlGetFullPathNameUstrEx)
+    NATIVE_EXPORT("RtlIsDosDeviceName_U",GuestRtlIsDosDeviceNameU)
+    NATIVE_EXPORT("RtlDoesFileExists_U",GuestRtlDoesFileExistsU)
+    NATIVE_EXPORT("RtlDosSearchPath_U",GuestRtlDosSearchPathU)
+    NATIVE_EXPORT("RtlDosSearchPath_Ustr",GuestRtlDosSearchPathUstr)
     NATIVE_EXPORT("NtClose",GuestNtClose)
     NATIVE_EXPORT("ZwClose",GuestNtClose)
+    NATIVE_EXPORT("NtQuerySystemInformation",GuestNtQuerySystemInformation)
+    NATIVE_EXPORT("ZwQuerySystemInformation",GuestNtQuerySystemInformation)
+    NATIVE_EXPORT("NtQuerySystemInformationEx",GuestNtQuerySystemInformationEx)
+    NATIVE_EXPORT("ZwQuerySystemInformationEx",GuestNtQuerySystemInformationEx)
+    NATIVE_EXPORT("NtGetCurrentProcessorNumber",::GetCurrentProcessorNumber)
+    NATIVE_EXPORT("ZwGetCurrentProcessorNumber",::GetCurrentProcessorNumber)
+    NATIVE_EXPORT("RtlGetCurrentProcessorNumber",::GetCurrentProcessorNumber)
+    NATIVE_EXPORT("RtlGetCurrentProcessorNumberEx",::GetCurrentProcessorNumberEx)
+    NATIVE_EXPORT("RtlIsProcessorFeaturePresent",GuestRtlIsProcessorFeaturePresent)
+    NATIVE_EXPORT("NtQueryObject",GuestNtQueryObject)
+    NATIVE_EXPORT("ZwQueryObject",GuestNtQueryObject)
+    NATIVE_EXPORT("NtSetInformationObject",GuestNtSetInformationObject)
+    NATIVE_EXPORT("ZwSetInformationObject",GuestNtSetInformationObject)
+    NATIVE_EXPORT("NtDuplicateObject",GuestNtDuplicateObject)
+    NATIVE_EXPORT("ZwDuplicateObject",GuestNtDuplicateObject)
+    NATIVE_EXPORT("NtCreateSection",GuestNtCreateSection)
+    NATIVE_EXPORT("ZwCreateSection",GuestNtCreateSection)
+    NATIVE_EXPORT("NtOpenSection",GuestNtOpenSection)
+    NATIVE_EXPORT("ZwOpenSection",GuestNtOpenSection)
+    NATIVE_EXPORT("NtMapViewOfSection",GuestNtMapViewOfSection)
+    NATIVE_EXPORT("ZwMapViewOfSection",GuestNtMapViewOfSection)
+    NATIVE_EXPORT("NtUnmapViewOfSection",GuestNtUnmapViewOfSection)
+    NATIVE_EXPORT("ZwUnmapViewOfSection",GuestNtUnmapViewOfSection)
+    NATIVE_EXPORT("NtQuerySection",GuestNtQuerySection)
+    NATIVE_EXPORT("ZwQuerySection",GuestNtQuerySection)
+    NATIVE_EXPORT("NtAllocateVirtualMemory",GuestNtAllocateVirtualMemory)
+    NATIVE_EXPORT("ZwAllocateVirtualMemory",GuestNtAllocateVirtualMemory)
+    NATIVE_EXPORT("NtFreeVirtualMemory",GuestNtFreeVirtualMemory)
+    NATIVE_EXPORT("ZwFreeVirtualMemory",GuestNtFreeVirtualMemory)
+    NATIVE_EXPORT("NtProtectVirtualMemory",GuestNtProtectVirtualMemory)
+    NATIVE_EXPORT("ZwProtectVirtualMemory",GuestNtProtectVirtualMemory)
+    NATIVE_EXPORT("NtQueryVirtualMemory",GuestNtQueryVirtualMemory)
+    NATIVE_EXPORT("ZwQueryVirtualMemory",GuestNtQueryVirtualMemory)
     NATIVE_EXPORT("NtOpenKey",GuestNtOpenKey)
     NATIVE_EXPORT("ZwOpenKey",GuestNtOpenKey)
     NATIVE_EXPORT("NtOpenKeyEx",GuestNtOpenKeyEx)
@@ -2144,6 +3808,26 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
     NATIVE_EXPORT("ZwSignalAndWaitForSingleObject",GuestNtSignalAndWaitForSingleObject)
     NATIVE_EXPORT("NtResumeThread",GuestNtResumeThread)
     NATIVE_EXPORT("ZwResumeThread",GuestNtResumeThread)
+    NATIVE_EXPORT("NtCreateThreadEx",GuestNtCreateThreadEx)
+    NATIVE_EXPORT("ZwCreateThreadEx",GuestNtCreateThreadEx)
+    NATIVE_EXPORT("NtSuspendThread",GuestNtSuspendThread)
+    NATIVE_EXPORT("ZwSuspendThread",GuestNtSuspendThread)
+    NATIVE_EXPORT("NtTerminateThread",GuestNtTerminateThread)
+    NATIVE_EXPORT("ZwTerminateThread",GuestNtTerminateThread)
+    NATIVE_EXPORT("RtlCreateUserThread",GuestRtlCreateUserThread)
+    NATIVE_EXPORT("RtlExitUserThread",GuestRtlExitUserThread)
+    NATIVE_EXPORT("RtlCreateEnvironment",GuestRtlCreateEnvironment)
+    NATIVE_EXPORT("RtlCreateEnvironmentEx",GuestRtlCreateEnvironmentEx)
+    NATIVE_EXPORT("RtlDestroyEnvironment",GuestRtlDestroyEnvironment)
+    NATIVE_EXPORT("RtlQueryEnvironmentVariable",GuestRtlQueryEnvironmentVariable)
+    NATIVE_EXPORT("RtlQueryEnvironmentVariable_U",GuestRtlQueryEnvironmentVariableU)
+    NATIVE_EXPORT("RtlSetEnvironmentVariable",GuestRtlSetEnvironmentVariable)
+    NATIVE_EXPORT("RtlSetEnvironmentVar",GuestRtlSetEnvironmentVar)
+    NATIVE_EXPORT("RtlSetEnvironmentStrings",GuestRtlSetEnvironmentStrings)
+    NATIVE_EXPORT("RtlExpandEnvironmentStrings",GuestRtlExpandEnvironmentStrings)
+    NATIVE_EXPORT("RtlExpandEnvironmentStrings_U",GuestRtlExpandEnvironmentStringsU)
+    NATIVE_EXPORT("RtlGetCurrentDirectory_U",GuestRtlGetCurrentDirectoryU)
+    NATIVE_EXPORT("RtlSetCurrentDirectory_U",GuestRtlSetCurrentDirectoryU)
     NATIVE_EXPORT("NtOpenProcess",GuestNtOpenProcess)
     NATIVE_EXPORT("ZwOpenProcess",GuestNtOpenProcess)
     NATIVE_EXPORT("NtOpenThread",GuestNtOpenThread)
@@ -2213,7 +3897,9 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
     NATIVE_EXPORT("RtlCreateUnicodeStringFromAsciiz",GuestRtlCreateUnicodeStringFromAsciiz)
     NATIVE_EXPORT("RtlFreeUnicodeString",GuestRtlFreeUnicodeString)
     NATIVE_EXPORT("RtlDosPathNameToNtPathName_U",GuestRtlDosPathNameToNtPathName_U)
-    NATIVE_EXPORT("RtlDosPathNameToRelativeNtPathName_U_WithStatus",GuestRtlDosPathNameToRelativeNtPathName_U_WithStatus)
+    NATIVE_EXPORT("RtlDosPathNameToNtPathName_U_WithStatus",GuestRtlDosPathNameToNtPathNameStatus)
+    NATIVE_EXPORT("RtlDosPathNameToRelativeNtPathName_U",GuestRtlDosPathNameToNtPathName_U)
+    NATIVE_EXPORT("RtlDosPathNameToRelativeNtPathName_U_WithStatus",GuestRtlDosPathNameToNtPathNameStatus)
     NATIVE_EXPORT("RtlReleaseRelativeName",GuestRtlReleaseRelativeName)
     NATIVE_EXPORT("RtlFindLeastSignificantBit",GuestRtlFindLeastSignificantBit)
     NATIVE_EXPORT("RtlCreateHeap",GuestRtlCreateHeap)
@@ -2244,10 +3930,18 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
     NATIVE_EXPORT("TpWaitForWait",GuestTpWaitForWait)
     NATIVE_EXPORT("NtOpenFile",GuestNtOpenFile)
     NATIVE_EXPORT("ZwOpenFile",GuestNtOpenFile)
+    NATIVE_EXPORT("NtCreateFile",GuestNtCreateFile)
+    NATIVE_EXPORT("ZwCreateFile",GuestNtCreateFile)
+    NATIVE_EXPORT("NtDeleteFile",GuestNtDeleteFile)
+    NATIVE_EXPORT("ZwDeleteFile",GuestNtDeleteFile)
+    NATIVE_EXPORT("NtFlushBuffersFile",GuestNtFlushBuffersFile)
+    NATIVE_EXPORT("ZwFlushBuffersFile",GuestNtFlushBuffersFile)
     NATIVE_EXPORT("NtQueryAttributesFile",GuestNtQueryAttributesFile)
     NATIVE_EXPORT("ZwQueryAttributesFile",GuestNtQueryAttributesFile)
     NATIVE_EXPORT("NtQueryFullAttributesFile",GuestNtQueryFullAttributesFile)
     NATIVE_EXPORT("ZwQueryFullAttributesFile",GuestNtQueryFullAttributesFile)
+    NATIVE_EXPORT("NtQueryDirectoryFile",GuestNtQueryDirectoryFile)
+    NATIVE_EXPORT("ZwQueryDirectoryFile",GuestNtQueryDirectoryFile)
     NATIVE_EXPORT("NtReadFile",GuestNtReadFile)
     NATIVE_EXPORT("ZwReadFile",GuestNtReadFile)
     NATIVE_EXPORT("NtWriteFile",GuestNtWriteFile)
@@ -2268,9 +3962,13 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
     NATIVE_EXPORT("NtCancelSynchronousIoFile",GuestNtCancelSynchronousIoFile)
     NATIVE_EXPORT("NtQueryVolumeInformationFile",GuestNtQueryVolumeInformationFile)
     NATIVE_EXPORT("NtQueryInformationProcess",GuestNtQueryInformationProcess)
+    NATIVE_EXPORT("ZwQueryInformationProcess",GuestNtQueryInformationProcess)
     NATIVE_EXPORT("NtQueryInformationThread",GuestNtQueryInformationThread)
     NATIVE_EXPORT("ZwQueryInformationThread",GuestNtQueryInformationThread)
     NATIVE_EXPORT("NtSetInformationProcess",GuestNtSetInformationProcess)
+    NATIVE_EXPORT("ZwSetInformationProcess",GuestNtSetInformationProcess)
+    NATIVE_EXPORT("NtSetInformationThread",GuestNtSetInformationThread)
+    NATIVE_EXPORT("ZwSetInformationThread",GuestNtSetInformationThread)
     {}
 #undef NATIVE_EXPORT
     if(result.targetAddress){result.disposition=ImportDisposition::NeedsBridge;result.note=L"Guest NT adapter; unsupported classes/operations return explicit NTSTATUS failures.";}return result;

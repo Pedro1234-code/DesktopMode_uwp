@@ -269,6 +269,14 @@ namespace Bridge
         bool HandleGuestMenuPointer(HWND rootWindow, int rootX, int rootY, UINT message);
         LRESULT CallWindowProcedure(const std::shared_ptr<WindowRecord>& window, UINT message, WPARAM wParam, LPARAM lParam);
         LRESULT BuiltinControlProcedure(const std::shared_ptr<WindowRecord>& window, UINT message, WPARAM wParam, LPARAM lParam);
+        void RequestListViewText(const std::shared_ptr<WindowRecord>& window, int item, int subItem,
+            std::uint64_t callbackId, std::wstring& text);
+        void StoreListViewText(const std::shared_ptr<WindowRecord>& window, size_t item, size_t subItem,
+            std::uint64_t callbackId, const std::wstring& text);
+        HWND EnsureListViewHeader(const std::shared_ptr<WindowRecord>& window);
+        void SyncListViewHeader(const std::shared_ptr<WindowRecord>& window, bool layout = false);
+        int MeasureControlText(const std::shared_ptr<WindowRecord>& window, const std::wstring& text);
+        bool SetListViewColumnWidth(const std::shared_ptr<WindowRecord>& window, int column, int requested);
         LRESULT DefaultNonClientProcedure(const std::shared_ptr<WindowRecord>& window, UINT message, WPARAM wParam, LPARAM lParam);
         bool EraseGuestBackground(const std::shared_ptr<WindowRecord>& window, HDC dc, const RECT& rect);
         void PostPaint(const std::shared_ptr<WindowRecord>& window, const RECT* rect = nullptr, BOOL erase = TRUE);

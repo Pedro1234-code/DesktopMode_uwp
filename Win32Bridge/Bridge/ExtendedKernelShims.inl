@@ -267,12 +267,21 @@ BOOL WINAPI BridgeNeedCurrentDirectoryForExePathW(LPCWSTR name){
     const auto loader = CurrentGuestModuleLoader();
     return !loader || loader->NeedsCurrentDirectoryForExecutable(name);
 }
-BOOL WINAPI BridgeSetEnvironmentStringsW(LPWCH block){
-    if(!block){SetGuestLastError(ERROR_INVALID_PARAMETER);return FALSE;}auto loader=CurrentGuestModuleLoader();if(!loader){SetGuestLastError(ERROR_INVALID_FUNCTION);return FALSE;}
-    std::vector<std::wstring> entries;
-    size_t offset=0;while(offset<32767){wchar_t ch;if(!CopyConsoleBytes(&ch,block+offset,sizeof(ch))){SetGuestLastError(ERROR_NOACCESS);return FALSE;}if(!ch){loader->Environment().Initialize(entries);SetGuestLastError(0);return TRUE;}
-        std::wstring entry;do{entry+=ch;if(++offset>=32767){SetGuestLastError(ERROR_INVALID_PARAMETER);return FALSE;}if(!CopyConsoleBytes(&ch,block+offset,sizeof(ch))){SetGuestLastError(ERROR_NOACCESS);return FALSE;}}while(ch);++offset;entries.push_back(std::move(entry));}
-    SetGuestLastError(ERROR_INVALID_PARAMETER);return FALSE;
+BOOL WINAPI BridgeSetEnvironmentStringsW(LPWCH block)
+{
+    const auto environment = NativeProcessEnvironment();
+    if (!block || !environment)
+    {
+        SetGuestLastError(block ? ERROR_INVALID_FUNCTION : ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    try
+    {
+        const LONG status = CaptureEnvironmentBlock(block, 32767, *environment);
+        SetGuestLastError(GuestRtlNtStatusToDosError(status));
+        return status == 0;
+    }
+    catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
 }
 DWORD WINAPI BridgeSearchPathW(LPCWSTR search,LPCWSTR file,LPCWSTR extension,DWORD capacity,LPWSTR output,LPWSTR* part){
     if(part)*part=nullptr;if(!file||!*file){SetGuestLastError(ERROR_INVALID_PARAMETER);return 0;}
@@ -290,10 +299,187 @@ DWORD WINAPI BridgeSearchPathW(LPCWSTR search,LPCWSTR file,LPCWSTR extension,DWO
         if(!output){SetGuestLastError(ERROR_INVALID_PARAMETER);return 0;}memcpy(output,resolved.c_str(),required*sizeof(wchar_t));if(part)*part=output+resolved.find_last_of(L'\\')+1;SetGuestLastError(0);return required-1;
     }SetGuestLastError(ERROR_FILE_NOT_FOUND);return 0;
 }
-struct GuestGroupAffinity{ULONG_PTR mask;USHORT group,reserved[3];};
-BOOL WINAPI BridgeGetNumaHighestNodeNumber(PULONG highest){if(!highest){SetGuestLastError(ERROR_INVALID_PARAMETER);return FALSE;}*highest=0;return TRUE;}
-BOOL WINAPI BridgeGetNumaNodeProcessorMaskEx(USHORT node,GuestGroupAffinity* affinity){if(node||!affinity){SetGuestLastError(ERROR_INVALID_PARAMETER);return FALSE;}SYSTEM_INFO info{};BridgeGetSystemInfo(&info);*affinity={info.dwActiveProcessorMask,0,{0,0,0}};return TRUE;}
-BOOL WINAPI BridgeGetThreadGroupAffinity(HANDLE thread,GuestGroupAffinity* affinity){DWORD id=0,error=0;auto kernel=CurrentGuestKernelContext();if(thread!=reinterpret_cast<HANDLE>(static_cast<LONG_PTR>(-2))&&(!kernel||!kernel->GetThreadId(thread,&id,&error))){SetGuestLastError(ERROR_INVALID_HANDLE);return FALSE;}return BridgeGetNumaNodeProcessorMaskEx(0,affinity);}
+BOOL WINAPI BridgeGetLogicalProcessorInformation(PSYSTEM_LOGICAL_PROCESSOR_INFORMATION buffer, PDWORD length)
+{
+    if (!length) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    const BOOL result = ::GetLogicalProcessorInformation(buffer, length);
+    if (!result) SetGuestLastError(::GetLastError());
+    return result;
+}
+
+BOOL WINAPI BridgeGetLogicalProcessorInformationEx(LOGICAL_PROCESSOR_RELATIONSHIP relationship,
+    PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX buffer, PDWORD length)
+{
+    if (!length) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    const BOOL result = ::GetLogicalProcessorInformationEx(relationship, buffer, length);
+    if (!result) SetGuestLastError(::GetLastError());
+    return result;
+}
+
+bool ReadProcessorTopology(LOGICAL_PROCESSOR_RELATIONSHIP relationship,
+    std::vector<ULONG_PTR>& storage, DWORD& length)
+{
+    length = 0;
+    ::GetLogicalProcessorInformationEx(relationship, nullptr, &length);
+    if (::GetLastError() != ERROR_INSUFFICIENT_BUFFER || !length)
+    {
+        SetGuestLastError(::GetLastError());
+        return false;
+    }
+    try
+    {
+        for (unsigned attempt = 0; attempt < 3; ++attempt)
+        {
+            storage.resize((static_cast<size_t>(length) + sizeof(ULONG_PTR) - 1) / sizeof(ULONG_PTR));
+            const DWORD capacity = length;
+            if (::GetLogicalProcessorInformationEx(relationship,
+                reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(storage.data()), &length))
+                return true;
+            const DWORD error = ::GetLastError();
+            if (error != ERROR_INSUFFICIENT_BUFFER || length <= capacity)
+            {
+                SetGuestLastError(error);
+                return false;
+            }
+        }
+        SetGuestLastError(ERROR_INSUFFICIENT_BUFFER);
+    }
+    catch (const std::bad_alloc&)
+    {
+        SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY);
+    }
+    return false;
+}
+
+const GROUP_RELATIONSHIP* ReadProcessorGroups(std::vector<ULONG_PTR>& storage)
+{
+    DWORD length = 0;
+    if (!ReadProcessorTopology(RelationGroup, storage, length)) return nullptr;
+    const auto* record = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(storage.data());
+    constexpr size_t header = offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, Group) +
+        offsetof(GROUP_RELATIONSHIP, GroupInfo);
+    if (length < header || record->Relationship != RelationGroup || record->Size > length ||
+        record->Size < header ||
+        record->Group.ActiveGroupCount > (record->Size - header) / sizeof(PROCESSOR_GROUP_INFO))
+    {
+        SetGuestLastError(ERROR_INVALID_DATA);
+        return nullptr;
+    }
+    return &record->Group;
+}
+
+DWORD CountGuestProcessors(WORD group, bool maximum)
+{
+    std::vector<ULONG_PTR> storage;
+    const auto* groups = ReadProcessorGroups(storage);
+    if (!groups) return 0;
+    if (group != ALL_PROCESSOR_GROUPS && group >= groups->ActiveGroupCount)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    const WORD first = group == ALL_PROCESSOR_GROUPS ? 0 : group;
+    const WORD end = group == ALL_PROCESSOR_GROUPS ? groups->ActiveGroupCount : group + 1;
+    DWORD count = 0;
+    for (WORD index = first; index < end; ++index)
+    {
+        const auto& info = groups->GroupInfo[index];
+        count += maximum ? info.MaximumProcessorCount : info.ActiveProcessorCount;
+    }
+    return count;
+}
+
+DWORD WINAPI BridgeGetActiveProcessorCount(WORD group) { return CountGuestProcessors(group, false); }
+DWORD WINAPI BridgeGetMaximumProcessorCount(WORD group) { return CountGuestProcessors(group, true); }
+
+WORD WINAPI BridgeGetActiveProcessorGroupCount()
+{
+    std::vector<ULONG_PTR> storage;
+    const auto* groups = ReadProcessorGroups(storage);
+    return groups ? groups->ActiveGroupCount : 0;
+}
+
+WORD WINAPI BridgeGetMaximumProcessorGroupCount()
+{
+    std::vector<ULONG_PTR> storage;
+    const auto* groups = ReadProcessorGroups(storage);
+    return groups ? groups->MaximumGroupCount : 0;
+}
+
+bool ReadNumaTopology(USHORT node, DWORD& highest, GROUP_AFFINITY& affinity)
+{
+    std::vector<ULONG_PTR> storage;
+    DWORD length = 0;
+    if (!ReadProcessorTopology(RelationNumaNode, storage, length)) return false;
+    const auto* bytes = reinterpret_cast<const BYTE*>(storage.data());
+    constexpr size_t header = offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, NumaNode) +
+        offsetof(NUMA_NODE_RELATIONSHIP, GroupMask) + sizeof(GROUP_AFFINITY);
+    bool found = false;
+    for (DWORD offset = 0; offset < length;)
+    {
+        const auto* record = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(bytes + offset);
+        if (length - offset < header || record->Size < header || record->Size > length - offset ||
+            record->Size % alignof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) || record->Relationship != RelationNumaNode)
+        {
+            SetGuestLastError(ERROR_INVALID_DATA);
+            return false;
+        }
+        highest = (std::max)(highest, record->NumaNode.NodeNumber);
+        if (record->NumaNode.NodeNumber == node)
+        {
+            affinity.Mask = record->NumaNode.GroupMask.Mask;
+            affinity.Group = record->NumaNode.GroupMask.Group;
+            found = true;
+        }
+        offset += record->Size;
+    }
+    if (node == MAXWORD || found) return true;
+    SetGuestLastError(ERROR_INVALID_PARAMETER);
+    return false;
+}
+
+BOOL WINAPI BridgeGetNumaHighestNodeNumber(PULONG highest)
+{
+    DWORD result = 0;
+    GROUP_AFFINITY unused{};
+    if (!highest) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!ReadNumaTopology(MAXWORD, result, unused)) return FALSE;
+    if (CopyConsoleBytes(highest, &result, sizeof(result))) return TRUE;
+    SetGuestLastError(ERROR_NOACCESS);
+    return FALSE;
+}
+
+BOOL WINAPI BridgeGetNumaNodeProcessorMaskEx(USHORT node, PGROUP_AFFINITY affinity)
+{
+    DWORD unused = 0;
+    GROUP_AFFINITY result{};
+    if (!affinity || node == MAXWORD) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!ReadNumaTopology(node, unused, result)) return FALSE;
+    if (CopyConsoleBytes(affinity, &result, sizeof(result))) return TRUE;
+    SetGuestLastError(ERROR_NOACCESS);
+    return FALSE;
+}
+
+BOOL WINAPI BridgeGetThreadGroupAffinity(HANDLE thread, PGROUP_AFFINITY affinity)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD id = 0, error = ERROR_INVALID_HANDLE;
+    if (thread != BridgeGetCurrentThread() &&
+        (!kernel || !kernel->GetCompletionId(thread, false, &id, &error, THREAD_QUERY_LIMITED_INFORMATION)))
+    {
+        SetGuestLastError(error);
+        return FALSE;
+    }
+    if (!affinity) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    SYSTEM_INFO info{};
+    ::GetSystemInfo(&info);
+    PROCESSOR_NUMBER current{};
+    ::GetCurrentProcessorNumberEx(&current);
+    const GROUP_AFFINITY result{info.dwActiveProcessorMask, current.Group, {}};
+    if (CopyConsoleBytes(affinity, &result, sizeof(result))) return TRUE;
+    SetGuestLastError(ERROR_NOACCESS);
+    return FALSE;
+}
 BOOLEAN WINAPI BridgeCreateSymbolicLinkW(LPCWSTR,LPCWSTR,DWORD){SetGuestLastError(ERROR_NOT_SUPPORTED);return FALSE;}
 LONG WINAPI BridgeApiSetQueryApiSetPresence(const GuestUnicodeString* contract,BOOLEAN* present){
     if(!contract||!present)return NtInvalidParameter;*present=FALSE;GuestUnicodeString copy{};
@@ -763,11 +949,60 @@ void WINAPI BridgeDeleteProcThreadAttributeList(void* list)
     const GuestAttributeListHeader empty{};
     if (list) CopyConsoleBytes(list, &empty, sizeof(empty));
 }
+int WINAPI BridgeGetThreadPriority(HANDLE thread)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    int priority = THREAD_PRIORITY_ERROR_RETURN;
+    if (kernel && kernel->ThreadPriority(thread, priority, false, &error)) return priority;
+    SetGuestLastError(error);
+    return THREAD_PRIORITY_ERROR_RETURN;
+}
+
+BOOL WINAPI BridgeSetThreadPriority(HANDLE thread, int priority)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    if (kernel && kernel->ThreadPriority(thread, priority, true, &error)) return TRUE;
+    SetGuestLastError(error);
+    return FALSE;
+}
+
+BOOL WINAPI BridgeGetThreadPriorityBoost(HANDLE thread, PBOOL disabled)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    BOOL result = FALSE;
+    if (!disabled)
+        error = ERROR_INVALID_PARAMETER;
+    else if (kernel && kernel->ThreadPriorityBoost(thread, result, false, &error))
+    {
+        if (CopyConsoleBytes(disabled, &result, sizeof(result))) return TRUE;
+        error = ERROR_NOACCESS;
+    }
+    SetGuestLastError(error);
+    return FALSE;
+}
+
+BOOL WINAPI BridgeSetThreadPriorityBoost(HANDLE thread, BOOL disabled)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    if (kernel && kernel->ThreadPriorityBoost(thread, disabled, true, &error)) return TRUE;
+    SetGuestLastError(error);
+    return FALSE;
+}
+
 ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     ImportResolution result{ImportDisposition::Unsupported,L"No extended kernel adapter.",0};
 #define KERNEL_EXTRA(exportName,function) if(symbol.name==L##exportName)result.targetAddress=reinterpret_cast<ULONGLONG>(&function);else
     KERNEL_EXTRA("ApiSetQueryApiSetPresence",BridgeApiSetQueryApiSetPresence)
     KERNEL_EXTRA("ResolveDelayLoadedAPI",BridgeResolveDelayLoadedAPI)
+    KERNEL_EXTRA("GetThreadPriority",BridgeGetThreadPriority)
+    KERNEL_EXTRA("SetThreadPriority",BridgeSetThreadPriority)
+    KERNEL_EXTRA("GetThreadPriorityBoost",BridgeGetThreadPriorityBoost)
+    KERNEL_EXTRA("SetThreadPriorityBoost",BridgeSetThreadPriorityBoost)
+    KERNEL_EXTRA("SwitchToThread",::SwitchToThread)
     KERNEL_EXTRA("DelayLoadFailureHook",BridgeDelayLoadFailureHook)
     KERNEL_EXTRA("CreateThreadpoolTimer",BridgeCreateThreadpoolTimer)
     KERNEL_EXTRA("SetThreadpoolTimer",BridgeSetThreadpoolTimer)
@@ -850,6 +1085,14 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("SearchPathW",BridgeSearchPathW)
     KERNEL_EXTRA("GetNumaHighestNodeNumber",BridgeGetNumaHighestNodeNumber)
     KERNEL_EXTRA("GetNumaNodeProcessorMaskEx",BridgeGetNumaNodeProcessorMaskEx)
+    KERNEL_EXTRA("GetLogicalProcessorInformation",BridgeGetLogicalProcessorInformation)
+    KERNEL_EXTRA("GetLogicalProcessorInformationEx",BridgeGetLogicalProcessorInformationEx)
+    KERNEL_EXTRA("GetActiveProcessorCount",BridgeGetActiveProcessorCount)
+    KERNEL_EXTRA("GetActiveProcessorGroupCount",BridgeGetActiveProcessorGroupCount)
+    KERNEL_EXTRA("GetMaximumProcessorCount",BridgeGetMaximumProcessorCount)
+    KERNEL_EXTRA("GetMaximumProcessorGroupCount",BridgeGetMaximumProcessorGroupCount)
+    KERNEL_EXTRA("GetCurrentProcessorNumber",::GetCurrentProcessorNumber)
+    KERNEL_EXTRA("GetCurrentProcessorNumberEx",::GetCurrentProcessorNumberEx)
     KERNEL_EXTRA("GetThreadGroupAffinity",BridgeGetThreadGroupAffinity)
     KERNEL_EXTRA("CreateSymbolicLinkW",BridgeCreateSymbolicLinkW)
     {}
