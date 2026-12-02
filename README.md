@@ -1,6 +1,6 @@
 # DesktopMode UWP
 
-## Windows 10X Desktop Mode for Xbox
+## Windows 11 Desktop Mode for Xbox
 
 <img width="1920" height="1080" alt="Screenshot_2026-09-27_18-09-01" src="https://github.com/user-attachments/assets/1cd6935c-8be1-410c-be71-29c23170463f" />
 <img width="1920" height="1080" alt="Screenshot_2026-09-27_18-19-07" src="https://github.com/user-attachments/assets/b9172422-2a87-4996-8c90-6ee677472254" />
@@ -14,7 +14,8 @@ DesktopMode is a UWP shell inspired by the Windows 10X design language and adapt
 
 ## Highlights
 
-- Windows 10X-inspired interface with light and dark theme support.
+- Windows 11 interface with light and dark theme support.
+- Windows 10X skin option.
 - Native USB mouse support.
 - Custom mouse cursor and DPI/scale adjustments for Xbox use.
 - Start menu with system apps, Web Apps, and pinned items.
