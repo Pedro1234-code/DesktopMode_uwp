@@ -480,7 +480,18 @@ void WakeGuestAlertableWaits()
 
 BOOL WINAPI BridgeAreFileApisANSI()
 {
-    return TRUE;
+    const auto kernel = CurrentGuestKernelContext();
+    return !kernel || kernel->FileApisUseAnsi();
+}
+
+void WINAPI BridgeSetFileApisToANSI()
+{
+    if (const auto kernel = CurrentGuestKernelContext()) kernel->SetFileApisUseAnsi(true);
+}
+
+void WINAPI BridgeSetFileApisToOEM()
+{
+    if (const auto kernel = CurrentGuestKernelContext()) kernel->SetFileApisUseAnsi(false);
 }
 
 void WINAPI BridgeGetNativeSystemInfo(LPSYSTEM_INFO information)
@@ -1007,9 +1018,10 @@ bool CopyGuestFindDataA(const WIN32_FIND_DATAW& source, LPWIN32_FIND_DATAA desti
     result.nFileSizeLow = source.nFileSizeLow;
     result.dwReserved0 = source.dwReserved0;
     result.dwReserved1 = source.dwReserved1;
-    if (!BridgeWideCharToMultiByte(CP_ACP, 0, source.cFileName, -1,
+    const UINT codePage = GuestFileApiCodePage();
+    if (!BridgeWideCharToMultiByte(codePage, 0, source.cFileName, -1,
             result.cFileName, _countof(result.cFileName), nullptr, nullptr) ||
-        !BridgeWideCharToMultiByte(CP_ACP, 0, source.cAlternateFileName, -1,
+        !BridgeWideCharToMultiByte(codePage, 0, source.cAlternateFileName, -1,
             result.cAlternateFileName, _countof(result.cAlternateFileName), nullptr, nullptr))
         return false;
     if (!CopyConsoleBytes(destination, &result, sizeof(result)))
@@ -1121,27 +1133,44 @@ DWORD WINAPI BridgeGetFileType(HANDLE file)
     return FILE_TYPE_UNKNOWN;
 }
 
-bool QueryGuestFinalPath(HANDLE file, DWORD flags, std::wstring& canonical)
+void FormatGuestVolumeDevicePath(std::wstring& canonical)
+{
+    canonical.replace(0, 2, GuestVolumeDevicePath);
+}
+
+bool QueryGuestFinalPath(HANDLE file, DWORD flags, std::wstring& canonical) try
 {
     constexpr DWORD volumeGuid = 0x1;
+    constexpr DWORD volumeNt = 0x2;
     constexpr DWORD volumeNone = 0x4;
-    if (flags != 0 && flags != volumeGuid && flags != volumeNone)
+    const DWORD volume = flags & (volumeGuid | volumeNt | volumeNone);
+    if (volume && (volume & (volume - 1)))
     {
-        SetGuestLastError(ERROR_NOT_SUPPORTED);
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
         return false;
     }
     GuestStorageContext* storage = CurrentGuestStorageContext();
     DWORD error = ERROR_SUCCESS;
     if (!storage || !storage->GetFilePath(file, &canonical, &error))
     {
-        SetGuestLastError(storage ? error : ERROR_INVALID_FUNCTION);
+        SetGuestLastError(storage ? error : ERROR_INVALID_HANDLE);
         return false;
     }
-    if (flags == volumeGuid)
+    if (volume == volumeGuid)
         canonical.replace(0, 3, GuestVolumeGuidPath);
-    else if (flags == volumeNone)
+    else if (volume == volumeNt)
+        FormatGuestVolumeDevicePath(canonical);
+    else if (volume == volumeNone)
         canonical.erase(0, 2);
+    else
+        canonical.insert(0, L"\\\\?\\");
+    if (volume == 0 || volume == volumeGuid) SetGuestLastError(ERROR_SUCCESS);
     return true;
+}
+catch (const std::bad_alloc&)
+{
+    SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return false;
 }
 
 DWORD WINAPI BridgeGetFinalPathNameByHandleW(
@@ -1150,22 +1179,84 @@ DWORD WINAPI BridgeGetFinalPathNameByHandleW(
     std::wstring canonical;
     if (!QueryGuestFinalPath(file, flags, canonical)) return 0;
     const DWORD required = static_cast<DWORD>(canonical.size());
-    if (!path || characterCount <= required)
+    if (characterCount <= required)
     {
-        SetGuestLastError(ERROR_INSUFFICIENT_BUFFER);
+        SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY);
         return required + 1;
     }
-    memcpy(path, canonical.c_str(), (canonical.size() + 1) * sizeof(wchar_t));
-    SetGuestLastError(ERROR_SUCCESS);
+    if (!path || !CopyConsoleBytes(path, canonical.c_str(), (canonical.size() + 1) * sizeof(wchar_t)))
+    {
+        SetGuestLastError(ERROR_NOACCESS);
+        return 0;
+    }
     return required;
 }
 
 DWORD WINAPI BridgeGetFinalPathNameByHandleA(
-    HANDLE file, LPSTR path, DWORD byteCount, DWORD flags)
+    HANDLE file, LPSTR path, DWORD byteCount, DWORD flags) try
 {
     std::wstring canonical;
     if (!QueryGuestFinalPath(file, flags, canonical)) return 0;
-    return CopyGuestAnsiString(canonical.c_str(), path ? byteCount : 0, path);
+    const UINT codePage = GuestFileApiCodePage();
+    const int required = BridgeWideCharToMultiByte(codePage, 0, canonical.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (!required) return 0;
+    // The ANSI adapter reports the size without the terminator, even when the
+    // caller must allocate one more byte before retrying.
+    if (byteCount < static_cast<DWORD>(required)) return static_cast<DWORD>(required - 1);
+    std::string encoded(static_cast<size_t>(required), '\0');
+    if (!BridgeWideCharToMultiByte(codePage, 0, canonical.c_str(), -1, encoded.data(),
+        required, nullptr, nullptr)) return 0;
+    if (!path || !CopyConsoleBytes(path, encoded.data(), encoded.size()))
+    {
+        SetGuestLastError(ERROR_NOACCESS);
+        return 0;
+    }
+    return static_cast<DWORD>(required - 1);
+}
+catch (const std::bad_alloc&)
+{
+    SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return 0;
+}
+
+DWORD QueryGuestFileNameInfo(GuestStorageContext& storage, HANDLE file, void* output,
+    DWORD capacity, DWORD& written) try
+{
+    written = 0;
+    if (capacity < sizeof(FILE_NAME_INFO)) return ERROR_BAD_LENGTH;
+    std::wstring canonical;
+    DWORD error = ERROR_SUCCESS;
+    if (!storage.GetFilePath(file, &canonical, &error)) return error;
+    constexpr DWORD header = offsetof(FILE_NAME_INFO, FileName);
+    constexpr size_t drivePrefix = 2;
+    const DWORD nameBytes = static_cast<DWORD>((canonical.size() - drivePrefix) * sizeof(wchar_t));
+    const DWORD available = (capacity - header) & ~DWORD{1};
+    const DWORD copied = (std::min)(available, nameBytes);
+    if (!output || !CopyConsoleBytes(output, &nameBytes, sizeof(nameBytes)) ||
+        (copied && !CopyConsoleBytes(static_cast<BYTE*>(output) + header,
+            canonical.data() + drivePrefix, copied))) return ERROR_NOACCESS;
+    written = header + copied;
+    return copied == nameBytes ? ERROR_SUCCESS : ERROR_MORE_DATA;
+}
+catch (const std::bad_alloc&)
+{
+    return ERROR_NOT_ENOUGH_MEMORY;
+}
+
+namespace
+{
+    DWORD QueryWin32GuestDirectory(HANDLE directory, FILE_INFO_BY_HANDLE_CLASS kind, void* output, DWORD capacity);
+
+    DWORD QueryGuestFileAlignment(HANDLE file, FILE_ALIGNMENT_INFO& alignment)
+    {
+        const auto storage = CurrentGuestStorageContext();
+        const auto kernel = CurrentGuestKernelContext();
+        if (!(storage && storage->OwnsFile(file)) && !(kernel && kernel->Pipes().Owns(file)))
+            return ERROR_INVALID_HANDLE;
+        // Guest file and pipe I/O uses byte-addressable buffers.
+        alignment.AlignmentRequirement = 0;
+        return ERROR_SUCCESS;
+    }
 }
 
 BOOL WINAPI BridgeGetFileInformationByHandleEx(
@@ -1176,6 +1267,76 @@ BOOL WINAPI BridgeGetFileInformationByHandleEx(
     {
         SetGuestLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
+    }
+    if (informationClass == FileNameInfo)
+    {
+        const auto storage = CurrentStorageOrFail();
+        if (!storage) return FALSE;
+        DWORD written = 0;
+        const DWORD error = QueryGuestFileNameInfo(*storage, file, information, informationSize, written);
+        if (error) SetGuestLastError(error);
+        return error == ERROR_SUCCESS;
+    }
+    if (informationClass == FileAlignmentInfo)
+    {
+        if (informationSize < sizeof(FILE_ALIGNMENT_INFO))
+        { SetGuestLastError(ERROR_BAD_LENGTH); return FALSE; }
+        FILE_ALIGNMENT_INFO alignment{};
+        DWORD error = QueryGuestFileAlignment(file, alignment);
+        if (!error && !CopyConsoleBytes(information, &alignment, sizeof(alignment))) error = ERROR_NOACCESS;
+        if (error) SetGuestLastError(error);
+        return error == ERROR_SUCCESS;
+    }
+    if (informationClass == FileStorageInfo)
+    {
+        if (informationSize < sizeof(FILE_STORAGE_INFO))
+        { SetGuestLastError(ERROR_BAD_LENGTH); return FALSE; }
+        const auto storage = CurrentGuestStorageContext();
+        if (!storage || !storage->OwnsFile(file))
+        {
+            const auto kernel = CurrentGuestKernelContext();
+            SetGuestLastError(kernel && kernel->Pipes().Owns(file) ? ERROR_NOT_SUPPORTED : ERROR_INVALID_HANDLE);
+            return FALSE;
+        }
+        if (!CopyConsoleBytes(information, &GuestStorageGeometry, sizeof(GuestStorageGeometry)))
+        { SetGuestLastError(ERROR_NOACCESS); return FALSE; }
+        return TRUE;
+    }
+    if (informationClass == FileFullDirectoryInfo || informationClass == FileFullDirectoryRestartInfo ||
+        informationClass == FileIdBothDirectoryInfo || informationClass == FileIdBothDirectoryRestartInfo ||
+        informationClass == FileIdExtdDirectoryInfo || informationClass == FileIdExtdDirectoryRestartInfo)
+    {
+        const DWORD error = QueryWin32GuestDirectory(file, informationClass, information, informationSize);
+        if (error) SetGuestLastError(error);
+        return error == ERROR_SUCCESS;
+    }
+    if (informationClass == FileAttributeTagInfo)
+    {
+        if (informationSize < sizeof(FILE_ATTRIBUTE_TAG_INFO))
+        { SetGuestLastError(ERROR_BAD_LENGTH); return FALSE; }
+        const auto storage = CurrentStorageOrFail();
+        if (!storage) return FALSE;
+        BY_HANDLE_FILE_INFORMATION fileInfo{};
+        DWORD error = ERROR_SUCCESS;
+        if (!storage->GetFileInformation(file, &fileInfo, &error))
+        { SetGuestLastError(error); return FALSE; }
+        const FILE_ATTRIBUTE_TAG_INFO result{fileInfo.dwFileAttributes, 0};
+        if (!CopyConsoleBytes(information, &result, sizeof(result)))
+        { SetGuestLastError(ERROR_NOACCESS); return FALSE; }
+        return TRUE;
+    }
+    if (informationClass == FileIdInfo)
+    {
+        if (informationSize < sizeof(FILE_ID_INFO))
+        { SetGuestLastError(ERROR_BAD_LENGTH); return FALSE; }
+        const auto storage = CurrentStorageOrFail();
+        if (!storage) return FALSE;
+        FILE_ID_INFO result{};
+        DWORD error = ERROR_SUCCESS;
+        if (storage->GetFileId(file, result, &error) &&
+            !CopyConsoleBytes(information, &result, sizeof(result))) error = ERROR_NOACCESS;
+        if (error) SetGuestLastError(error);
+        return error == ERROR_SUCCESS;
     }
     if (informationClass == FileStandardInfo)
     {
@@ -1225,11 +1386,13 @@ DWORD SetGuestFileInformation(HANDLE file, FILE_INFO_BY_HANDLE_CLASS kind,
     switch (kind)
     {
     case FileEndOfFileInfo:
+    case FileAllocationInfo:
     {
         LARGE_INTEGER size{};
         if (length < sizeof(size)) return ERROR_BAD_LENGTH;
         if (!information || !CopyConsoleBytes(&size, information, sizeof(size))) return ERROR_NOACCESS;
-        storage->SetFileSize(file, size, &error);
+        if (kind == FileAllocationInfo) storage->SetFileAllocationSize(file, size, &error);
+        else storage->SetFileSize(file, size, &error);
         return error;
     }
     case FileDispositionInfo:
@@ -1288,7 +1451,13 @@ DWORD SetGuestFileInformation(HANDLE file, FILE_INFO_BY_HANDLE_CLASS kind,
         catch (const std::bad_alloc&) { return ERROR_NOT_ENOUGH_MEMORY; }
     }
     case FileBasicInfo:
-    case FileAllocationInfo:
+    {
+        FILE_BASIC_INFO basic{};
+        if (length < sizeof(basic)) return ERROR_BAD_LENGTH;
+        if (!information || !CopyConsoleBytes(&basic, information, sizeof(basic))) return ERROR_NOACCESS;
+        storage->SetFileBasicInfo(file, basic, &error);
+        return error;
+    }
     case FileIoPriorityHintInfo:
         return ERROR_NOT_SUPPORTED;
     default: return ERROR_INVALID_PARAMETER;
@@ -1303,10 +1472,56 @@ BOOL WINAPI BridgeSetFileInformationByHandle(
     return error == ERROR_SUCCESS;
 }
 
-DWORD WINAPI BridgeGetLongPathNameW(
-    LPCWSTR shortPath, LPWSTR longPath, DWORD characterCount)
+bool GuestPathExistsForNameConversion(LPCWSTR path)
 {
-    return BridgeGetFullPathNameW(shortPath, characterCount, longPath, nullptr);
+    if (!path || !*path) { SetGuestLastError(ERROR_INVALID_PARAMETER); return false; }
+    const auto storage = CurrentStorageOrFail();
+    if (!storage) return false;
+    DWORD error = ERROR_SUCCESS;
+    try
+    {
+        if (storage->GetGuestFileAttributes(path, &error) != INVALID_FILE_ATTRIBUTES) return true;
+    }
+    catch (const std::bad_alloc&) { error = ERROR_NOT_ENOUGH_MEMORY; }
+    SetGuestLastError(error);
+    return false;
+}
+
+DWORD WINAPI BridgeGetLongPathNameW(LPCWSTR path, LPWSTR output, DWORD capacity)
+{
+    // The guest volume has no alternate 8.3 names. Validate the object and
+    // retain the supplied spelling, including relative and extended paths.
+    if (!GuestPathExistsForNameConversion(path)) return 0;
+    const auto required = static_cast<DWORD>(wcslen(path) + 1);
+    if (capacity < required) return required;
+    if (!output) { SetGuestLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if (output != path && !CopyConsoleBytes(output, path, required * sizeof(wchar_t)))
+    { SetGuestLastError(ERROR_NOACCESS); return 0; }
+    return required - 1;
+}
+
+DWORD WINAPI BridgeGetLongPathNameA(LPCSTR path, LPSTR output, DWORD capacity)
+{
+    const UINT codePage = GuestFileApiCodePage();
+    std::wstring wide;
+    if (!DecodeGuestAnsiPath(path, wide, codePage) ||
+        !GuestPathExistsForNameConversion(path ? wide.c_str() : nullptr)) return 0;
+    const auto required = static_cast<DWORD>(strlen(path) + 1);
+    if (capacity < required) return required;
+    if (!output) { SetGuestLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if (output != path && !CopyConsoleBytes(output, path, required))
+    { SetGuestLastError(ERROR_NOACCESS); return 0; }
+    return required - 1;
+}
+
+DWORD WINAPI BridgeGetShortPathNameW(LPCWSTR path, LPWSTR output, DWORD capacity)
+{
+    return BridgeGetLongPathNameW(path, output, capacity);
+}
+
+DWORD WINAPI BridgeGetShortPathNameA(LPCSTR path, LPSTR output, DWORD capacity)
+{
+    return BridgeGetLongPathNameA(path, output, capacity);
 }
 
 BOOL WINAPI BridgeReplaceFileW(
@@ -1369,7 +1584,7 @@ BOOL WINAPI BridgeSetCurrentDirectoryA(LPCSTR path)
 DWORD WINAPI BridgeGetCurrentDirectoryA(DWORD capacity, LPSTR buffer)
 {
     const auto storage = CurrentStorageOrFail();
-    return storage ? CopyGuestAnsiString(storage->CurrentDirectory().c_str(), capacity, buffer) : 0;
+    return storage ? CopyGuestAnsiString(storage->CurrentDirectory().c_str(), capacity, buffer, GuestFileApiCodePage()) : 0;
 }
 
 BOOL WINAPI BridgeMoveFileExA(LPCSTR source, LPCSTR target, DWORD flags)
@@ -1441,7 +1656,7 @@ bool GetGuestProcessImagePath(HANDLE process, bool nativePath, std::wstring& pat
             return false;
         }
     }
-    if (nativePath) path.insert(0, L"\\??\\");
+    if (nativePath) FormatGuestVolumeDevicePath(path);
     return true;
 }
 
@@ -1638,6 +1853,12 @@ int WINAPI BridgeGetTimeFormatEx(
         buffer, characterCount));
 }
 
+static DWORD GuestTimeZoneId(DWORD result)
+{
+    if (result == TIME_ZONE_ID_INVALID) SetGuestLastError(::GetLastError());
+    return result;
+}
+
 DWORD WINAPI BridgeGetTimeZoneInformation(
     LPTIME_ZONE_INFORMATION information)
 {
@@ -1646,27 +1867,80 @@ DWORD WINAPI BridgeGetTimeZoneInformation(
         SetGuestLastError(ERROR_INVALID_PARAMETER);
         return TIME_ZONE_ID_INVALID;
     }
-    return ::GetTimeZoneInformation(information);
+    return GuestTimeZoneId(::GetTimeZoneInformation(information));
+}
+
+DWORD WINAPI BridgeGetDynamicTimeZoneInformation(PDYNAMIC_TIME_ZONE_INFORMATION information)
+{
+    if (!information)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return TIME_ZONE_ID_INVALID;
+    }
+    return GuestTimeZoneId(::GetDynamicTimeZoneInformation(information));
+}
+
+DWORD WINAPI BridgeEnumDynamicTimeZoneInformation(
+    DWORD index, PDYNAMIC_TIME_ZONE_INFORMATION information)
+{
+    if (!information) return ERROR_INVALID_PARAMETER;
+    return ::EnumDynamicTimeZoneInformation(index, information);
+}
+
+DWORD WINAPI BridgeGetDynamicTimeZoneInformationEffectiveYears(
+    PDYNAMIC_TIME_ZONE_INFORMATION information, LPDWORD firstYear, LPDWORD lastYear)
+{
+    if (!information || !firstYear || !lastYear) return ERROR_INVALID_PARAMETER;
+    return ::GetDynamicTimeZoneInformationEffectiveYears(information, firstYear, lastYear);
+}
+
+BOOL WINAPI BridgeGetTimeZoneInformationForYear(
+    USHORT year, PDYNAMIC_TIME_ZONE_INFORMATION zone, LPTIME_ZONE_INFORMATION information)
+{
+    if (!information)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return GuestNlsResult(::GetTimeZoneInformationForYear(year, zone, information));
+}
+
+template<typename Zone>
+static BOOL ConvertGuestTimeZoneTime(
+    BOOL (WINAPI* convert)(const Zone*, const SYSTEMTIME*, LPSYSTEMTIME),
+    const Zone* zone, const SYSTEMTIME* input, LPSYSTEMTIME output)
+{
+    if (!input || !output)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    return GuestNlsResult(convert(zone, input, output));
 }
 
 BOOL WINAPI BridgeSystemTimeToTzSpecificLocalTime(
     const TIME_ZONE_INFORMATION* zone, const SYSTEMTIME* universal,
     LPSYSTEMTIME local)
 {
-    return ::SystemTimeToTzSpecificLocalTime(zone, universal, local);
+    return ConvertGuestTimeZoneTime(::SystemTimeToTzSpecificLocalTime, zone, universal, local);
 }
 
-BOOL WINAPI BridgeEnumSystemLocalesW(
-    LOCALE_ENUMPROCW callback, DWORD flags)
+BOOL WINAPI BridgeSystemTimeToTzSpecificLocalTimeEx(
+    const DYNAMIC_TIME_ZONE_INFORMATION* zone, const SYSTEMTIME* universal, LPSYSTEMTIME local)
 {
-    UNREFERENCED_PARAMETER(flags);
-    if (!callback) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    wchar_t english[] = L"00000409";
-    wchar_t portuguese[] = L"00000416";
-    if (!callback(english)) return TRUE;
-    callback(portuguese);
-    SetGuestLastError(ERROR_SUCCESS);
-    return TRUE;
+    return ConvertGuestTimeZoneTime(::SystemTimeToTzSpecificLocalTimeEx, zone, universal, local);
+}
+
+BOOL WINAPI BridgeTzSpecificLocalTimeToSystemTime(
+    const TIME_ZONE_INFORMATION* zone, const SYSTEMTIME* local, LPSYSTEMTIME universal)
+{
+    return ConvertGuestTimeZoneTime(::TzSpecificLocalTimeToSystemTime, zone, local, universal);
+}
+
+BOOL WINAPI BridgeTzSpecificLocalTimeToSystemTimeEx(
+    const DYNAMIC_TIME_ZONE_INFORMATION* zone, const SYSTEMTIME* local, LPSYSTEMTIME universal)
+{
+    return ConvertGuestTimeZoneTime(::TzSpecificLocalTimeToSystemTimeEx, zone, local, universal);
 }
 
 DWORD WINAPI BridgeFormatMessageA(

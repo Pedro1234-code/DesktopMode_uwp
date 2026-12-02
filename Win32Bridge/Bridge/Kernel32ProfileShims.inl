@@ -215,18 +215,21 @@ namespace
         return saved;
     }
 
-    enum class ProfileRead { Value, Keys, Section, SectionNames };
+    enum class ProfileRead { Value, Keys, Section, SectionNames, StringSectionNames };
+
+    std::wstring ProfileDefaultValue(LPCWSTR fallback)
+    {
+        std::wstring value = fallback ? fallback : L"";
+        const auto last = value.find_last_not_of(L' ');
+        value.resize(last == std::wstring::npos ? 0 : last + 1);
+        return value;
+    }
 
     std::vector<std::wstring> ReadProfileEntries(ProfileRead mode, LPCWSTR section, LPCWSTR key,
         LPCWSTR fallback, LPCWSTR fileName, DWORD& error)
     {
         std::vector<std::wstring> result;
-        if (mode == ProfileRead::Value)
-        {
-            result.emplace_back(fallback ? fallback : L"");
-            const auto last = result.front().find_last_not_of(L' ');
-            result.front().resize(last == std::wstring::npos ? 0 : last + 1);
-        }
+        if (mode == ProfileRead::Value) result.push_back(ProfileDefaultValue(fallback));
         const auto storage = CurrentGuestStorageContext();
         if (!storage) { error = ERROR_INVALID_HANDLE; return result; }
         std::lock_guard<std::mutex> guard(g_profileLock);
@@ -234,15 +237,20 @@ namespace
         std::wstring path;
         if (!ResolveProfilePath(*storage, fileName, path, error) ||
             !LoadGuestProfile(*storage, path, profile, error)) return result;
-        if (mode == ProfileRead::SectionNames)
+        if (mode == ProfileRead::SectionNames || mode == ProfileRead::StringSectionNames)
         {
             for (const auto& line : profile.lines)
                 if (line.header && !line.name.empty()) result.push_back(line.name);
             return result;
         }
         if (!section) { error = ERROR_INVALID_PARAMETER; return result; }
-        const auto header = profile.FindSection(section);
-        if (header == profile.lines.size()) return result;
+        const auto header = profile.FindSection(TrimProfileText(section).c_str());
+        if (header == profile.lines.size())
+        {
+            error = ERROR_FILE_NOT_FOUND;
+            return result;
+        }
+        const auto keyName = key ? TrimProfileText(key) : std::wstring{};
         for (size_t i = header + 1; i < profile.lines.size() && !profile.lines[i].header; ++i)
         {
             const auto& line = profile.lines[i];
@@ -250,23 +258,29 @@ namespace
             if (mode == ProfileRead::Section)
                 result.push_back(line.assignment ? line.name + L'=' + line.value : line.name);
             else if (line.assignment && mode == ProfileRead::Keys) result.push_back(line.name);
-            else if (line.assignment && key && !_wcsicmp(line.name.c_str(), key))
+            else if (line.assignment && key && !_wcsicmp(line.name.c_str(), keyName.c_str()))
             {
                 auto value = line.value;
                 if (value.size() >= 2 && (value.front() == L'"' || value.front() == L'\'') &&
                     value.front() == value.back()) value = value.substr(1, value.size() - 2);
                 result.front() = std::move(value);
-                break;
+                return result;
             }
         }
+        if (mode == ProfileRead::Value) error = ERROR_FILE_NOT_FOUND;
         return result;
     }
 
     template<typename Character>
     DWORD CopyGuestProfileResult(const std::vector<std::basic_string<Character>>& entries,
-        Character* output, DWORD capacity, bool multi)
+        Character* output, DWORD capacity, bool multi, bool reportTruncation)
     {
-        if (!output || !capacity) { SetGuestLastError(ERROR_INVALID_PARAMETER); return 0; }
+        if (!capacity)
+        {
+            if (reportTruncation) SetGuestLastError(ERROR_MORE_DATA);
+            return 0;
+        }
+        if (!output) { SetGuestLastError(ERROR_INVALID_PARAMETER); return 0; }
         std::basic_string<Character> result;
         for (const auto& entry : entries)
         {
@@ -275,7 +289,6 @@ namespace
         }
         const size_t payload = result.size();
         result.push_back(Character{});
-        if (multi && payload == 0 && capacity > 1) result.push_back(Character{});
         const size_t ending = multi && capacity > 1 ? 2 : 1;
         const bool truncated = result.size() > capacity;
         if (truncated)
@@ -285,6 +298,8 @@ namespace
         }
         if (!CopyConsoleBytes(output, result.data(), result.size() * sizeof(Character)))
         { SetGuestLastError(ERROR_NOACCESS); return 0; }
+        if (reportTruncation && (truncated || (multi && capacity == 1)))
+            SetGuestLastError(ERROR_MORE_DATA);
         return static_cast<DWORD>(truncated ? capacity - ending : payload);
     }
 
@@ -295,11 +310,17 @@ namespace
         try
         {
             DWORD error = ERROR_SUCCESS;
-            const auto wide = ReadProfileEntries(mode, section, key, fallback, fileName, error);
+            auto wide = ReadProfileEntries(mode, section, key, fallback, fileName, error);
+            // GetPrivateProfileString can return a single default string even in enumeration mode.
+            const bool missing = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+            const bool defaultString = missing &&
+                (mode == ProfileRead::Value || mode == ProfileRead::Keys || mode == ProfileRead::StringSectionNames);
+            if (defaultString && mode != ProfileRead::Value) wide.push_back(ProfileDefaultValue(fallback));
             std::vector<std::basic_string<Character>> entries;
             for (const auto& entry : wide) entries.push_back(encode(entry));
-            SetGuestLastError(error);
-            return CopyGuestProfileResult(entries, output, capacity, mode != ProfileRead::Value);
+            if (error || mode != ProfileRead::Section) SetGuestLastError(error);
+            return CopyGuestProfileResult(entries, output, capacity,
+                mode != ProfileRead::Value && !defaultString, !error && mode != ProfileRead::Section);
         }
         catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
     }
@@ -410,7 +431,9 @@ namespace
         { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
         return UpdateGuestProfile(fileName, [&](GuestProfile& profile)
         {
-            const auto header = profile.FindSection(section);
+            const auto sectionName = TrimProfileText(section);
+            const auto keyName = key ? TrimProfileText(key) : std::wstring{};
+            const auto header = profile.FindSection(sectionName.c_str());
             const bool exists = header < profile.lines.size();
             const auto end = exists ? profile.SectionEnd(header + 1) : header;
             if (!key)
@@ -422,14 +445,14 @@ namespace
             for (size_t index = exists ? header + 1 : end; index < end; ++index)
             {
                 auto& line = profile.lines[index];
-                if (!line.assignment || _wcsicmp(line.name.c_str(), key)) continue;
+                if (!line.assignment || _wcsicmp(line.name.c_str(), keyName.c_str())) continue;
                 if (!value) profile.lines.erase(profile.lines.begin() + index);
                 else line = ProfileLine(line.raw.substr(0, line.raw.find(L'=') + 1) + value, line.ending);
                 return true;
             }
             if (!value) return false;
-            if (!exists) profile.Insert(header, std::wstring(L"[") + section + L"]");
-            profile.Insert(exists ? end : header + 1, std::wstring(key) + L'=' + value);
+            if (!exists) profile.Insert(header, L"[" + sectionName + L"]");
+            profile.Insert(exists ? end : header + 1, keyName + L'=' + value);
             return true;
         });
     }
@@ -472,8 +495,9 @@ namespace
             }
             return UpdateGuestProfile(fileName, [&](GuestProfile& profile)
             {
-                auto header = profile.FindSection(section);
-                if (header == profile.lines.size()) profile.Insert(header, std::wstring(L"[") + section + L"]");
+                const auto sectionName = TrimProfileText(section);
+                auto header = profile.FindSection(sectionName.c_str());
+                if (header == profile.lines.size()) profile.Insert(header, L"[" + sectionName + L"]");
                 else profile.lines.erase(profile.lines.begin() + header + 1,
                     profile.lines.begin() + profile.SectionEnd(header + 1));
                 for (auto& row : rows) profile.Insert(++header, std::move(row));
@@ -550,14 +574,14 @@ namespace
     DWORD WINAPI BridgeGetPrivateProfileStringW(LPCWSTR section, LPCWSTR key, LPCWSTR fallback,
         LPWSTR output, DWORD capacity, LPCWSTR file)
     {
-        const auto mode = !section ? ProfileRead::SectionNames : !key ? ProfileRead::Keys : ProfileRead::Value;
+        const auto mode = !section ? ProfileRead::StringSectionNames : !key ? ProfileRead::Keys : ProfileRead::Value;
         return ReadGuestProfileW(mode, section, key, fallback, output, capacity, file);
     }
 
     DWORD WINAPI BridgeGetPrivateProfileStringA(LPCSTR section, LPCSTR key, LPCSTR fallback,
         LPSTR output, DWORD capacity, LPCSTR file)
     {
-        const auto mode = !section ? ProfileRead::SectionNames : !key ? ProfileRead::Keys : ProfileRead::Value;
+        const auto mode = !section ? ProfileRead::StringSectionNames : !key ? ProfileRead::Keys : ProfileRead::Value;
         return ReadGuestProfileA(mode, section, key, fallback, output, capacity, file);
     }
 

@@ -18,7 +18,6 @@ LABELS = {"direct": "Direct binding", "alias": "Alias / forwarder to binding",
 # These resolver branches and tables are scoped to their guest DLL families.
 SINGLE = {
     "advapi32.dll": ("Advapi32Shims.cpp", "ResolveAdvapi32Import"),
-    "comctl32.dll": ("CommonControlsShims.cpp", "ResolveCommonControlsImport"),
     "comdlg32.dll": ("Comdlg32Shims.cpp", "ResolveComdlg32Import"),
     "gdi32.dll gdi32full.dll msimg32.dll": ("GDI/Gdi32Shims.cpp", "ResolveGdi32Import"),
     "mpr.dll": ("MprShims.cpp", "ResolveMprImport"),
@@ -62,7 +61,7 @@ def extract_bindings(include_generated=True):
             for name in re.findall(r'"([^"]+)"', arguments):
                 add(libraries, name, state)
 
-    def branches(file, name, libraries, stop=None):
+    def branches(file, name, libraries, stop=None, state="direct"):
         code = resolver(file, name)
         if stop:
             code = code.split(stop, 1)[0]
@@ -71,10 +70,18 @@ def extract_bindings(include_generated=True):
             library = scope[1]
             if library in libraries:
                 end = scopes[index + 1].start() if index + 1 < len(scopes) else len(code)
-                scan(library, code[scope.end():end], "limited" if library == "imm32.dll" else "direct")
+                scan(library, code[scope.end():end], "limited" if library == "imm32.dll" else state)
 
     for libraries, (file, name) in SINGLE.items():
         scan(libraries, resolver(file, name))
+    scan("shlwapi.dll shcore.dll", resolver("FileStreams.cpp", "ResolveFileStreamImport"))
+    branches("CommonControlsShims.cpp", "ResolveCommonControlsImport", {"comctl32.dll"})
+    branches("CommonControlsShims.cpp", "ResolveCommonControlsImport", {"uxtheme.dll"}, state="limited")
+    for name in ("ImageList_Create", "ImageList_Add", "ImageList_AddMasked", "ImageList_Replace",
+                 "ImageList_GetImageInfo", "ImageList_GetImageRect", "ImageList_Draw",
+                 "ImageList_LoadImage", "ImageList_LoadImageA", "ImageList_LoadImageW",
+                 "ImageList_DrawEx", "ImageList_DrawIndirect"):
+        add("comctl32.dll", name, "limited", insensitive=True)
     for name in ("SHGetFolderPathA", "SHGetFolderPathW"):
         add("shfolder.dll", name, "limited", insensitive=True)
     for name in ("SHGetFolderPathA", "SHGetFolderPathW", "SHGetFolderPathAndSubDirA",
@@ -98,7 +105,7 @@ def extract_bindings(include_generated=True):
     for name in re.findall(r'\{L"([^"]+)"', kernel_registry):
         add("advapi32.dll kernel32.dll kernelbase.dll", name, insensitive=True)
     branches("CryptoShims.cpp", "ResolveCryptoImport", {"bcrypt.dll", "advapi32.dll", "imm32.dll", "crypt32.dll"})
-    branches("Win32Shims.cpp", "ResolveAuxiliaryImport", {"winspool.drv", "shlwapi.dll", "dwmapi.dll",
+    branches("Win32Shims.cpp", "ResolveAuxiliaryImport", {"winmm.dll", "winspool.drv", "shlwapi.dll", "dwmapi.dll",
              "sensapi.dll", "dbghelp.dll", "wintrust.dll", "wininet.dll"}, "#include")
     branches("DirectX/GraphicsShims.cpp", "ResolveGraphicsImport", {"dxgi.dll", "d3d11.dll", "d3dcompiler_47.dll"})
     scan("user32.dll", resolver("Win32Shims.cpp", "ResolveRuntimeImportDirect").split("ImportResolution ResolveRuntimeImport(", 1)[0].replace("canonical.name", "symbol.name"))
@@ -118,7 +125,8 @@ def extract_bindings(include_generated=True):
     scan("kernel32.dll kernelbase.dll ntdll.dll", kernel)
     for name in ("GetCompressedFileSizeA", "GetCompressedFileSizeW", "SetFileTime", "HeapSetInformation",
                  "CreateThreadpoolWork", "SuspendThread", "TerminateThread",
-                 "MoveFileWithProgressA", "MoveFileWithProgressW"):
+                 "MoveFileWithProgressA", "MoveFileWithProgressW", "GetLongPathNameA", "GetLongPathNameW",
+                 "GetShortPathNameA", "GetShortPathNameW"):
         add("kernel32.dll kernelbase.dll", name, "limited", insensitive=True)
     scan("kernel32.dll kernelbase.dll", resolver("ExtendedKernelShims.inl", "ResolveExtendedKernelImport"))
     add("kernel32.dll kernelbase.dll", "SearchPathA", "limited")
@@ -145,7 +153,8 @@ def extract_bindings(include_generated=True):
     scan("ntdll.dll", ntdll)
     add("ntdll.dll", "RtlCreateHeap", "limited")
     for prefix in ("Nt", "Zw"):
-        for name in ("OpenKeyEx", "CreateKey", "QueryKey", "EnumerateKey", "RenameKey", "CreateFile",
+        for name in ("OpenKeyEx", "CreateKey", "QueryKey", "EnumerateKey", "RenameKey",
+                     "NotifyChangeKey", "NotifyChangeMultipleKeys", "CreateFile",
                      "QueryAttributesFile", "QueryFullAttributesFile", "QueryDirectoryFile",
                      "DeleteFile", "FlushBuffersFile", "CreateSection", "OpenSection",
                      "MapViewOfSection", "UnmapViewOfSection", "QuerySection",

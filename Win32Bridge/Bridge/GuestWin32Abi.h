@@ -219,6 +219,15 @@ namespace GuestAbi
         RECT normalPosition;
     };
     static_assert(sizeof(WindowPlacement) == 44, "Guest WINDOWPLACEMENT ABI");
+    struct MinMaxInfo
+    {
+        POINT reserved;
+        POINT maxSize;
+        POINT maxPosition;
+        POINT minTrackSize;
+        POINT maxTrackSize;
+    };
+    static_assert(sizeof(MinMaxInfo) == 40, "Guest MINMAXINFO ABI");
     constexpr LRESULT HtError = -2;
     constexpr LRESULT HtTransparent = -1;
     constexpr LRESULT HtNowhere = 0;

@@ -30,6 +30,9 @@ namespace Bridge
     };
 
     void ResetGuestResourceHandles();
+    DWORD WINAPI BridgeEnumDynamicTimeZoneInformation(DWORD index, PDYNAMIC_TIME_ZONE_INFORMATION information);
+    DWORD WINAPI BridgeGetDynamicTimeZoneInformationEffectiveYears(
+        PDYNAMIC_TIME_ZONE_INFORMATION information, LPDWORD firstYear, LPDWORD lastYear);
     void ReleaseGuestFileMappingViews();
     void ReleaseGuestVirtualMemory();
     // Storage mutations feed the virtual ReadDirectoryChangesW implementation.
@@ -198,6 +201,8 @@ namespace Bridge
     BOOL WINAPI BridgeVirtualProtect(LPVOID address, SIZE_T size, DWORD protection, PDWORD oldProtection);
     SIZE_T WINAPI BridgeGetLargePageMinimum();
     HGLOBAL WINAPI BridgeGlobalAlloc(UINT flags, SIZE_T bytes);
+    bool IsGuestResourceMemory(HGLOBAL memory);
+    HGLOBAL WINAPI BridgeGlobalReAlloc(HGLOBAL memory, SIZE_T bytes, UINT flags);
     HGLOBAL WINAPI BridgeGlobalFree(HGLOBAL memory);
     LPVOID WINAPI BridgeGlobalLock(HGLOBAL memory);
     BOOL WINAPI BridgeGlobalUnlock(HGLOBAL memory);

@@ -30,7 +30,7 @@ namespace
         Win32Bridge::Bridge::VirtualPathResolver resolver;
         Win32Bridge::Bridge::GuestPath cwd;
         std::wstring error;
-        if (!resolver.Resolve(test.currentDirectory, &cwd, &error) || !resolver.SetCurrentDirectory(cwd, &error))
+        if (!resolver.Resolve(test.currentDirectory, &cwd, &error) || !resolver.SetCurrentDirectoryPath(cwd, &error))
         {
             std::wcerr << L"FAIL  test setup: " << test.name << L"\n";
             return false;

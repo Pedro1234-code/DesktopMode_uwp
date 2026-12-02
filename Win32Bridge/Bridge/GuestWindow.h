@@ -17,6 +17,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -83,11 +84,14 @@ namespace Bridge
         HWND GetGuestForegroundWindow() const;
         BOOL SetGuestForegroundWindow(HWND window, bool mouseActivation, DWORD* win32Error);
         HWND GetGuestLastActivePopup(HWND window, DWORD* win32Error) const;
+        HWND GetGuestWindowAncestor(HWND window, UINT flags, DWORD* win32Error) const;
         void DestroyGuestWindowsForProcess(
             DWORD processId,
             HWND restoreForeground,
             HWND restoreFocus);
         BOOL ShowGuestWindow(HWND window, int command, DWORD* win32Error);
+        BOOL ShowGuestWindowAsync(HWND window, int command, DWORD* win32Error);
+        BOOL ShowGuestOwnedPopups(HWND owner, bool show, DWORD* win32Error);
         BOOL GetGuestWindowPlacement(HWND window, GuestAbi::WindowPlacement* placement, DWORD* win32Error) const;
         BOOL SetGuestWindowPlacement(HWND window, const GuestAbi::WindowPlacement& placement, DWORD* win32Error);
         BOOL SetGuestWindowMenuBar(HWND window, BOOL visible, DWORD* win32Error);
@@ -105,6 +109,7 @@ namespace Bridge
         BOOL UnregisterGuestHotKey(HWND window, int id, DWORD* win32Error);
         BOOL GetGuestClientOrigin(HWND window, LPPOINT point, DWORD* win32Error) const;
         BOOL SetGuestWindowText(HWND window, LPCWSTR text, DWORD* win32Error);
+        BOOL SetGuestWindowCaption(HWND window, LPCWSTR text, DWORD* win32Error);
         int GetGuestWindowText(HWND window, LPWSTR buffer, int count, DWORD* win32Error) const;
         int GetGuestWindowTextLength(HWND window, DWORD* win32Error) const;
         BOOL IsGuestWindow(HWND window) const;
@@ -167,6 +172,7 @@ namespace Bridge
         BOOL PostGuestThreadMessage(DWORD threadId, UINT message, WPARAM wParam,
             LPARAM lParam, DWORD* win32Error);
         LRESULT SendGuestMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam, DWORD* win32Error);
+        HRESULT InvokeGuestThreadCallback(DWORD threadId, HRESULT(CALLBACK* procedure)(void*), void* argument);
         BOOL SendGuestMessageTimeout(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
             UINT flags, UINT timeoutMilliseconds, DWORD_PTR* result, DWORD* win32Error);
         BOOL SendGuestNotifyMessage(HWND window, UINT message, WPARAM wParam,
@@ -190,7 +196,7 @@ namespace Bridge
         bool ChangeGuestCaretVisibility(HWND window, bool show, DWORD* error);
         UINT GetGuestCaretBlinkTime() const { return m_caretBlinkTime.load(); }
         void SetGuestCaretBlinkTime(UINT milliseconds) { m_caretBlinkTime.store(milliseconds); }
-        DWORD GetGuestWindowThreadId(HWND window, DWORD* win32Error) const;
+        DWORD GetGuestWindowThreadId(HWND window, DWORD* win32Error, DWORD* processId = nullptr) const;
         void PostGuestQuitMessage(int exitCode);
         void InterruptGuestThreadMessages(DWORD threadId, bool threadExited);
         GuestGetMessageResult GetGuestMessage(GuestAbi::Message* message, HWND filter,
@@ -265,7 +271,8 @@ namespace Bridge
         bool IsGuestWindowVisibleInternal(HWND window, bool includeMinimized = false) const;
         bool IsGuestWindowEnabledInternal(HWND window) const;
         bool IsGuestWindowDescendantOrSelf(HWND candidate, HWND ancestor) const;
-        bool WouldCreateParentCycle(HWND window, HWND proposedParent) const;
+        bool InvalidGuestRelationshipLocked(HWND window, HWND target) const;
+        HWND SetGuestOwner(HWND window, HWND owner, DWORD* win32Error);
         void CancelGuestTimersForWindow(HWND window);
         void StopGuestTimers();
         bool PostGuestTimerMessage(HWND window, UINT_PTR timerId);
@@ -287,6 +294,10 @@ namespace Bridge
         void ReorderGuestWindow(HWND window, HWND insertAfter);
         bool HandleGuestMenuPointer(HWND rootWindow, int rootX, int rootY, UINT message);
         LRESULT CallWindowProcedure(const std::shared_ptr<WindowRecord>& window, UINT message, WPARAM wParam, LPARAM lParam);
+        bool NotifyGuestWindowDestruction(const std::shared_ptr<WindowRecord>& window,
+            std::vector<std::shared_ptr<WindowRecord>>& finalization);
+        void FinalizeGuestWindowDestruction(const std::shared_ptr<WindowRecord>& window);
+        bool QueryGuestMinMaxInfo(const std::shared_ptr<WindowRecord>& window, GuestAbi::MinMaxInfo& info);
         LRESULT BuiltinControlProcedure(const std::shared_ptr<WindowRecord>& window, UINT message, WPARAM wParam, LPARAM lParam);
         void RequestListViewText(const std::shared_ptr<WindowRecord>& window, int item, int subItem,
             std::uint64_t callbackId, std::wstring& text);
@@ -297,6 +308,7 @@ namespace Bridge
         int MeasureControlText(const std::shared_ptr<WindowRecord>& window, const std::wstring& text);
         bool SetListViewColumnWidth(const std::shared_ptr<WindowRecord>& window, int column, int requested);
         LRESULT DefaultNonClientProcedure(const std::shared_ptr<WindowRecord>& window, UINT message, WPARAM wParam, LPARAM lParam);
+        void ApplyOwnedPopupVisibility(const std::shared_ptr<WindowRecord>& window, WPARAM show, LPARAM reason);
         bool EraseGuestBackground(const std::shared_ptr<WindowRecord>& window, HDC dc, const RECT& rect);
         void PostPaint(const std::shared_ptr<WindowRecord>& window, const RECT* rect = nullptr, BOOL erase = TRUE);
         void PostPaintRegion(const std::shared_ptr<WindowRecord>& window, const MiniGdi::Region& region, BOOL erase);
@@ -428,7 +440,8 @@ namespace Bridge
         BOOL QueueAsynchronousSentMessage(HWND window, UINT message, WPARAM wParam,
             LPARAM lParam, void (CALLBACK* callback)(HWND, UINT, ULONG_PTR, LRESULT),
             ULONG_PTR callbackData, DWORD sendState, DWORD* win32Error,
-            bool hostResize = false);
+            bool hostResize = false, const GuestAbi::WindowPlacement* placement = nullptr,
+            std::optional<int> showCommand = std::nullopt);
         mutable std::mutex m_sentMessagesLock;
         std::unordered_map<ULONG_PTR, std::shared_ptr<SentMessageRecord>> m_sentMessages;
         ULONG_PTR m_nextSentMessage = 1;

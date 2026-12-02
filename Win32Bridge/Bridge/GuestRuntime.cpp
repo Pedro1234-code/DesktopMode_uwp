@@ -1191,6 +1191,9 @@ bool GuestRuntime::LaunchChildProcess(
         child->SetStartupInfo(startupInfo);
         child->SetInitialEnvironment(environment ? *environment : m_modules->Environment().Snapshot());
         child->m_initialKernel = std::make_shared<GuestKernelContext>(m_kernel.get());
+        constexpr DWORD createDefaultErrorMode = 0x04000000;
+        if (!(creationFlags & createDefaultErrorMode))
+            child->m_initialKernel->SetProcessErrorMode(m_kernel->ProcessErrorMode(), false);
         if (inheritHandles)
         {
             child->m_startupCrtData = startupCrtData;
@@ -1288,6 +1291,7 @@ bool GuestRuntime::LaunchChildProcess(
                 catch (...) { childError = L"C++ exception during guest startup"; }
                 try { childWindows->DestroyGuestWindowsForProcess(processId, previousForeground, previousFocus); }
                 catch (...) { }
+                ReleaseGuestProcessThemeHandles(processId);
             }
             else
             {

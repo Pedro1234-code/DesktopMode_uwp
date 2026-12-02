@@ -1607,6 +1607,40 @@ int CheckAnsiFileCopy(const wchar_t* temporaryPath)
     REQUIRE(!CopyFileExA(from, to, nullptr, nullptr, &cancel, 0) &&
         GetLastError() == ERROR_REQUEST_ABORTED && cancel);
     REQUIRE(GetFileAttributesA(to) == INVALID_FILE_ATTRIBUTES);
+
+    const std::wstring missingParent = std::wstring(destination.path) + L"\\child.bin";
+    REQUIRE(!CopyFileW(source.path, missingParent.c_str(), FALSE) &&
+        GetLastError() == ERROR_PATH_NOT_FOUND);
+    REQUIRE(GetFileAttributesW(destination.path) == INVALID_FILE_ATTRIBUTES);
+
+    FILETIME stamp{};
+    REQUIRE(DosDateTimeToFileTime(((2004 - 1980) << 9) | (2 << 5) | 29, 0, &stamp));
+    Handle file;
+    file.Reset(CreateFileW(source.path, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ,
+        nullptr, OPEN_EXISTING, 0, nullptr));
+    REQUIRE(file.value != INVALID_HANDLE_VALUE && SetFileTime(file.value, nullptr, nullptr, &stamp));
+    file.Reset();
+    REQUIRE(SetFileAttributesW(source.path, FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_ARCHIVE));
+    REQUIRE(CopyFileW(source.path, destination.path, TRUE));
+    const DWORD copiedAttributes = GetFileAttributesW(destination.path);
+    REQUIRE(copiedAttributes != INVALID_FILE_ATTRIBUTES &&
+        (copiedAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_ARCHIVE)) ==
+        (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_ARCHIVE));
+    REQUIRE(CopyFileW(source.path, destination.path, FALSE));
+    REQUIRE(!CopyFileW(source.path, destination.path, TRUE) && GetLastError() == ERROR_FILE_EXISTS);
+    REQUIRE(SetFileAttributesW(source.path, FILE_ATTRIBUTE_ARCHIVE));
+    REQUIRE(!CopyFileW(source.path, destination.path, FALSE) && GetLastError() == ERROR_ACCESS_DENIED);
+    REQUIRE(SetFileAttributesW(destination.path, FILE_ATTRIBUTE_READONLY));
+    const bool protectedReadOnly = !CopyFileW(source.path, destination.path, FALSE) &&
+        GetLastError() == ERROR_ACCESS_DENIED;
+    REQUIRE(SetFileAttributesW(destination.path, FILE_ATTRIBUTE_NORMAL) && protectedReadOnly);
+    file.Reset(CreateFileW(destination.path, GENERIC_READ, FILE_SHARE_READ,
+        nullptr, OPEN_EXISTING, 0, nullptr));
+    FILETIME copied{};
+    LARGE_INTEGER bytes{};
+    REQUIRE(file.value != INVALID_HANDLE_VALUE &&
+        GetFileTime(file.value, nullptr, nullptr, &copied) && CompareFileTime(&copied, &stamp) == 0 &&
+        GetFileSizeEx(file.value, &bytes) && bytes.QuadPart == sizeof("copy progress"));
     return 0;
 }
 
@@ -1653,6 +1687,55 @@ int CheckIniProfiles(const wchar_t* temporaryPath)
     return 0;
 }
 
+int CheckCreateFile2(const wchar_t* temporaryPath)
+{
+    using Open = HANDLE (WINAPI*)(LPCWSTR, DWORD, DWORD, DWORD, const CREATEFILE2_EXTENDED_PARAMETERS*);
+    const auto open = reinterpret_cast<Open>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "CreateFile2"));
+    REQUIRE(open);
+    TemporaryFile path;
+    REQUIRE(GetTempFileNameW(temporaryPath, L"cf2", 0, path.path) && DeleteFileW(path.path));
+    SECURITY_ATTRIBUTES inherit{sizeof(inherit), nullptr, TRUE};
+    struct Parameters
+    {
+        CREATEFILE2_EXTENDED_PARAMETERS known;
+        ULONG_PTR extension;
+    } options{};
+    options.known.dwSize = sizeof(options.known) - 1;
+    Handle file;
+    file.value = open(path.path, GENERIC_WRITE, 0, CREATE_NEW, &options.known);
+    REQUIRE(file.value == INVALID_HANDLE_VALUE && GetLastError() == ERROR_INVALID_PARAMETER);
+    REQUIRE(GetFileAttributesW(path.path) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND);
+
+    options.known.dwSize = sizeof(options);
+    options.known.dwFileAttributes = FILE_ATTRIBUTE_HIDDEN;
+    options.known.dwFileFlags = FILE_FLAG_OVERLAPPED;
+    options.known.lpSecurityAttributes = &inherit;
+    file.value = open(path.path, GENERIC_WRITE, 0, CREATE_NEW, &options.known);
+    REQUIRE(file.value != INVALID_HANDLE_VALUE);
+    DWORD flags = 0;
+    REQUIRE(GetHandleInformation(file.value, &flags) && (flags & HANDLE_FLAG_INHERIT));
+    Handle event;
+    event.value = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    REQUIRE(event.value);
+    OVERLAPPED operation{};
+    operation.hEvent = event.value;
+    DWORD written = 0;
+    const char marker = 'X';
+    REQUIRE(WriteFile(file.value, &marker, 1, &written, &operation) ||
+        GetLastError() == ERROR_IO_PENDING);
+    REQUIRE(GetOverlappedResult(file.value, &operation, &written, TRUE) && written == 1);
+    file.Reset();
+    const DWORD attributes = GetFileAttributesW(path.path);
+    REQUIRE(attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_HIDDEN));
+    file.value = open(path.path, GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING, nullptr);
+    REQUIRE(file.value != INVALID_HANDLE_VALUE);
+    char copy = 0;
+    DWORD read = 0;
+    REQUIRE(ReadFile(file.value, &copy, 1, &read, nullptr) && read == 1 && copy == marker);
+    REQUIRE(GetHandleInformation(file.value, &flags) && !(flags & HANDLE_FLAG_INHERIT));
+    return 0;
+}
+
 int CheckReopenFileAndVolume(const wchar_t* temporaryPath)
 {
     constexpr DWORD ShareAll = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -1689,6 +1772,75 @@ int CheckReopenFileAndVolume(const wchar_t* temporaryPath)
     ULARGE_INTEGER available{}, capacity{}, freeBytes{};
     REQUIRE(GetDiskFreeSpaceExW(temporaryPath, &available, &capacity, &freeBytes) &&
         capacity.QuadPart && available.QuadPart <= capacity.QuadPart && available.QuadPart <= freeBytes.QuadPart);
+
+    using QueryVolume = LONG (NTAPI*)(HANDLE, NativeDiskStatus*, void*, ULONG, ULONG);
+    const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+    const auto query = reinterpret_cast<QueryVolume>(GetProcAddress(ntdll, "NtQueryVolumeInformationFile"));
+    const auto queryZw = reinterpret_cast<QueryVolume>(GetProcAddress(ntdll, "ZwQueryVolumeInformationFile"));
+    REQUIRE(query && queryZw);
+    NativeDiskStatus io{};
+    struct VolumeInfo
+    {
+        LARGE_INTEGER created;
+        DWORD serial, nameBytes;
+        BOOLEAN supportsObjects;
+        wchar_t name[MAX_PATH];
+    } volume{};
+    wchar_t label[MAX_PATH]{}, fileSystem[MAX_PATH]{};
+    DWORD maxComponent = 0, flags = 0;
+    REQUIRE(GetVolumeInformationByHandleW(reopened.value, label, ARRAYSIZE(label), &serial,
+        &maxComponent, &flags, fileSystem, ARRAYSIZE(fileSystem)));
+    constexpr LONG LengthMismatch = static_cast<LONG>(0xc0000004u);
+    REQUIRE(query(reopened.value, &io, &volume, 23, 1) == LengthMismatch);
+    REQUIRE(query(reopened.value, &io, &volume, sizeof(volume), 1) == 0 &&
+        volume.serial == serial && volume.nameBytes == wcslen(label) * sizeof(wchar_t) &&
+        io.information == offsetof(VolumeInfo, name) + volume.nameBytes &&
+        wmemcmp(volume.name, label, volume.nameBytes / sizeof(wchar_t)) == 0);
+
+    struct Attributes { ULONG flags; LONG maxComponent; ULONG nameBytes; wchar_t name[MAX_PATH]; } attributes{};
+    REQUIRE(queryZw(reopened.value, &io, &attributes, sizeof(attributes), 5) == 0 &&
+        attributes.flags == flags && static_cast<DWORD>(attributes.maxComponent) == maxComponent &&
+        attributes.nameBytes == wcslen(fileSystem) * sizeof(wchar_t) &&
+        io.information == offsetof(Attributes, name) + attributes.nameBytes &&
+        wmemcmp(attributes.name, fileSystem, attributes.nameBytes / sizeof(wchar_t)) == 0);
+    if (attributes.nameBytes > 4)
+        REQUIRE(query(reopened.value, &io, &attributes, 16, 5) == static_cast<LONG>(0x80000005u) &&
+            io.information == 16);
+
+    struct SizeInfo { LONGLONG total, available; ULONG sectors, bytes; } sizeInfo{};
+    struct FullSizeInfo { LONGLONG total, available, free; ULONG sectors, bytes; } fullSize{};
+    REQUIRE(query(reopened.value, &io, &sizeInfo, sizeof(sizeInfo), 3) == 0 &&
+        io.information == sizeof(sizeInfo) && sizeInfo.total > 0 &&
+        sizeInfo.available >= 0 && sizeInfo.available <= sizeInfo.total);
+    REQUIRE(query(reopened.value, &io, &fullSize, sizeof(fullSize), 7) == 0 &&
+        io.information == sizeof(fullSize) && fullSize.total == sizeInfo.total &&
+        fullSize.available >= 0 && fullSize.free >= fullSize.available &&
+        fullSize.sectors == sizeInfo.sectors && fullSize.bytes == sizeInfo.bytes);
+    REQUIRE(sizeInfo.sectors && sizeInfo.bytes &&
+        static_cast<ULONGLONG>(fullSize.total) == capacity.QuadPart / sizeInfo.sectors / sizeInfo.bytes);
+    ULONG sectors[7]{};
+    REQUIRE(query(reopened.value, &io, sectors, sizeof(sectors), 11) == 0 &&
+        io.information == sizeof(sectors) && sectors[0] == sizeInfo.bytes);
+    FILE_STORAGE_INFO geometry{};
+    REQUIRE(GetFileInformationByHandleEx(reopened.value, FileStorageInfo, &geometry, sizeof(geometry)) &&
+        sizeof(geometry) == sizeof(sectors) && memcmp(&geometry, sectors, sizeof(sectors)) == 0);
+    using QueryFile = LONG (NTAPI*)(HANDLE, NativeDiskStatus*, void*, ULONG, ULONG);
+    const auto queryFile = reinterpret_cast<QueryFile>(GetProcAddress(ntdll, "NtQueryInformationFile"));
+    FILE_ALIGNMENT_INFO win32Alignment{}, ntAlignment{};
+    REQUIRE(queryFile &&
+        GetFileInformationByHandleEx(reopened.value, FileAlignmentInfo, &win32Alignment, sizeof(win32Alignment)) &&
+        queryFile(reopened.value, &io, &ntAlignment, sizeof(ntAlignment), 17) == 0 &&
+        io.information == sizeof(ntAlignment) &&
+        win32Alignment.AlignmentRequirement == ntAlignment.AlignmentRequirement);
+    Handle readPipe, writePipe;
+    REQUIRE(CreatePipe(&readPipe.value, &writePipe.value, nullptr, 0));
+    ULONG device[2]{};
+    REQUIRE(query(readPipe.value, &io, device, sizeof(device), 4) == 0 &&
+        io.information == sizeof(device) && device[0] == 0x11);
+    REQUIRE(GetFileInformationByHandleEx(readPipe.value, FileAlignmentInfo, &win32Alignment,
+        sizeof(win32Alignment)) && win32Alignment.AlignmentRequirement == 0);
+    REQUIRE(!GetFileInformationByHandleEx(readPipe.value, FileStorageInfo, &geometry, sizeof(geometry)) &&
+        GetLastError() == ERROR_NOT_SUPPORTED);
     return 0;
 }
 
@@ -1708,6 +1860,26 @@ int CheckRenameOpenFile(const wchar_t* temporaryPath)
         0, FALSE, DUPLICATE_SAME_ACCESS));
     REQUIRE(LockFile(original.value, 0, 0, 2, 0));
 
+    BY_HANDLE_FILE_INFORMATION legacy{};
+    FILE_ID_INFO originalId{}, aliasId{};
+    REQUIRE(GetFileInformationByHandle(original.value, &legacy) &&
+        (legacy.nFileIndexHigh || legacy.nFileIndexLow));
+    REQUIRE(GetFileInformationByHandleEx(original.value, FileIdInfo, &originalId, sizeof(originalId)));
+    REQUIRE(GetFileInformationByHandleEx(alias.value, FileIdInfo, &aliasId, sizeof(aliasId)) &&
+        memcmp(&originalId, &aliasId, sizeof(originalId)) == 0);
+    using NativeQuery = LONG (NTAPI*)(HANDLE, NativeDiskStatus*, void*, ULONG, ULONG);
+    const auto query = reinterpret_cast<NativeQuery>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile"));
+    NativeDiskStatus io{};
+    LARGE_INTEGER internalId{};
+    constexpr ULONG FileInternalInformation = 6, FileIdInformation = 59;
+    REQUIRE(query && query(original.value, &io, &internalId, sizeof(internalId), FileInternalInformation) == 0 &&
+        io.information == sizeof(internalId) && internalId.LowPart == legacy.nFileIndexLow &&
+        static_cast<DWORD>(internalId.HighPart) == legacy.nFileIndexHigh);
+    FILE_ID_INFO nativeId{};
+    REQUIRE(query(original.value, &io, &nativeId, sizeof(nativeId), FileIdInformation) == 0 &&
+        io.information == sizeof(nativeId) && memcmp(&originalId, &nativeId, sizeof(originalId)) == 0);
+
     replaced.value = CreateFileW(destination.path, 0, ShareAll, nullptr, OPEN_EXISTING, 0, nullptr);
     REQUIRE(replaced.value != INVALID_HANDLE_VALUE);
     REQUIRE(!MoveFileExW(source.path, destination.path, MOVEFILE_REPLACE_EXISTING) &&
@@ -1720,16 +1892,60 @@ int CheckRenameOpenFile(const wchar_t* temporaryPath)
     const wchar_t* finalName = wcsrchr(finalPath, L'\\');
     const wchar_t* destinationName = wcsrchr(destination.path, L'\\');
     REQUIRE(pathLength > 0 && pathLength < MAX_PATH && finalName && destinationName &&
-        _wcsicmp(finalName, destinationName) == 0);
+        _wcsicmp(finalName, destinationName) == 0 && wcsncmp(finalPath, L"\\\\?\\", 4) == 0);
+    REQUIRE(GetFinalPathNameByHandleW(alias.value, nullptr, 0, 0) == pathLength + 1);
+    wchar_t volumeRelative[MAX_PATH]{}, openedPath[MAX_PATH]{}, devicePath[2 * MAX_PATH]{};
+    constexpr DWORD VolumeNt = 0x2, VolumeNone = 0x4, NameOpened = 0x8;
+    REQUIRE(GetFinalPathNameByHandleW(alias.value, openedPath, ARRAYSIZE(openedPath), NameOpened) == pathLength &&
+        _wcsicmp(openedPath, finalPath) == 0);
+    const DWORD relativeLength = GetFinalPathNameByHandleW(alias.value, volumeRelative,
+        ARRAYSIZE(volumeRelative), VolumeNone);
+    REQUIRE(relativeLength && relativeLength < ARRAYSIZE(volumeRelative) &&
+        _wcsicmp(volumeRelative, finalPath + 6) == 0);
+    const DWORD deviceLength = GetFinalPathNameByHandleW(alias.value, devicePath, ARRAYSIZE(devicePath), VolumeNt);
+    REQUIRE(deviceLength > relativeLength && deviceLength < ARRAYSIZE(devicePath) &&
+        wcsncmp(devicePath, L"\\Device\\", 8) == 0 &&
+        _wcsicmp(devicePath + deviceLength - relativeLength, volumeRelative) == 0);
+    using QueryObject = LONG (NTAPI*)(HANDLE, ULONG, void*, ULONG, ULONG*);
+    const auto queryObject = reinterpret_cast<QueryObject>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryObject"));
+    struct ObjectName { USHORT length, capacity; const wchar_t* text; wchar_t buffer[2 * MAX_PATH]; } objectName{};
+    REQUIRE(queryObject && queryObject(alias.value, 1, &objectName, sizeof(objectName), nullptr) == 0 &&
+        objectName.text && objectName.length == deviceLength * sizeof(wchar_t) &&
+        wmemcmp(objectName.text, devicePath, deviceLength) == 0);
+    REQUIRE(!GetFinalPathNameByHandleW(alias.value, openedPath, ARRAYSIZE(openedPath), VolumeNone | VolumeNt) &&
+        GetLastError() == ERROR_INVALID_PARAMETER);
+
+    FILE_NAME_INFO shortName{};
+    REQUIRE(!GetFileInformationByHandleEx(alias.value, FileNameInfo, &shortName, sizeof(shortName) - 1) &&
+        GetLastError() == ERROR_BAD_LENGTH);
+    REQUIRE(!GetFileInformationByHandleEx(alias.value, FileNameInfo, &shortName, sizeof(shortName)) &&
+        GetLastError() == ERROR_MORE_DATA && shortName.FileNameLength == relativeLength * sizeof(wchar_t) &&
+        shortName.FileName[0] == L'\\');
+    struct FileNameBuffer { DWORD bytes; wchar_t name[MAX_PATH]; } name{};
+    REQUIRE(GetFileInformationByHandleEx(alias.value, FileNameInfo, &name, sizeof(name)) &&
+        name.bytes == shortName.FileNameLength &&
+        wmemcmp(name.name, volumeRelative, relativeLength) == 0);
+    REQUIRE(query(alias.value, &io, &shortName, sizeof(shortName), 9) == static_cast<LONG>(0x80000005u) &&
+        io.information == sizeof(shortName) && shortName.FileNameLength == name.bytes);
+    FILE_ATTRIBUTE_TAG_INFO tag{};
+    REQUIRE(GetFileInformationByHandleEx(alias.value, FileAttributeTagInfo, &tag, sizeof(tag)) &&
+        !(tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && tag.ReparseTag == 0);
     reopened.value = CreateFileW(destination.path, GENERIC_WRITE, ShareAll, nullptr, OPEN_EXISTING, 0, nullptr);
     REQUIRE(reopened.value == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION);
     reopened.value = CreateFileW(destination.path, GENERIC_READ, ShareAll, nullptr, OPEN_EXISTING, 0, nullptr);
     REQUIRE(reopened.value != INVALID_HANDLE_VALUE);
+    FILE_ID_INFO renamedId{};
+    REQUIRE(GetFileInformationByHandleEx(reopened.value, FileIdInfo, &renamedId, sizeof(renamedId)) &&
+        memcmp(&originalId, &renamedId, sizeof(originalId)) == 0);
     char data[2]{};
     REQUIRE(!ReadFile(reopened.value, data, sizeof(data), &count, nullptr) && GetLastError() == ERROR_LOCK_VIOLATION);
 
     oldName.value = CreateFileW(source.path, GENERIC_READ | GENERIC_WRITE, ShareAll, nullptr, CREATE_NEW, 0, nullptr);
     REQUIRE(oldName.value != INVALID_HANDLE_VALUE);
+    FILE_ID_INFO newId{};
+    REQUIRE(GetFileInformationByHandleEx(oldName.value, FileIdInfo, &newId, sizeof(newId)) &&
+        memcmp(&originalId, &newId, sizeof(originalId)) != 0);
     REQUIRE(WriteFile(oldName.value, "new", 3, &count, nullptr) && count == 3);
     REQUIRE(LockFile(oldName.value, 0, 0, 2, 0));
     REQUIRE(UnlockFile(oldName.value, 0, 0, 2, 0));
@@ -1937,13 +2153,15 @@ int CheckNativeFileCreation(const wchar_t* temporaryPath)
     using NativeQueryFile = LONG (NTAPI*)(HANDLE, NativeDiskStatus*, void*, ULONG, ULONG);
     using NativeFlush = LONG (NTAPI*)(HANDLE, NativeDiskStatus*);
     using NativeDelete = LONG (NTAPI*)(const Attributes*);
+    using NativeOpen = LONG (NTAPI*)(HANDLE*, ULONG, const Attributes*, NativeDiskStatus*, ULONG, ULONG);
     const auto ntdll = GetModuleHandleW(L"ntdll.dll");
     const auto create = reinterpret_cast<NativeCreate>(GetProcAddress(ntdll, "NtCreateFile"));
     const auto query = reinterpret_cast<NativeQuery>(GetProcAddress(ntdll, "ZwQueryDirectoryFile"));
     const auto queryFile = reinterpret_cast<NativeQueryFile>(GetProcAddress(ntdll, "NtQueryInformationFile"));
     const auto flush = reinterpret_cast<NativeFlush>(GetProcAddress(ntdll, "NtFlushBuffersFile"));
     const auto remove = reinterpret_cast<NativeDelete>(GetProcAddress(ntdll, "ZwDeleteFile"));
-    REQUIRE(create && query && queryFile && flush && remove);
+    const auto open = reinterpret_cast<NativeOpen>(GetProcAddress(ntdll, "NtOpenFile"));
+    REQUIRE(create && query && queryFile && flush && remove && open);
 
     TemporaryFile unique;
     REQUIRE(GetTempFileNameW(temporaryPath, L"ncf", 0, unique.path));
@@ -1955,6 +2173,7 @@ int CheckNativeFileCreation(const wchar_t* temporaryPath)
         std::wstring second;
         ~DirectoryCleanup()
         {
+            SetFileAttributesW(child.c_str(), FILE_ATTRIBUTE_NORMAL);
             DeleteFileW(child.c_str());
             DeleteFileW(second.c_str());
             RemoveDirectoryW(path);
@@ -2005,9 +2224,41 @@ int CheckNativeFileCreation(const wchar_t* temporaryPath)
     LARGE_INTEGER size{};
     REQUIRE(GetFileSizeEx(file.value, &size) && size.QuadPart == 1);
     file.Reset();
+
+    REQUIRE(SetFileAttributesW(cleanup.child.c_str(), FILE_ATTRIBUTE_READONLY));
+    constexpr LONG AccessDenied = static_cast<LONG>(0xc0000022u);
+    constexpr LONG CannotDelete = static_cast<LONG>(0xc0000121u);
+    constexpr ULONG DeleteOnClose = 0x1000;
+    REQUIRE(openChild(FileOverwrite) == AccessDenied);
+    REQUIRE(open(&file.value, FILE_APPEND_DATA | SYNCHRONIZE, &childAttributes, &io,
+        ShareAll, NonDirectoryFile | SynchronousNonAlert) == AccessDenied);
+    REQUIRE(open(&file.value, FILE_READ_ATTRIBUTES | DELETE | SYNCHRONIZE, &childAttributes, &io,
+        ShareAll, NonDirectoryFile | SynchronousNonAlert | DeleteOnClose) == CannotDelete);
+    file.Reset(CreateFileW(cleanup.child.c_str(), GENERIC_WRITE, ShareAll, nullptr, CREATE_ALWAYS, 0, nullptr));
+    REQUIRE(file.value == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED);
+    file.Reset(CreateFileW(cleanup.child.c_str(), GENERIC_READ, ShareAll, nullptr, OPEN_EXISTING, 0, nullptr));
+    REQUIRE(file.value != INVALID_HANDLE_VALUE && GetFileSizeEx(file.value, &size) && size.QuadPart == 1);
+    Handle reopened;
+    reopened.value = ReOpenFile(file.value, GENERIC_WRITE, ShareAll, 0);
+    REQUIRE(reopened.value == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED);
+    file.Reset(CreateFileW(cleanup.child.c_str(), FILE_WRITE_ATTRIBUTES, ShareAll, nullptr, OPEN_EXISTING, 0, nullptr));
+    REQUIRE(file.value != INVALID_HANDLE_VALUE);
+    FILE_BASIC_INFO basic{};
+    basic.FileAttributes = FILE_ATTRIBUTE_HIDDEN;
+    REQUIRE(SetFileInformationByHandle(file.value, FileBasicInfo, &basic, sizeof(basic)));
+    file.Reset();
+    file.Reset(CreateFileW(cleanup.child.c_str(), GENERIC_WRITE, ShareAll, nullptr, CREATE_ALWAYS, 0, nullptr));
+    REQUIRE(file.value == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED);
+    REQUIRE(SetFileAttributesW(cleanup.child.c_str(), FILE_ATTRIBUTE_NORMAL));
+
     REQUIRE(openChild(FileOverwrite) == 0 && io.information == 3);
     REQUIRE(GetFileSizeEx(file.value, &size) && size.QuadPart == 0);
     Handle second;
+    second.value = CreateFileW(cleanup.second.c_str(), GENERIC_WRITE, ShareAll, nullptr, OPEN_ALWAYS,
+        FILE_ATTRIBUTE_READONLY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    REQUIRE(second.value == INVALID_HANDLE_VALUE && GetLastError() == ERROR_ACCESS_DENIED);
+    REQUIRE(GetFileAttributesW(cleanup.second.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        GetLastError() == ERROR_FILE_NOT_FOUND);
     second.value = CreateFileW(cleanup.second.c_str(), GENERIC_WRITE, ShareAll, nullptr, CREATE_NEW, 0, nullptr);
     REQUIRE(second.value != INVALID_HANDLE_VALUE);
 
@@ -2046,6 +2297,35 @@ int CheckNativeFileCreation(const wchar_t* temporaryPath)
     ULONG last = 1;
     memcpy(&last, packed + stride, sizeof(last));
     REQUIRE(last == 0);
+
+    // The Win32 query shares the native cursor and retains its original filter.
+    REQUIRE(!GetFileInformationByHandleEx(directory.value, FileFullDirectoryInfo, packed, sizeof(packed)) &&
+        GetLastError() == ERROR_NO_MORE_FILES);
+    REQUIRE(!GetFileInformationByHandleEx(directory.value, FileFullDirectoryRestartInfo,
+        packed, sizeof(FILE_FULL_DIR_INFO) - 1) && GetLastError() == ERROR_BAD_LENGTH);
+    REQUIRE(GetFileInformationByHandleEx(directory.value, FileIdBothDirectoryRestartInfo, packed, sizeof(packed)));
+    FILE_ID_INFO childId{}, secondId{};
+    REQUIRE(GetFileInformationByHandleEx(file.value, FileIdInfo, &childId, sizeof(childId)) &&
+        GetFileInformationByHandleEx(second.value, FileIdInfo, &secondId, sizeof(secondId)));
+    const auto* both = reinterpret_cast<const FILE_ID_BOTH_DIR_INFO*>(packed);
+    const auto matchesId = [](const auto* entry, const wchar_t* name, const FILE_ID_INFO& id)
+    {
+        const size_t characters = wcslen(name);
+        return entry->FileNameLength == characters * sizeof(wchar_t) &&
+            wmemcmp(entry->FileName, name, characters) == 0 &&
+            memcmp(&entry->FileId, id.FileId.Identifier, sizeof(entry->FileId)) == 0;
+    };
+    const bool childFirst = matchesId(both, child, childId);
+    REQUIRE(childFirst || matchesId(both, L"Second.bin", secondId));
+    REQUIRE(both->NextEntryOffset && both->NextEntryOffset % 8 == 0 &&
+        both->NextEntryOffset <= sizeof(packed) - sizeof(FILE_ID_BOTH_DIR_INFO));
+    both = reinterpret_cast<const FILE_ID_BOTH_DIR_INFO*>(packed + both->NextEntryOffset);
+    REQUIRE(both->NextEntryOffset == 0 && (childFirst ? matchesId(both, L"Second.bin", secondId) :
+        matchesId(both, child, childId)));
+    REQUIRE(GetFileInformationByHandleEx(duplicate.value, FileIdExtdDirectoryRestartInfo, packed, sizeof(packed)));
+    const auto* extended = reinterpret_cast<const FILE_ID_EXTD_DIR_INFO*>(packed);
+    REQUIRE(extended->ReparsePointTag == 0 &&
+        (matchesId(extended, child, childId) || matchesId(extended, L"Second.bin", secondId)));
 
     second.Reset();
     second.value = CreateFileW(cleanup.second.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
@@ -2089,6 +2369,8 @@ int CheckFileTimestamps(const wchar_t* temporaryPath)
     using NativeInformation = LONG (NTAPI*)(HANDLE, NativeDiskStatus*, void*, ULONG, ULONG);
     const auto queryNative = reinterpret_cast<NativeInformation>(
         GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationFile"));
+    const auto setNative = reinterpret_cast<NativeInformation>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtSetInformationFile"));
     NativeDiskStatus status{};
     FILE_BASIC_INFO result{};
     REQUIRE(queryNative && queryNative(file.value, &status, &result, sizeof(result), 4) == 0 &&
@@ -2127,6 +2409,32 @@ int CheckFileTimestamps(const wchar_t* temporaryPath)
         queryNative(file.value, &status, &fullByHandle, sizeof(fullByHandle), 34) == 0 &&
         fullByName.endOfFile.QuadPart == fullByHandle.endOfFile.QuadPart &&
         fullByName.attributes == fullByHandle.attributes);
+
+    FILE_BASIC_INFO update{};
+    update.FileAttributes = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_ARCHIVE;
+    REQUIRE(!SetFileInformationByHandle(file.value, FileBasicInfo, &update, sizeof(update)) &&
+        GetLastError() == ERROR_ACCESS_DENIED);
+    file.Reset(CreateFileW(source.path, FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES, ShareAll,
+        nullptr, OPEN_EXISTING, 0, nullptr));
+    REQUIRE(file.value != INVALID_HANDLE_VALUE && setNative);
+    REQUIRE(!SetFileInformationByHandle(file.value, FileBasicInfo, &update, sizeof(update) - 1) &&
+        GetLastError() == ERROR_BAD_LENGTH);
+    REQUIRE(SetFileInformationByHandle(file.value, FileBasicInfo, &update, sizeof(update)));
+    REQUIRE(GetFileAttributesW(source.path) == update.FileAttributes);
+    REQUIRE(GetFileInformationByHandleEx(file.value, FileBasicInfo, &result, sizeof(result)) &&
+        result.FileAttributes == update.FileAttributes &&
+        result.LastWriteTime.QuadPart == basicByName.LastWriteTime.QuadPart);
+
+    update = {};
+    update.LastWriteTime.QuadPart = result.LastWriteTime.QuadPart + 100000000;
+    REQUIRE(setNative(file.value, &status, &update, sizeof(update), 4) == 0);
+    REQUIRE(GetFileInformationByHandleEx(file.value, FileBasicInfo, &result, sizeof(result)) &&
+        result.LastWriteTime.QuadPart == update.LastWriteTime.QuadPart &&
+        result.FileAttributes == (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_ARCHIVE));
+    update = {};
+    update.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+    REQUIRE(setNative(file.value, &status, &update, sizeof(update), 4) == 0);
+    REQUIRE(GetFileAttributesW(source.path) == FILE_ATTRIBUTE_NORMAL);
     return 0;
 }
 
@@ -2172,6 +2480,25 @@ int CheckFileInformationUpdates(const wchar_t* temporaryPath)
     REQUIRE(queryNative(file.value, &status, &standard, sizeof(standard), 5) == 0 &&
         standard.EndOfFile.QuadPart == 9);
     REQUIRE(queryNative(file.value, &status, &position, sizeof(position), 14) == 0 && position.QuadPart == 6);
+
+    FILE_ALLOCATION_INFO allocation{};
+    allocation.AllocationSize.QuadPart = 128 * 1024;
+    REQUIRE(SetFileInformationByHandle(file.value, FileAllocationInfo, &allocation, sizeof(allocation)));
+    REQUIRE(queryNative(file.value, &status, &standard, sizeof(standard), 5) == 0 &&
+        standard.AllocationSize.QuadPart >= allocation.AllocationSize.QuadPart && standard.EndOfFile.QuadPart == 9);
+    peer.value = CreateFileW(source.path, GENERIC_READ, ShareAll, nullptr, OPEN_EXISTING, 0, nullptr);
+    REQUIRE(peer.value != INVALID_HANDLE_VALUE);
+    REQUIRE(!SetFileInformationByHandle(peer.value, FileAllocationInfo, &allocation, sizeof(allocation)) &&
+        GetLastError() == ERROR_ACCESS_DENIED);
+    allocation.AllocationSize.QuadPart = -1;
+    REQUIRE(!SetFileInformationByHandle(file.value, FileAllocationInfo, &allocation, sizeof(allocation)) &&
+        GetLastError() == ERROR_INVALID_PARAMETER);
+    allocation.AllocationSize.QuadPart = 0;
+    REQUIRE(setNative(file.value, &status, &allocation, sizeof(allocation), 19) == 0);
+    REQUIRE(GetFileInformationByHandleEx(peer.value, FileStandardInfo, &standard, sizeof(standard)) &&
+        standard.AllocationSize.QuadPart == 0 && standard.EndOfFile.QuadPart == 0);
+    REQUIRE(queryNative(file.value, &status, &position, sizeof(position), 14) == 0 && position.QuadPart == 6);
+    peer.Reset();
 
     struct Rename
     {
@@ -2756,6 +3083,8 @@ static int RunFileContracts(PWSTR command)
     if (renameOpenFile) return renameOpenFile;
     const int reopenFile = CheckReopenFileAndVolume(directory);
     if (reopenFile) return reopenFile;
+    const int createFile2 = CheckCreateFile2(directory);
+    if (createFile2) return createFile2;
     const int profile = CheckIniProfiles(directory);
     if (profile) return profile;
     const int fileMappings = CheckFileMappings(directory);
@@ -2841,6 +3170,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
             {L"Byte-range locks", FileCase<CheckByteRangeLocks>},
             {L"Live rename", FileCase<CheckRenameOpenFile>},
             {L"Reopen file and query volume", FileCase<CheckReopenFileAndVolume>},
+            {L"CreateFile2 parameters and overlapped I/O", FileCase<CheckCreateFile2>},
             {L"INI profiles and binary values", FileCase<CheckIniProfiles>},
             {L"ANSI copy progress and cancel", FileCase<CheckAnsiFileCopy>},
             {L"File mappings and COW", FileCase<CheckFileMappings>},

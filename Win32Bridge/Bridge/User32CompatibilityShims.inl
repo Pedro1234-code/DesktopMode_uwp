@@ -247,35 +247,58 @@ BOOL WINAPI BridgeSetCaretBlinkTime(UINT milliseconds)
     return TRUE;
 }
 
-int WINAPI BridgeGetWindowTextA(HWND window, LPSTR buffer, int count)
+template<typename ReadText>
+int ReadGuestWindowTextAnsi(LPSTR buffer, int count, ReadText readText) try
 {
-    const int length = BridgeGetWindowTextLengthW(window);
-    if (length < 0 || !buffer || count <= 0) return 0;
-    std::vector<wchar_t> wide(static_cast<size_t>(length) + 1);
-    BridgeGetWindowTextW(window, wide.data(), static_cast<int>(wide.size()));
-    return WideToAnsi(wide.data(), buffer, count);
-}
-
-int WINAPI BridgeGetWindowTextLengthA(HWND window)
-{
-    const int length = BridgeGetWindowTextLengthW(window);
-    if (length <= 0) return 0;
-    if (length == (std::numeric_limits<int>::max)())
+    if (!buffer || count <= 0) return 0;
+    constexpr char terminator = '\0';
+    if (!CopyUser32Value(&terminator, buffer))
     {
-        BridgeSetLastError(ERROR_ARITHMETIC_OVERFLOW);
+        BridgeSetLastError(ERROR_NOACCESS);
         return 0;
     }
+    std::vector<wchar_t> wide(static_cast<size_t>(count));
+    if (!readText(wide.data(), count)) return 0;
+    wide.back() = L'\0';
+    return WideToAnsi(wide.data(), buffer, count);
+}
+catch (const std::bad_alloc&)
+{
+    BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return 0;
+}
+
+int WINAPI BridgeGetWindowTextA(HWND window, LPSTR buffer, int count)
+{
+    return ReadGuestWindowTextAnsi(buffer, count, [window](LPWSTR wide, int capacity)
+    {
+        return BridgeGetWindowTextW(window, wide, capacity);
+    });
+}
+
+int WINAPI BridgeGetWindowTextLengthA(HWND window) try
+{
+    const int length = BridgeGetWindowTextLengthW(window);
+    const auto manager = CurrentGuestWindowManager();
+    if (length <= 0 || !manager || !manager->IsGuestWindowUnicode(window)) return length;
+    if (length == (std::numeric_limits<int>::max)()) return length;
+
     std::vector<wchar_t> wide(static_cast<size_t>(length) + 1);
-    if (!BridgeGetWindowTextW(window, wide.data(), static_cast<int>(wide.size()))) return 0;
-    const int required = BridgeWideCharToMultiByte(CP_ACP, 0, wide.data(), -1,
-        nullptr, 0, nullptr, nullptr);
-    return required ? required - 1 : 0;
+    if (!BridgeGetWindowTextW(window, wide.data(), length + 1)) return length;
+    wide.back() = L'\0';
+    const int size = BridgeWideCharToMultiByte(CP_ACP, 0, wide.data(), -1, nullptr, 0, nullptr, nullptr);
+    return size ? size - 1 : length;
+}
+catch (const std::bad_alloc&)
+{
+    BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return 0;
 }
 
 BOOL WINAPI BridgeSetWindowTextA(HWND window, LPCSTR text)
 {
     const std::wstring wide = AnsiToWide(text);
-    return BridgeSetWindowTextW(window, wide.c_str());
+    return BridgeSetWindowTextW(window, text ? wide.c_str() : nullptr);
 }
 
 HWND WINAPI BridgeCreateWindowExA(DWORD extendedStyle, LPCSTR className, LPCSTR title,
@@ -297,8 +320,10 @@ BOOL WINAPI BridgeIsWindowUnicode(HWND window)
 
 UINT WINAPI BridgeGetDlgItemTextA(HWND parent, int identifier, LPSTR buffer, int count)
 {
-    const HWND child = BridgeGetDlgItem(parent, identifier);
-    return child ? static_cast<UINT>(BridgeGetWindowTextA(child, buffer, count)) : 0;
+    return static_cast<UINT>(ReadGuestWindowTextAnsi(buffer, count, [parent, identifier](LPWSTR wide, int capacity)
+    {
+        return BridgeGetDlgItemTextW(parent, identifier, wide, capacity);
+    }));
 }
 
 bool IsAnsiCharacterMessage(UINT message)
@@ -489,15 +514,57 @@ LRESULT WINAPI BridgeSendDlgItemMessageA(
 
 UINT WINAPI BridgeGetDlgItemInt(HWND parent, int identifier, BOOL* translated, BOOL signedValue)
 {
-    wchar_t text[64]{};
-    BridgeGetDlgItemTextW(parent, identifier, text, static_cast<int>(_countof(text)));
-    wchar_t* end = nullptr;
-    const unsigned long value = signedValue
-        ? static_cast<unsigned long>(wcstol(text, &end, 10))
-        : wcstoul(text, &end, 10);
-    const BOOL success = end != text && *end == L'\0';
-    if (translated) *translated = success;
-    return success ? static_cast<UINT>(value) : 0;
+    constexpr BOOL failure = FALSE;
+    if (translated && !CopyUser32Value(&failure, translated))
+    {
+        BridgeSetLastError(ERROR_NOACCESS);
+        return 0;
+    }
+
+    BridgeSetLastError(ERROR_SUCCESS);
+    // The native dialog helper requests at most 46 UTF-16 characters.
+    wchar_t input[47]{}, digits[47]{};
+    if (!BridgeGetDlgItemTextW(parent, identifier, input, ARRAYSIZE(input))) return 0;
+    input[ARRAYSIZE(input) - 1] = L'\0';
+    if (!BridgeFoldStringW(MAP_FOLDDIGITS, input, -1, digits, ARRAYSIZE(digits))) return 0;
+
+    const wchar_t* cursor = digits;
+    while (*cursor == L' ') ++cursor;
+    bool negative = false;
+    if (signedValue)
+    {
+        while (*cursor == L'-' || *cursor == L'\u2212')
+        {
+            negative = !negative;
+            ++cursor;
+        }
+    }
+
+    constexpr UINT SignedMaximum = (std::numeric_limits<int>::max)();
+    const UINT limit = signedValue ? SignedMaximum + (negative ? 1u : 0u) :
+        (std::numeric_limits<UINT>::max)();
+    const wchar_t* firstDigit = cursor;
+    UINT magnitude = 0;
+    while (*cursor >= L'0' && *cursor <= L'9')
+    {
+        const UINT digit = *cursor++ - L'0';
+        if (magnitude > (limit - digit) / 10) return 0;
+        magnitude = magnitude * 10 + digit;
+    }
+    if (cursor == firstDigit) return 0;
+
+    // Windows returns INT_MIN intact for a complete input but leaves the
+    // translated flag clear. An INT_MIN prefix followed by a suffix fails.
+    if (signedValue && negative && magnitude == SignedMaximum + 1u)
+        return *cursor == L'\0' ? 0u - magnitude : 0;
+
+    constexpr BOOL success = TRUE;
+    if (translated && *cursor == L'\0' && !CopyUser32Value(&success, translated))
+    {
+        BridgeSetLastError(ERROR_NOACCESS);
+        return 0;
+    }
+    return negative ? 0u - magnitude : magnitude;
 }
 
 BOOL WINAPI BridgeSetDlgItemInt(HWND parent, int identifier, UINT value, BOOL signedValue)
@@ -708,7 +775,7 @@ HWND WINAPI BridgeGetLastActivePopup(HWND window)
     GuestWindowManager* manager = CurrentManagerOrFail();
     DWORD error = ERROR_SUCCESS;
     const HWND result = manager ? manager->GetGuestLastActivePopup(window, &error) : nullptr;
-    BridgeSetLastError(error);
+    if (error) BridgeSetLastError(error);
     return result;
 }
 
@@ -720,12 +787,21 @@ BOOL WINAPI BridgeBringWindowToTop(HWND window)
 
 DWORD WINAPI BridgeGetWindowThreadProcessId(HWND window, LPDWORD processId)
 {
-    GuestWindowManager* manager = CurrentManagerOrFail();
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return 0;
     DWORD error = ERROR_SUCCESS;
-    const DWORD threadId = manager
-        ? manager->GetGuestWindowThreadId(window, &error) : 0;
-    if (processId) *processId = threadId ? BridgeGetCurrentProcessId() : 0;
-    BridgeSetLastError(error);
+    DWORD creatorProcess = 0;
+    const DWORD threadId = manager->GetGuestWindowThreadId(window, &error, processId ? &creatorProcess : nullptr);
+    if (!threadId)
+    {
+        BridgeSetLastError(error);
+        return 0;
+    }
+    if (processId && !CopyUser32Value(&creatorProcess, processId))
+    {
+        BridgeSetLastError(ERROR_NOACCESS);
+        return 0;
+    }
     return threadId;
 }
 
@@ -2048,7 +2124,6 @@ HMENU WINAPI BridgeGetSystemMenu(HWND window, BOOL revert)
         BridgeSetLastError(ERROR_INVALID_WINDOW_HANDLE);
         return nullptr;
     }
-    HMENU removed = nullptr;
     HMENU duplicate = nullptr;
     {
         std::lock_guard<std::mutex> guard(g_menuLock);
@@ -2058,8 +2133,9 @@ HMENU WINAPI BridgeGetSystemMenu(HWND window, BOOL revert)
         {
             if (found != g_systemMenus.end())
             {
-                removed = found->second;
+                const HMENU removed = found->second;
                 g_systemMenus.erase(found);
+                RetireReleasedMenuLocked(removed);
             }
         }
         else if (found != g_systemMenus.end())
@@ -2068,7 +2144,6 @@ HMENU WINAPI BridgeGetSystemMenu(HWND window, BOOL revert)
             return found->second;
         }
     }
-    if (removed) BridgeDestroyMenu(removed);
     if (revert)
     {
         BridgeSetLastError(ERROR_SUCCESS);
@@ -2092,6 +2167,12 @@ HMENU WINAPI BridgeGetSystemMenu(HWND window, BOOL revert)
     }
     {
         std::lock_guard<std::mutex> guard(g_menuLock);
+        if (!BridgeIsWindow(window))
+        {
+            RetireReleasedMenuLocked(menu);
+            BridgeSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+            return nullptr;
+        }
         const ULONG_PTR key = reinterpret_cast<ULONG_PTR>(window);
         const auto inserted = g_systemMenus.emplace(key, menu);
         if (!inserted.second)
@@ -2187,12 +2268,12 @@ int WINAPI BridgeDrawTextExW(
 
 HWND WINAPI BridgeGetAncestor(HWND window, UINT flags)
 {
-    if (!BridgeIsWindow(window)) return nullptr;
-    if (flags == GA_PARENT) return BridgeGetParent(window);
-    HWND current = window;
-    HWND parent = nullptr;
-    while ((parent = BridgeGetParent(current)) != nullptr) current = parent;
-    return current;
+    const auto manager = CurrentManagerOrFail();
+    if (!manager) return nullptr;
+    DWORD error = ERROR_SUCCESS;
+    const HWND ancestor = manager->GetGuestWindowAncestor(window, flags, &error);
+    if (error) BridgeSetLastError(error);
+    return ancestor;
 }
 
 HWND WINAPI BridgeFindWindowW(LPCWSTR className, LPCWSTR title)

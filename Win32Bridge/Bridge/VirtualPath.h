@@ -9,6 +9,7 @@ namespace Win32Bridge
 namespace Bridge
 {
     inline constexpr wchar_t GuestVolumeGuidPath[] = L"\\\\?\\Volume{1ab94ec7-ec84-41b7-b8ab-fe48032b4666}\\";
+    inline constexpr wchar_t GuestVolumeDevicePath[] = L"\\Device\\Win32BridgeVolume";
 
     // A canonical path is deliberately kept separate from a host path.  Guest
     // code never receives a path outside the virtual C: drive.

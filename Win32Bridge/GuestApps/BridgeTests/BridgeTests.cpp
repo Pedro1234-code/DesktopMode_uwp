@@ -245,50 +245,52 @@ namespace
         const auto black = MiniGdi::OpaqueBlack;
         const auto red = MiniGdi::MakeColor(255, 0, 0);
         const auto blue = MiniGdi::MakeColor(0, 0, 255);
-        std::vector<MiniGdi::Color> pixels(16, MiniGdi::Transparent);
+        MiniGdi::Surface surface;
+        if (!surface.Resize(4, 4, MiniGdi::Transparent)) return false;
+        auto& pixels = surface.Pixels();
         const MiniGdi::Rect bounds{0, 0, 4, 4};
         const Vertex origin{0, 0, 0, 0, 0}, horizontal{4, 0, 0, 0, 0}, vertical{0, 4, 0, 0, 0};
         const Vertex end{4, 4, 65280, 0, 0};
         const auto all = [](int, int) { return true; };
-        GradientRectangle(pixels.data(), 4, 4, origin, horizontal, vertical, end, true, bounds,
+        GradientRectangle(surface, origin, horizontal, vertical, end, true, bounds,
             [](int x, int y) { return x != 1 || y != 1; });
         if (pixels[0] != black || pixels[3] != MiniGdi::MakeColor(191, 0, 0) ||
             pixels[5] != MiniGdi::Transparent || pixels[15] != pixels[3]) return false;
         std::fill(pixels.begin(), pixels.end(), MiniGdi::Transparent);
-        GradientRectangle(pixels.data(), 4, 4, origin, horizontal, vertical, end, false, bounds, all);
+        GradientRectangle(surface, origin, horizontal, vertical, end, false, bounds, all);
         if (pixels[3] != black || pixels[12] != MiniGdi::MakeColor(191, 0, 0)) return false;
 
         std::fill(pixels.begin(), pixels.end(), MiniGdi::Transparent);
-        GradientTriangle(pixels.data(), 4, 4, {0, 0, 65280, 0, 0}, {4, 0, 0, 65280, 0},
+        GradientTriangle(surface, {0, 0, 65280, 0, 0}, {4, 0, 0, 65280, 0},
             {0, 4, 0, 0, 65280}, bounds, all);
         if (pixels[0] != red || pixels[5] != MiniGdi::MakeColor(127, 63, 63) ||
             pixels[15] != MiniGdi::Transparent) return false;
 
         std::fill(pixels.begin(), pixels.end(), MiniGdi::Transparent);
-        GradientRectangle(pixels.data(), 4, 4, {4, 0, 0, 0, 0}, {4, 4, 0, 0, 0}, {0, 0, 0, 0, 0},
+        GradientRectangle(surface, {4, 0, 0, 0, 0}, {4, 4, 0, 0, 0}, {0, 0, 0, 0, 0},
             end, true, bounds, all);
         if (pixels[0] != black || pixels[12] != MiniGdi::MakeColor(191, 0, 0)) return false;
         unsigned visited = 0;
-        GradientRectangle(pixels.data(), 4, 4, {-1.0e9, -1.0e9, 0, 0, 0}, {1.0e9, -1.0e9, 0, 0, 0},
+        GradientRectangle(surface, {-1.0e9, -1.0e9, 0, 0, 0}, {1.0e9, -1.0e9, 0, 0, 0},
             {-1.0e9, 1.0e9, 0, 0, 0}, end, true, bounds,
             [&](int, int) { ++visited; return true; });
         if (visited != 16) return false;
         const auto previous = pixels;
-        GradientTriangle(pixels.data(), 4, 4, origin, origin, origin, bounds, all);
+        GradientTriangle(surface, origin, origin, origin, bounds, all);
         if (pixels != previous) return false;
 
         if (AlphaOver(red, blue, 0, false) != blue || AlphaOver(red, blue, 255, false) != red) return false;
         if (AlphaOver(MiniGdi::MakeColor(128, 0, 0, 128), blue, 255, true) != MiniGdi::MakeColor(128, 0, 127))
             return false;
         std::fill(pixels.begin(), pixels.end(), blue);
-        if (!Affine(pixels.data(), 4, 4, origin, horizontal, vertical, bounds,
+        if (!Affine(surface, origin, horizontal, vertical, bounds,
             [](int x, int y) { return x < 2 && y < 2; },
             [&](double, double, MiniGdi::Color& pixel) { pixel = AlphaOver(red, pixel, 255, false); }, 0.5))
             return false;
         if (pixels[0] != red || pixels[5] != red || pixels[2] != blue || pixels[8] != blue) return false;
         if (!OverlapsRectangle(origin, horizontal, vertical, 1, 1, 2, 2) ||
             OverlapsRectangle(origin, horizontal, vertical, 4, 0, 8, 4)) return false;
-        return !Affine(pixels.data(), 4, 4, origin, origin, origin, bounds, all,
+        return !Affine(surface, origin, origin, origin, bounds, all,
             [](double, double, MiniGdi::Color&) {});
     }
     template<typename Procedure>

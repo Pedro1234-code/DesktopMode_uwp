@@ -1,6 +1,8 @@
 #include "Panel.h"
 #include <ole2.h>
 #include <oleauto.h>
+#include <ctxtcall.h>
+#include <propidl.h>
 #include <psapi.h>
 #include <shlwapi.h>
 #include <algorithm>
@@ -8,6 +10,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <cwchar>
+#include <new>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -16,6 +19,7 @@ namespace
 {
     Validation::Log* registryLog = nullptr;
     constexpr wchar_t RegistryChildArgument[] = L"--registry-child ";
+    constexpr wchar_t ErrorModeChildArgument[] = L"--error-mode-child ";
     constexpr DWORD RegistryParentValue = 0x1379ace;
     constexpr DWORD RegistryChildValue = 0x2468bdf;
 
@@ -272,6 +276,762 @@ namespace
         return equal ? 0 : E_FAIL;
     }
 
+    int AutomationDispatchArguments(HWND)
+    {
+        VARIANT arguments[3]{};
+        arguments[0].vt = VT_I4;
+        arguments[0].lVal = 11;
+        arguments[1].vt = VT_I4;
+        arguments[1].lVal = 22;
+        arguments[2].vt = VT_I4;
+        arguments[2].lVal = 33;
+        DISPID named = DISPID_PROPERTYPUT;
+        DISPPARAMS parameters{arguments, &named, ARRAYSIZE(arguments), 1};
+        VARIANT result{};
+        UINT error = 99;
+        if (DispGetParam(&parameters, 0, VT_I4, &result, &error) != S_OK ||
+            result.vt != VT_I4 || result.lVal != 33 || error != 99 ||
+            DispGetParam(&parameters, 1, VT_I4, &result, nullptr) != S_OK || result.lVal != 22 ||
+            DispGetParam(&parameters, 2, VT_I4, &result, &error) != DISP_E_PARAMNOTFOUND || error != 99 ||
+            DispGetParam(&parameters, static_cast<UINT>(DISPID_PROPERTYPUT), VT_I4, &result, nullptr) != S_OK ||
+            result.lVal != 11) return __LINE__;
+        named = 0;
+        if (DispGetParam(&parameters, 0, VT_I4, &result, nullptr) != S_OK || result.lVal != 11)
+            return __LINE__;
+        if (DispGetParam(&parameters, 1, VT_DISPATCH, &result, &error) != DISP_E_TYPEMISMATCH || error != 1)
+            return __LINE__;
+
+        IUnknown* dispatch = nullptr;
+        if (CreateStdDispatch(nullptr, nullptr, nullptr, &dispatch) != E_INVALIDARG || dispatch)
+            return __LINE__;
+        return 0;
+    }
+
+    int AutomationStandardDispatch(HWND)
+    {
+        struct Metadata final : ITypeInfo
+        {
+            ULONG refs = 1;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) override
+            {
+                if (!result) return E_POINTER;
+                *result = nullptr;
+                if (iid != __uuidof(IUnknown) && iid != __uuidof(ITypeInfo)) return E_NOINTERFACE;
+                *result = static_cast<ITypeInfo*>(this);
+                AddRef();
+                return S_OK;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+            ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+            HRESULT STDMETHODCALLTYPE GetTypeAttr(TYPEATTR**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetTypeComp(ITypeComp**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetFuncDesc(UINT, FUNCDESC**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetVarDesc(UINT, VARDESC**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetNames(MEMBERID, BSTR*, UINT, UINT*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetRefTypeOfImplType(UINT, HREFTYPE*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetImplTypeFlags(UINT, INT*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetIDsOfNames(LPOLESTR* names, UINT count, MEMBERID* ids) override
+            {
+                if (count != 1 || std::wcscmp(names[0], L"Value") != 0) return DISP_E_UNKNOWNNAME;
+                ids[0] = 42;
+                return S_OK;
+            }
+            HRESULT STDMETHODCALLTYPE Invoke(void* object, MEMBERID member, WORD flags, DISPPARAMS*,
+                VARIANT* result, EXCEPINFO*, UINT*) override
+            {
+                if (member != 42 || flags != DISPATCH_PROPERTYGET) return DISP_E_MEMBERNOTFOUND;
+                result->vt = VT_I4;
+                result->lVal = *static_cast<LONG*>(object);
+                return S_OK;
+            }
+            HRESULT STDMETHODCALLTYPE GetDocumentation(MEMBERID, BSTR*, BSTR*, DWORD*, BSTR*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetDllEntry(MEMBERID, INVOKEKIND, BSTR*, BSTR*, WORD*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetRefTypeInfo(HREFTYPE, ITypeInfo**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE AddressOfMember(MEMBERID, INVOKEKIND, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown*, REFIID, void**) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetMops(MEMBERID, BSTR*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetContainingTypeLib(ITypeLib**, UINT*) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE ReleaseTypeAttr(TYPEATTR*) override {}
+            void STDMETHODCALLTYPE ReleaseFuncDesc(FUNCDESC*) override {}
+            void STDMETHODCALLTYPE ReleaseVarDesc(VARDESC*) override {}
+        } metadata;
+        LONG value = 123;
+        IUnknown* inner = nullptr;
+        if (FAILED(CreateStdDispatch(nullptr, &value, &metadata, &inner))) return __LINE__;
+        IDispatch* dispatch = nullptr;
+        const HRESULT queried = inner->QueryInterface(__uuidof(IDispatch), reinterpret_cast<void**>(&dispatch));
+        if (FAILED(queried)) { inner->Release(); return __LINE__; }
+        wchar_t name[] = L"Value";
+        LPOLESTR names[]{name};
+        constexpr GUID unused{};
+        DISPID member = DISPID_UNKNOWN, direct = DISPID_UNKNOWN;
+        DISPPARAMS parameters{};
+        VARIANT result{};
+        UINT typeCount = 0;
+        const bool correct = DispGetIDsOfNames(&metadata, names, 1, &direct) == S_OK &&
+            dispatch->GetTypeInfoCount(&typeCount) == S_OK && typeCount == 1 &&
+            dispatch->GetIDsOfNames(unused, names, 1, LOCALE_USER_DEFAULT, &member) == S_OK && member == direct &&
+            dispatch->Invoke(member, unused, LOCALE_USER_DEFAULT, DISPATCH_PROPERTYGET,
+                &parameters, &result, nullptr, nullptr) == S_OK && result.vt == VT_I4 && result.lVal == value;
+        dispatch->Release();
+        inner->Release();
+        return correct && metadata.refs == 1 ? 0 : __LINE__;
+    }
+
+    DWORD WINAPI CheckComErrorInfoOnNewThread(void*)
+    {
+        IErrorInfo* error = nullptr;
+        const HRESULT got = GetErrorInfo(0, &error);
+        if (error) error->Release();
+        return got == S_FALSE && !error ? 0 : __LINE__;
+    }
+
+    int AutomationErrorInfo(HWND)
+    {
+        struct References
+        {
+            ICreateErrorInfo* builder = nullptr;
+            IErrorInfo* error = nullptr;
+            IErrorInfo* taken = nullptr;
+            ~References()
+            {
+                SetErrorInfo(0, nullptr);
+                if (taken) taken->Release();
+                if (error) error->Release();
+                if (builder) builder->Release();
+            }
+        } refs;
+        GUID interfaceId{0x946d3823, 0x82fc, 0x4678, {0x86, 0xec, 0x4b, 0x18, 0xec, 0x34, 0x4f, 0x20}};
+        wchar_t expected[] = L"OLE Automation error description";
+        if (FAILED(CreateErrorInfo(&refs.builder)) || FAILED(refs.builder->SetGUID(interfaceId)) ||
+            FAILED(refs.builder->SetDescription(expected)) || FAILED(refs.builder->SetHelpContext(17)) ||
+            FAILED(refs.builder->QueryInterface(__uuidof(IErrorInfo), reinterpret_cast<void**>(&refs.error))) ||
+            SetErrorInfo(0, refs.error) != S_OK || SetErrorInfo(0, refs.error) != S_OK) return __LINE__;
+
+        const HANDLE worker = CreateThread(nullptr, 0, CheckComErrorInfoOnNewThread, nullptr, 0, nullptr);
+        if (!worker) return __LINE__;
+        DWORD workerExit = 0;
+        const bool separate = WaitForSingleObject(worker, 5000) == WAIT_OBJECT_0 &&
+            GetExitCodeThread(worker, &workerExit) && workerExit == 0;
+        CloseHandle(worker);
+        if (!separate) return __LINE__;
+
+        if (GetErrorInfo(1, &refs.taken) != E_INVALIDARG || refs.taken ||
+            GetErrorInfo(0, &refs.taken) != S_OK || refs.taken != refs.error) return __LINE__;
+        IErrorInfo* cleared = nullptr;
+        if (GetErrorInfo(0, &cleared) != S_FALSE || cleared)
+        {
+            if (cleared) cleared->Release();
+            return __LINE__;
+        }
+        BSTR text = nullptr;
+        GUID actual{};
+        DWORD context = 0;
+        const bool matching = refs.taken->GetDescription(&text) == S_OK && text &&
+            std::wcscmp(text, expected) == 0 && refs.taken->GetGUID(&actual) == S_OK &&
+            IsEqualGUID(actual, interfaceId) && refs.taken->GetHelpContext(&context) == S_OK && context == 17;
+        SysFreeString(text);
+        return matching ? 0 : __LINE__;
+    }
+
+    int ComClassRegistration(HWND)
+    {
+        struct Factory final : IClassFactory
+        {
+            ULONG references = 1;
+            unsigned creations = 0;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) override
+            {
+                if (!result) return E_POINTER;
+                *result = nullptr;
+                if (iid != __uuidof(IClassFactory) && iid != __uuidof(IUnknown)) return E_NOINTERFACE;
+                *result = static_cast<IClassFactory*>(this);
+                AddRef();
+                return S_OK;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
+            ULONG STDMETHODCALLTYPE Release() override { return --references; }
+            HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer, REFIID iid, void** result) override
+            {
+                if (outer) return CLASS_E_NOAGGREGATION;
+                ++creations;
+                return QueryInterface(iid, result);
+            }
+            HRESULT STDMETHODCALLTYPE LockServer(BOOL) override { return S_OK; }
+        } first, second;
+        if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return __LINE__;
+        struct Registration
+        {
+            DWORD cookie = 0;
+            void Revoke()
+            {
+                if (cookie) CoRevokeClassObject(cookie);
+                cookie = 0;
+            }
+            ~Registration() { Revoke(); }
+        } firstRegistration, secondRegistration;
+        const int result = [&]() -> int
+        {
+            CLSID clsid{};
+            if (FAILED(CoCreateGuid(&clsid)) ||
+                FAILED(CoRegisterClassObject(clsid, &first, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &firstRegistration.cookie)) ||
+                FAILED(CoRegisterClassObject(clsid, &second, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE, &secondRegistration.cookie)) ||
+                !firstRegistration.cookie || !secondRegistration.cookie || firstRegistration.cookie == secondRegistration.cookie)
+                return __LINE__;
+            IClassFactory* factory = nullptr;
+            if (FAILED(CoGetClassObject(clsid, CLSCTX_INPROC_SERVER, nullptr, __uuidof(IClassFactory),
+                reinterpret_cast<void**>(&factory)))) return __LINE__;
+            const bool latest = factory == &second;
+            factory->Release();
+            if (!latest) return __LINE__;
+
+            if (FAILED(CoRevokeClassObject(secondRegistration.cookie))) return __LINE__;
+            secondRegistration.cookie = 0;
+            IUnknown* created = nullptr;
+            if (FAILED(CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IUnknown),
+                reinterpret_cast<void**>(&created)))) return __LINE__;
+            created->Release();
+            if (first.creations != 1 || second.creations != 0) return __LINE__;
+            firstRegistration.Revoke();
+            factory = nullptr;
+            const HRESULT removed = CoGetClassObject(clsid, CLSCTX_INPROC_SERVER, nullptr, __uuidof(IClassFactory),
+                reinterpret_cast<void**>(&factory));
+            if (factory) factory->Release();
+            if (removed != REGDB_E_CLASSNOTREG || factory) return __LINE__;
+
+            if (FAILED(CoRegisterClassObject(clsid, &first, CLSCTX_INPROC_SERVER, REGCLS_SINGLEUSE, &firstRegistration.cookie)) ||
+                FAILED(CoGetClassObject(clsid, CLSCTX_INPROC_SERVER, nullptr, __uuidof(IClassFactory),
+                    reinterpret_cast<void**>(&factory)))) return __LINE__;
+            factory->Release();
+            factory = nullptr;
+            const HRESULT consumed = CoGetClassObject(clsid, CLSCTX_INPROC_SERVER, nullptr, __uuidof(IClassFactory),
+                reinterpret_cast<void**>(&factory));
+            if (factory) factory->Release();
+            return consumed == REGDB_E_CLASSNOTREG && !factory ? 0 : __LINE__;
+        }();
+        firstRegistration.Revoke();
+        secondRegistration.Revoke();
+        CoUninitialize();
+        return result ? result : (first.references == 1 && second.references == 1 ? 0 : __LINE__);
+    }
+
+    DWORD WINAPI CheckComMtaUsageOnNewThread(void* parameter)
+    {
+        APTTYPE type = APTTYPE_CURRENT;
+        APTTYPEQUALIFIER qualifier = APTTYPEQUALIFIER_NONE;
+        if (CoGetApartmentType(&type, &qualifier) != S_OK || type != APTTYPE_MTA ||
+            qualifier != APTTYPEQUALIFIER_IMPLICIT_MTA) return __LINE__;
+        const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(initialized)) return __LINE__;
+        const bool explicitMta = CoGetApartmentType(&type, &qualifier) == S_OK &&
+            type == APTTYPE_MTA && qualifier == APTTYPEQUALIFIER_NONE;
+        CoUninitialize();
+        if (!explicitMta) return __LINE__;
+        return CoDecrementMTAUsage(static_cast<CO_MTA_USAGE_COOKIE>(parameter)) == S_OK ? 0 : __LINE__;
+    }
+
+    int ComApartmentUsage(HWND)
+    {
+        struct Hold
+        {
+            CO_MTA_USAGE_COOKIE cookie = nullptr;
+            ~Hold() { if (cookie) CoDecrementMTAUsage(cookie); }
+        } keep, transferable;
+        APTTYPE type = APTTYPE_CURRENT;
+        APTTYPEQUALIFIER qualifier = APTTYPEQUALIFIER_NONE;
+        const HRESULT before = CoGetApartmentType(&type, &qualifier);
+        if (CoGetApartmentType(nullptr, &qualifier) != E_INVALIDARG ||
+            FAILED(CoIncrementMTAUsage(&keep.cookie)) || FAILED(CoIncrementMTAUsage(&transferable.cookie)) ||
+            !keep.cookie || !transferable.cookie || keep.cookie == transferable.cookie) return __LINE__;
+        if (before == CO_E_NOTINITIALIZED && (CoGetApartmentType(&type, &qualifier) != S_OK ||
+            type != APTTYPE_MTA || qualifier != APTTYPEQUALIFIER_IMPLICIT_MTA)) return __LINE__;
+
+        const HANDLE worker = CreateThread(nullptr, 0, CheckComMtaUsageOnNewThread, transferable.cookie, 0, nullptr);
+        if (!worker) return __LINE__;
+        DWORD exit = 0;
+        const bool passed = WaitForSingleObject(worker, 5000) == WAIT_OBJECT_0 && GetExitCodeThread(worker, &exit) && !exit;
+        CloseHandle(worker);
+        if (!passed) return __LINE__;
+        transferable.cookie = nullptr;
+        if (CoDecrementMTAUsage(keep.cookie) != S_OK) return __LINE__;
+        keep.cookie = nullptr;
+        if (before == CO_E_NOTINITIALIZED && (CoGetApartmentType(&type, &qualifier) != CO_E_NOTINITIALIZED ||
+            type != APTTYPE_CURRENT || qualifier != APTTYPEQUALIFIER_NONE)) return __LINE__;
+        return 0;
+    }
+
+    HRESULT CALLBACK CheckComContextCallback(ComCallData* data)
+    {
+        auto* expected = static_cast<ULONG_PTR*>(data->pUserDefined);
+        ULONG_PTR token = 0;
+        if (FAILED(CoGetContextToken(&token)) || token != *expected) return E_FAIL;
+        data->dwDispid = 42;
+        return S_FALSE;
+    }
+
+    HRESULT CALLBACK CheckComStaCallbackThread(ComCallData* data)
+    {
+        const auto owner = *static_cast<const DWORD*>(data->pUserDefined);
+        return GetCurrentThreadId() == owner ? S_FALSE : E_FAIL;
+    }
+
+    struct ComStaCallbackTest
+    {
+        IContextCallback* target;
+        DWORD owner;
+    };
+
+    DWORD WINAPI CallComStaFromWorker(void* argument)
+    {
+        const auto test = *static_cast<ComStaCallbackTest*>(argument);
+        delete static_cast<ComStaCallbackTest*>(argument);
+        const HRESULT initialized = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(initialized)) { test.target->Release(); return __LINE__; }
+        DWORD owner = test.owner;
+        ComCallData data{};
+        data.pUserDefined = &owner;
+        const HRESULT called = test.target->ContextCallback(CheckComStaCallbackThread, &data,
+            __uuidof(IContextCallback), 3, nullptr);
+        test.target->Release();
+        CoUninitialize();
+        return called == S_FALSE ? 0 : __LINE__;
+    }
+
+    struct ContextProperty;
+    struct __declspec(uuid("000001c1-0000-0000-C000-000000000046")) ValidationContextEnumerator : IUnknown
+    {
+        virtual HRESULT STDMETHODCALLTYPE Next(ULONG, ContextProperty*, ULONG*) = 0;
+        virtual HRESULT STDMETHODCALLTYPE Skip(ULONG) = 0;
+        virtual HRESULT STDMETHODCALLTYPE Reset() = 0;
+        virtual HRESULT STDMETHODCALLTYPE Clone(ValidationContextEnumerator**) = 0;
+        virtual HRESULT STDMETHODCALLTYPE Count(ULONG*) = 0;
+    };
+    struct __declspec(uuid("000001c0-0000-0000-C000-000000000046")) ValidationContext : IUnknown
+    {
+        virtual HRESULT STDMETHODCALLTYPE SetProperty(REFGUID, DWORD, IUnknown*) = 0;
+        virtual HRESULT STDMETHODCALLTYPE RemoveProperty(REFGUID) = 0;
+        virtual HRESULT STDMETHODCALLTYPE GetProperty(REFGUID, DWORD*, IUnknown**) = 0;
+        virtual HRESULT STDMETHODCALLTYPE EnumContextProps(ValidationContextEnumerator**) = 0;
+    };
+
+    int ComObjectContext(HWND)
+    {
+        if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return __LINE__;
+        struct References
+        {
+            IComThreadingInfo* info = nullptr;
+            IContextCallback* callback = nullptr;
+            IUnknown* identity = nullptr;
+            ValidationContext* properties = nullptr;
+            ValidationContextEnumerator* enumerator = nullptr;
+            ~References()
+            {
+                if (enumerator) enumerator->Release();
+                if (properties) properties->Release();
+                if (identity) identity->Release();
+                if (callback) callback->Release();
+                if (info) info->Release();
+                CoUninitialize();
+            }
+        } refs;
+        ULONG_PTR token = 0;
+        if (FAILED(CoGetContextToken(&token)) || !token ||
+            FAILED(CoGetObjectContext(__uuidof(IComThreadingInfo), reinterpret_cast<void**>(&refs.info))) ||
+            FAILED(CoGetObjectContext(__uuidof(IContextCallback), reinterpret_cast<void**>(&refs.callback))) ||
+            FAILED(refs.info->QueryInterface(__uuidof(IUnknown), reinterpret_cast<void**>(&refs.identity))) ||
+            FAILED(refs.identity->QueryInterface(__uuidof(ValidationContext), reinterpret_cast<void**>(&refs.properties))))
+            return __LINE__;
+        APTTYPE type = APTTYPE_CURRENT;
+        THDTYPE threadType = THDTYPE_BLOCKMESSAGES;
+        GUID logical{};
+        GUID fromContext{};
+        if (refs.info->GetCurrentApartmentType(&type) != S_OK || (type != APTTYPE_STA && type != APTTYPE_MAINSTA) ||
+            refs.info->GetCurrentThreadType(&threadType) != S_OK || threadType != THDTYPE_PROCESSMESSAGES ||
+            CoGetCurrentLogicalThreadId(&logical) != S_OK || refs.info->GetCurrentLogicalThreadId(&fromContext) != S_OK ||
+            !IsEqualGUID(logical, fromContext) || IsEqualGUID(logical, GUID{})) return __LINE__;
+
+        ComCallData data{};
+        data.pUserDefined = &token;
+        if (refs.callback->ContextCallback(CheckComContextCallback, &data, __uuidof(IContextCallback), 3, nullptr) != S_FALSE ||
+            data.dwDispid != 42) return __LINE__;
+        ULONG count = 1;
+        if (refs.properties->EnumContextProps(&refs.enumerator) != S_OK || refs.enumerator->Count(&count) != S_OK || count)
+            return __LINE__;
+
+        auto* test = new (std::nothrow) ComStaCallbackTest{refs.callback, GetCurrentThreadId()};
+        if (!test) return __LINE__;
+        refs.callback->AddRef();
+        const HANDLE worker = CreateThread(nullptr, 0, CallComStaFromWorker, test, 0, nullptr);
+        if (!worker)
+        {
+            refs.callback->Release();
+            delete test;
+            return __LINE__;
+        }
+        HANDLE handle = worker;
+        DWORD index = 77;
+        const HRESULT wait = CoWaitForMultipleHandles(COWAIT_DEFAULT, 5000, 1, &handle, &index);
+        DWORD exit = 0;
+        const bool passed = wait == S_OK && index == 0 && GetExitCodeThread(worker, &exit) && exit == 0;
+        CloseHandle(worker);
+        return passed ? 0 : __LINE__;
+    }
+
+    int ComWaitHandles(HWND)
+    {
+        if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return __LINE__;
+        struct Events
+        {
+            HANDLE handles[2]{CreateEventW(nullptr, FALSE, TRUE, nullptr), CreateEventW(nullptr, FALSE, FALSE, nullptr)};
+            ~Events()
+            {
+                for (HANDLE handle : handles) if (handle) CloseHandle(handle);
+                CoUninitialize();
+            }
+        } events;
+        if (!events.handles[0] || !events.handles[1]) return __LINE__;
+        DWORD index = 77;
+        if (CoWaitForMultipleHandles(COWAIT_WAITALL, 5, 2, events.handles, &index) != RPC_S_CALLPENDING ||
+            index != 77 || WaitForSingleObject(events.handles[0], 0) != WAIT_OBJECT_0 ||
+            !SetEvent(events.handles[0]) || !SetEvent(events.handles[1])) return __LINE__;
+        if (CoWaitForMultipleHandles(COWAIT_WAITALL, 100, 2, events.handles, &index) != S_OK || index != 0 ||
+            WaitForSingleObject(events.handles[0], 0) != WAIT_TIMEOUT ||
+            WaitForSingleObject(events.handles[1], 0) != WAIT_TIMEOUT) return __LINE__;
+        if (!SetEvent(events.handles[1]) ||
+            CoWaitForMultipleObjects(CWMO_DEFAULT, 100, 2, events.handles, &index) != S_OK || index != 1)
+            return __LINE__;
+        return 0;
+    }
+
+    int ComMessageFilterAndProxy(HWND)
+    {
+        struct Filter final : IMessageFilter
+        {
+            ULONG refs = 1;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) override
+            {
+                if (!result) return E_POINTER;
+                *result = nullptr;
+                if (iid != __uuidof(IUnknown) && iid != __uuidof(IMessageFilter)) return E_NOINTERFACE;
+                *result = static_cast<IMessageFilter*>(this);
+                AddRef();
+                return S_OK;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+            ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+            DWORD STDMETHODCALLTYPE HandleInComingCall(DWORD, HTASK, DWORD, LPINTERFACEINFO) override
+            { return SERVERCALL_ISHANDLED; }
+            DWORD STDMETHODCALLTYPE RetryRejectedCall(HTASK, DWORD, DWORD) override { return MAXDWORD; }
+            DWORD STDMETHODCALLTYPE MessagePending(HTASK, DWORD, DWORD) override { return PENDINGMSG_WAITDEFPROCESS; }
+        } filter;
+        if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return __LINE__;
+        struct Apartment
+        {
+            ~Apartment() { CoUninitialize(); }
+        } apartment;
+        IMessageFilter* original = nullptr;
+        if (CoRegisterMessageFilter(&filter, &original) != S_OK) return __LINE__;
+        const bool retained = filter.refs == 2;
+        IMessageFilter* replaced = nullptr;
+        const HRESULT restored = CoRegisterMessageFilter(original, &replaced);
+        const bool transferred = replaced == &filter && filter.refs == 2;
+        if (replaced) replaced->Release();
+        if (original) original->Release();
+        if (restored != S_OK || !retained || !transferred || filter.refs != 1) return __LINE__;
+
+        IID iid{};
+        CLSID first{}, second{}, actual{};
+        if (FAILED(CoCreateGuid(&iid)) || FAILED(CoCreateGuid(&first)) || FAILED(CoCreateGuid(&second)) ||
+            CoGetPSClsid(iid, &actual) != REGDB_E_IIDNOTREG ||
+            CoRegisterPSClsid(iid, first) != S_OK || CoGetPSClsid(iid, &actual) != S_OK || !IsEqualGUID(first, actual) ||
+            CoRegisterPSClsid(iid, second) != S_OK || CoGetPSClsid(iid, &actual) != S_OK || !IsEqualGUID(second, actual))
+            return __LINE__;
+        return CoGetTreatAsClass(first, &actual) == S_FALSE && IsEqualGUID(first, actual) ? 0 : __LINE__;
+    }
+
+    int ComFilePersistence(HWND)
+    {
+        struct PersistentObject final : IClassFactory, IPersistFile
+        {
+            ULONG refs = 1;
+            const wchar_t* path = nullptr;
+            HRESULT loadResult = S_OK;
+            unsigned loads = 0;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) override
+            {
+                if (!result) return E_POINTER;
+                *result = nullptr;
+                if (iid == __uuidof(IUnknown) || iid == __uuidof(IClassFactory)) *result = static_cast<IClassFactory*>(this);
+                else if (iid == __uuidof(IPersistFile)) *result = static_cast<IPersistFile*>(this);
+                else return E_NOINTERFACE;
+                AddRef();
+                return S_OK;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+            ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+            HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown* outer, REFIID iid, void** result) override
+            { return outer ? CLASS_E_NOAGGREGATION : QueryInterface(iid, result); }
+            HRESULT STDMETHODCALLTYPE LockServer(BOOL) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE GetClassID(CLSID*) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE IsDirty() override { return S_FALSE; }
+            HRESULT STDMETHODCALLTYPE Load(LPCOLESTR filename, DWORD mode) override
+            {
+                ++loads;
+                return filename && mode == (STGM_READ | STGM_SHARE_DENY_WRITE) && std::wcscmp(filename, path) == 0
+                    ? loadResult : E_INVALIDARG;
+            }
+            HRESULT STDMETHODCALLTYPE Save(LPCOLESTR, BOOL) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SaveCompleted(LPCOLESTR) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetCurFile(LPOLESTR*) override { return E_NOTIMPL; }
+        } object;
+        if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return __LINE__;
+        struct Resources
+        {
+            wchar_t path[MAX_PATH]{};
+            DWORD cookie = 0;
+            ~Resources()
+            {
+                if (cookie) CoRevokeClassObject(cookie);
+                if (*path) DeleteFileW(path);
+                CoUninitialize();
+            }
+        } resources;
+        wchar_t directory[MAX_PATH]{};
+        const DWORD length = GetTempPathW(ARRAYSIZE(directory), directory);
+        CLSID clsid{};
+        if (!length || length >= ARRAYSIZE(directory) || !GetTempFileNameW(directory, L"ole", 0, resources.path) ||
+            FAILED(CoCreateGuid(&clsid))) return __LINE__;
+        object.path = resources.path;
+        IStorage* storage = nullptr;
+        if (FAILED(StgCreateDocfile(resources.path, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0,
+            &storage))) return __LINE__;
+        HRESULT stored = WriteClassStg(storage, clsid);
+        if (SUCCEEDED(stored)) stored = storage->Commit(STGC_DEFAULT);
+        storage->Release();
+        CLSID found{};
+        if (FAILED(stored) || GetClassFile(resources.path, &found) != S_OK || !IsEqualCLSID(clsid, found) ||
+            CoRegisterClassObject(clsid, static_cast<IClassFactory*>(&object), CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE,
+                &resources.cookie) != S_OK) return __LINE__;
+
+        constexpr DWORD loadMode = STGM_READ | STGM_SHARE_DENY_WRITE;
+        const IID persist = __uuidof(IPersistFile);
+        const IID unavailable = __uuidof(IStream);
+        MULTI_QI results[]{{&persist, nullptr, S_OK}, {&unavailable, nullptr, S_OK}};
+        HRESULT activated = CoGetInstanceFromFile(nullptr, nullptr, nullptr, CLSCTX_INPROC_SERVER, loadMode,
+            resources.path, ARRAYSIZE(results), results);
+        const bool partial = activated == CO_S_NOTALLINTERFACES && results[0].hr == S_OK && results[0].pItf &&
+            results[1].hr == E_NOINTERFACE && !results[1].pItf && object.loads == 1;
+        for (auto& result : results)
+        {
+            if (result.pItf) result.pItf->Release();
+            result.pItf = nullptr;
+        }
+        if (!partial) return __LINE__;
+        object.loadResult = STG_E_ACCESSDENIED;
+        activated = CoGetInstanceFromFile(nullptr, &clsid, nullptr, CLSCTX_INPROC_SERVER, loadMode,
+            resources.path, ARRAYSIZE(results), results);
+        const bool failedLoad = activated == STG_E_ACCESSDENIED && object.loads == 2 &&
+            results[0].hr == STG_E_ACCESSDENIED && results[1].hr == STG_E_ACCESSDENIED &&
+            !results[0].pItf && !results[1].pItf;
+        for (auto& result : results) if (result.pItf) result.pItf->Release();
+        return failedLoad ? 0 : __LINE__;
+    }
+
+    int ComFileTypeSignature(HWND)
+    {
+        struct Resources
+        {
+            wchar_t path[MAX_PATH]{};
+            std::wstring keyPath;
+            HKEY key = nullptr;
+            bool created = false;
+            ~Resources()
+            {
+                if (key) RegCloseKey(key);
+                if (created) RegDeleteTreeW(HKEY_CURRENT_USER, keyPath.c_str());
+                if (*path) DeleteFileW(path);
+            }
+        } resources;
+        wchar_t directory[MAX_PATH]{};
+        const DWORD length = GetTempPathW(ARRAYSIZE(directory), directory);
+        CLSID clsid{};
+        wchar_t guid[39]{};
+        if (!length || length >= ARRAYSIZE(directory) || !GetTempFileNameW(directory, L"sig", 0, resources.path) ||
+            FAILED(CoCreateGuid(&clsid)) || !StringFromGUID2(clsid, guid, ARRAYSIZE(guid))) return __LINE__;
+        resources.keyPath = std::wstring(L"Software\\Classes\\FileType\\") + guid;
+        DWORD disposition = 0;
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, resources.keyPath.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
+            KEY_WRITE, nullptr, &resources.key, &disposition) != ERROR_SUCCESS || disposition != REG_CREATED_NEW_KEY)
+            return __LINE__;
+        resources.created = true;
+
+        constexpr wchar_t header[] = L"0, 4, , ABCD1234";
+        if (RegSetValueExW(resources.key, L"0", 0, REG_SZ, reinterpret_cast<const BYTE*>(header),
+            sizeof(header)) != ERROR_SUCCESS) return __LINE__;
+        constexpr wchar_t trailer[] = L"-0x4, 0x4, F0FF0FF0, C0AF0290";
+        HKEY trailerKey = nullptr;
+        if (RegCreateKeyExW(resources.key, L"1", 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_SET_VALUE,
+            nullptr, &trailerKey, nullptr) != ERROR_SUCCESS) return __LINE__;
+        const LSTATUS set = RegSetValueExW(trailerKey, nullptr, 0, REG_SZ,
+            reinterpret_cast<const BYTE*>(trailer), sizeof(trailer));
+        RegCloseKey(trailerKey);
+        if (set != ERROR_SUCCESS) return __LINE__;
+
+        BYTE sample[]{0xab, 0xcd, 0x12, 0x34, 0xc5, 0xaf, 0x22, 0x98};
+        for (bool matches : {true, false})
+        {
+            if (!matches) sample[7] = 0xb8;
+            const HANDLE file = CreateFileW(resources.path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (file == INVALID_HANDLE_VALUE) return __LINE__;
+            DWORD written = 0;
+            const BOOL saved = WriteFile(file, sample, sizeof(sample), &written, nullptr);
+            CloseHandle(file);
+            if (!saved || written != sizeof(sample)) return __LINE__;
+            CLSID actual{};
+            const HRESULT found = GetClassFile(resources.path, &actual);
+            if ((found == S_OK && IsEqualCLSID(clsid, actual)) != matches) return __LINE__;
+        }
+        return 0;
+    }
+
+    DWORD WINAPI ReadComThreadId(void*)
+    {
+        const DWORD first = CoGetCurrentProcess();
+        return first == CoGetCurrentProcess() ? first : 0;
+    }
+
+    int ComTaskMemory(HWND)
+    {
+        struct TaskMemory
+        {
+            IMalloc* allocator = nullptr;
+            void* memory = nullptr;
+            ~TaskMemory()
+            {
+                CoTaskMemFree(memory);
+                if (allocator) allocator->Release();
+            }
+        } task;
+        if (CoGetMalloc(0, &task.allocator) != E_INVALIDARG || task.allocator ||
+            CoGetMalloc(1, &task.allocator) != S_OK || !task.allocator) return __LINE__;
+        IUnknown* identity = nullptr;
+        if (task.allocator->QueryInterface(__uuidof(IUnknown), reinterpret_cast<void**>(&identity)) != S_OK)
+            return __LINE__;
+        const bool same = identity == task.allocator;
+        identity->Release();
+        if (!same || task.allocator->GetSize(nullptr) != static_cast<SIZE_T>(-1)) return __LINE__;
+
+        task.memory = CoTaskMemAlloc(19);
+        if (!task.memory) return __LINE__;
+        const SIZE_T initialSize = task.allocator->GetSize(task.memory);
+        if (initialSize < 19 || initialSize == static_cast<SIZE_T>(-1)) return __LINE__;
+        static_cast<BYTE*>(task.memory)[0] = 0x5a;
+        void* resized = task.allocator->Realloc(task.memory, 63);
+        if (!resized) return __LINE__;
+        task.memory = resized;
+        const SIZE_T bytes = task.allocator->GetSize(task.memory);
+        const int provenance = task.allocator->DidAlloc(task.memory);
+        if (bytes < 63 || bytes == static_cast<SIZE_T>(-1) || (provenance != 1 && provenance != -1) ||
+            static_cast<BYTE*>(task.memory)[0] != 0x5a) return __LINE__;
+        task.allocator->Free(task.memory);
+        task.memory = task.allocator->Alloc(1);
+        if (!task.memory) return __LINE__;
+        resized = CoTaskMemRealloc(task.memory, 32);
+        if (!resized) return __LINE__;
+        task.memory = resized;
+
+        FILETIME time{};
+        if (CoFileTimeNow(&time) != S_OK || !time.dwHighDateTime) return __LINE__;
+        const DWORD current = CoGetCurrentProcess();
+        if (!current) return __LINE__;
+        const HANDLE worker = CreateThread(nullptr, 0, ReadComThreadId, nullptr, 0, nullptr);
+        if (!worker) return __LINE__;
+        DWORD other = 0;
+        const bool separate = WaitForSingleObject(worker, 5000) == WAIT_OBJECT_0 &&
+            GetExitCodeThread(worker, &other) && other && other != current && CoGetCurrentProcess() == current;
+        CloseHandle(worker);
+        return separate ? 0 : __LINE__;
+    }
+
+    DWORD WINAPI CheckComInitializeSpies(void*)
+    {
+        struct Spy final : IInitializeSpy
+        {
+            ULONG refs = 1;
+            bool replaceSuccess = false;
+            DWORD preRefs = MAXDWORD;
+            DWORD postRefs = MAXDWORD;
+            DWORD preUnRefs = MAXDWORD;
+            DWORD postUnRefs = MAXDWORD;
+            DWORD calls = 0;
+            HRESULT observed = E_FAIL;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** result) override
+            {
+                if (!result) return E_POINTER;
+                *result = nullptr;
+                if (iid != __uuidof(IUnknown) && iid != __uuidof(IInitializeSpy)) return E_NOINTERFACE;
+                *result = static_cast<IInitializeSpy*>(this);
+                AddRef();
+                return S_OK;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+            ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+            HRESULT STDMETHODCALLTYPE PreInitialize(DWORD, DWORD count) override
+            { preRefs = count; ++calls; return E_FAIL; }
+            HRESULT STDMETHODCALLTYPE PostInitialize(HRESULT status, DWORD, DWORD count) override
+            {
+                observed = status;
+                postRefs = count;
+                ++calls;
+                return replaceSuccess && status == S_OK ? S_FALSE : status;
+            }
+            HRESULT STDMETHODCALLTYPE PreUninitialize(DWORD count) override
+            { preUnRefs = count; ++calls; return S_OK; }
+            HRESULT STDMETHODCALLTYPE PostUninitialize(DWORD count) override
+            { postUnRefs = count; ++calls; return S_OK; }
+        } earlier, later;
+        later.replaceSuccess = true;
+        struct Registration
+        {
+            ULARGE_INTEGER cookie{};
+            bool valid = false;
+            ~Registration() { if (valid) CoRevokeInitializeSpy(cookie); }
+        } first, second;
+        if (CoRegisterInitializeSpy(&earlier, &first.cookie) != S_OK) return __LINE__;
+        first.valid = true;
+        if (CoRegisterInitializeSpy(&later, &second.cookie) != S_OK) return __LINE__;
+        second.valid = true;
+        if (first.cookie.QuadPart == second.cookie.QuadPart || earlier.refs != 2 || later.refs != 2) return __LINE__;
+
+        const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        const bool chain = initialized == S_FALSE && later.observed == S_OK && earlier.observed == S_FALSE &&
+            later.preRefs == 0 && earlier.preRefs == 0 && later.postRefs == 1 && earlier.postRefs == 1;
+        const HRESULT changed = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        const bool conflict = changed == RPC_E_CHANGED_MODE && later.observed == RPC_E_CHANGED_MODE &&
+            earlier.observed == RPC_E_CHANGED_MODE && earlier.preRefs == 1 && earlier.postRefs == 1;
+        if (SUCCEEDED(changed)) CoUninitialize();
+        if (SUCCEEDED(initialized)) CoUninitialize();
+        if (!chain || !conflict || earlier.preUnRefs != 1 || earlier.postUnRefs != 0 || earlier.calls != 6 || later.calls != 6)
+            return __LINE__;
+
+        if (CoRevokeInitializeSpy(second.cookie) != S_OK) return __LINE__;
+        second.valid = false;
+        if (CoRevokeInitializeSpy(second.cookie) != E_INVALIDARG || later.refs != 1 ||
+            CoRevokeInitializeSpy(first.cookie) != S_OK) return __LINE__;
+        first.valid = false;
+        return earlier.refs == 1 ? 0 : __LINE__;
+    }
+
+    int ComInitializeSpies(HWND)
+    {
+        const HANDLE worker = CreateThread(nullptr, 0, CheckComInitializeSpies, nullptr, 0, nullptr);
+        if (!worker) return __LINE__;
+        DWORD result = 0;
+        const bool completed = WaitForSingleObject(worker, 5000) == WAIT_OBJECT_0 && GetExitCodeThread(worker, &result);
+        CloseHandle(worker);
+        return completed ? static_cast<int>(result) : __LINE__;
+    }
+
     int Stream(HWND)
     {
         const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -293,6 +1053,312 @@ namespace
         }
         CoUninitialize();
         return FAILED(result) ? result : 0;
+    }
+
+    int GlobalMemoryStream(HWND)
+    {
+        struct Memory
+        {
+            HGLOBAL handle = nullptr;
+            ~Memory() { if (handle) GlobalFree(handle); }
+        } memory{GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, 4)};
+        if (!memory.handle) return __LINE__;
+        const auto resized = GlobalReAlloc(memory.handle, 16, GMEM_MOVEABLE | GMEM_ZEROINIT);
+        if (!resized) return __LINE__;
+        memory.handle = resized;
+        auto* bytes = static_cast<BYTE*>(GlobalLock(memory.handle));
+        if (!bytes) return __LINE__;
+        const auto* secondLock = static_cast<const BYTE*>(GlobalLock(memory.handle));
+        const bool zeroed = bytes[0] == 0 && bytes[15] == 0;
+        bytes[0] = 'A';
+        const bool firstUnlock = secondLock && GlobalUnlock(memory.handle);
+        const bool finalUnlock = !GlobalUnlock(memory.handle) && GetLastError() == ERROR_SUCCESS;
+        if (secondLock != bytes || !zeroed || !firstUnlock || !finalUnlock) return __LINE__;
+
+        struct StreamRef
+        {
+            IStream* value = nullptr;
+            ~StreamRef() { if (value) value->Release(); }
+        } source, clone;
+        if (FAILED(CreateStreamOnHGlobal(memory.handle, FALSE, &source.value)) ||
+            FAILED(source.value->Clone(&clone.value))) return __LINE__;
+        LARGE_INTEGER position{};
+        position.QuadPart = 32;
+        ULONG written = 0;
+        const char sample = 'B';
+        if (FAILED(clone.value->Seek(position, STREAM_SEEK_SET, nullptr)) ||
+            FAILED(clone.value->Write(&sample, 1, &written)) || written != 1) return __LINE__;
+        HGLOBAL backing = nullptr;
+        if (FAILED(GetHGlobalFromStream(source.value, &backing)) || !backing) return __LINE__;
+        memory.handle = backing;
+        HGLOBAL cloneBacking = nullptr;
+        char initial = 0;
+        ULONG read = 0;
+        if (FAILED(GetHGlobalFromStream(clone.value, &cloneBacking)) || backing != cloneBacking ||
+            FAILED(source.value->Read(&initial, 1, &read)) || read != 1 || initial != 'A') return __LINE__;
+        const auto* contents = static_cast<const char*>(GlobalLock(backing));
+        if (!contents) return __LINE__;
+        const bool correct = GlobalSize(backing) >= 33 && contents[32] == sample;
+        GlobalUnlock(backing);
+        return correct ? 0 : __LINE__;
+    }
+
+    int ShellFileStream(HWND)
+    {
+        struct File
+        {
+            wchar_t path[MAX_PATH]{};
+            IStream* stream = nullptr;
+            void Close() { if (stream) stream->Release(); stream = nullptr; }
+            ~File() { Close(); if (*path) DeleteFileW(path); }
+        } file;
+        wchar_t temporary[MAX_PATH]{};
+        const DWORD length = GetTempPathW(ARRAYSIZE(temporary), temporary);
+        if (!length || length >= ARRAYSIZE(temporary) ||
+            !GetTempFileNameW(temporary, L"shs", 0, file.path) || !DeleteFileW(file.path))
+            return __LINE__;
+
+        constexpr DWORD exclusive = STGM_READWRITE | STGM_SHARE_EXCLUSIVE;
+        if (SHCreateStreamOnFileW(file.path, exclusive, &file.stream) != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) ||
+            FAILED(SHCreateStreamOnFileEx(file.path, exclusive, FILE_ATTRIBUTE_NORMAL, TRUE, nullptr, &file.stream)))
+            return __LINE__;
+        const HANDLE peer = CreateFileW(file.path, GENERIC_READ,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (peer != INVALID_HANDLE_VALUE) { CloseHandle(peer); return __LINE__; }
+        if (GetLastError() != ERROR_SHARING_VIOLATION) return __LINE__;
+
+        const char sample[] = "shell";
+        ULONG count = 0;
+        ULARGE_INTEGER start{}, region{};
+        region.QuadPart = 1;
+        if (FAILED(file.stream->Write(sample, sizeof(sample), &count)) || count != sizeof(sample) ||
+            FAILED(file.stream->Commit(STGC_DEFAULT)) ||
+            FAILED(file.stream->LockRegion(start, region, LOCK_EXCLUSIVE)) ||
+            FAILED(file.stream->UnlockRegion(start, region, LOCK_EXCLUSIVE)))
+            return __LINE__;
+        STATSTG stat{};
+        if (FAILED(file.stream->Stat(&stat, STATFLAG_DEFAULT))) return __LINE__;
+        const bool metadata = stat.pwcsName && _wcsicmp(stat.pwcsName, file.path) == 0 &&
+            stat.type == STGTY_STREAM && stat.cbSize.QuadPart == sizeof(sample) && stat.grfMode == exclusive;
+        CoTaskMemFree(stat.pwcsName);
+        if (!metadata) return __LINE__;
+        IStream* clone = nullptr;
+        const HRESULT cloned = file.stream->Clone(&clone);
+        if (clone) clone->Release();
+        if (cloned != E_NOTIMPL) return __LINE__;
+        file.Close();
+
+        if (SHCreateStreamOnFileEx(file.path, exclusive, 0, TRUE, nullptr, &file.stream) !=
+                HRESULT_FROM_WIN32(ERROR_FILE_EXISTS) ||
+            FAILED(SHCreateStreamOnFileW(file.path, STGM_READ | STGM_SHARE_DENY_WRITE, &file.stream)))
+            return __LINE__;
+        char readback[sizeof(sample)]{};
+        if (FAILED(file.stream->Read(readback, sizeof(readback), &count)) || count != sizeof(readback) ||
+            std::memcmp(sample, readback, sizeof(sample)) ||
+            file.stream->Write(sample, sizeof(sample), nullptr) != STG_E_ACCESSDENIED)
+            return __LINE__;
+        file.Close();
+
+        if (FAILED(SHCreateStreamOnFileW(file.path, exclusive | STGM_CREATE, &file.stream)) ||
+            FAILED(file.stream->Stat(&stat, STATFLAG_NONAME)) || stat.pwcsName || stat.cbSize.QuadPart)
+            return __LINE__;
+        return 0;
+    }
+
+    int CompoundStorage(HWND)
+    {
+        struct TempFile
+        {
+            wchar_t path[MAX_PATH]{};
+            ~TempFile() { if (*path) DeleteFileW(path); }
+        } file;
+        wchar_t directory[MAX_PATH]{};
+        const DWORD length = GetTempPathW(ARRAYSIZE(directory), directory);
+        if (!length || length >= ARRAYSIZE(directory) ||
+            !GetTempFileNameW(directory, L"stg", 0, file.path) || StgIsStorageFile(file.path) != S_FALSE)
+            return __LINE__;
+
+        struct Storage
+        {
+            IStorage* document = nullptr;
+            ILockBytes* bytes = nullptr;
+            void Close() { if (document) document->Release(); document = nullptr; }
+            ~Storage() { Close(); if (bytes) bytes->Release(); }
+        } disk, memory;
+        constexpr DWORD exclusive = STGM_READWRITE | STGM_SHARE_EXCLUSIVE;
+        if (StgCreateDocfile(file.path, exclusive, 0, &disk.document) != STG_E_FILEALREADYEXISTS ||
+            FAILED(StgCreateDocfile(file.path, exclusive | STGM_CREATE, 0, &disk.document)) ||
+            FAILED(CreateILockBytesOnHGlobal(nullptr, TRUE, &memory.bytes)) ||
+            FAILED(StgCreateDocfileOnILockBytes(memory.bytes, exclusive | STGM_CREATE, 0, &memory.document)))
+            return __LINE__;
+
+        constexpr char payload[] = "compound storage";
+        const CLSID expectedClass{0x845dd3cc, 0x3ba2, 0x466b, {0x89, 0x59, 0x07, 0xee, 0x91, 0x6f, 0xb9, 0x20}};
+        for (Storage* backing : {&disk, &memory})
+        {
+            IStream* stream = nullptr;
+            if (FAILED(WriteClassStg(backing->document, expectedClass)) ||
+                FAILED(backing->document->CreateStream(L"Contents", STGM_CREATE | STGM_WRITE | STGM_SHARE_EXCLUSIVE,
+                    0, 0, &stream))) return __LINE__;
+            ULONG written = 0;
+            const HRESULT write = stream->Write(payload, sizeof(payload), &written);
+            stream->Release();
+            if (FAILED(write) || written != sizeof(payload) || FAILED(backing->document->Commit(STGC_DEFAULT)))
+                return __LINE__;
+            backing->Close();
+        }
+
+        constexpr DWORD readMode = STGM_READ | STGM_SHARE_DENY_WRITE;
+        HGLOBAL handle = nullptr;
+        if (StgIsStorageFile(file.path) != S_OK || StgIsStorageILockBytes(memory.bytes) != S_OK ||
+            FAILED(GetHGlobalFromILockBytes(memory.bytes, &handle)) || !handle || !GlobalSize(handle) ||
+            FAILED(StgOpenStorage(file.path, nullptr, readMode, nullptr, 0, &disk.document)) ||
+            FAILED(StgOpenStorageOnILockBytes(memory.bytes, nullptr, readMode, nullptr, 0, &memory.document)))
+            return __LINE__;
+        for (Storage* backing : {&disk, &memory})
+        {
+            CLSID actualClass{};
+            IStream* stream = nullptr;
+            if (FAILED(ReadClassStg(backing->document, &actualClass)) || !IsEqualCLSID(actualClass, expectedClass) ||
+                FAILED(backing->document->OpenStream(L"Contents", nullptr, STGM_READ | STGM_SHARE_EXCLUSIVE,
+                    0, &stream))) return __LINE__;
+            char readback[sizeof(payload)]{};
+            ULONG read = 0;
+            const HRESULT result = stream->Read(readback, sizeof(readback), &read);
+            stream->Release();
+            if (FAILED(result) || read != sizeof(payload) || std::memcmp(readback, payload, sizeof(payload)))
+                return __LINE__;
+        }
+        return 0;
+    }
+
+    int CompoundProperties(HWND)
+    {
+        struct State
+        {
+            wchar_t path[MAX_PATH]{};
+            IPropertySetStorage* sets = nullptr;
+            IPropertyStorage* property = nullptr;
+            void Close()
+            {
+                if (property) property->Release();
+                if (sets) sets->Release();
+                property = nullptr;
+                sets = nullptr;
+            }
+            ~State() { Close(); if (*path) DeleteFileW(path); }
+        } state;
+        wchar_t directory[MAX_PATH]{};
+        const DWORD length = GetTempPathW(ARRAYSIZE(directory), directory);
+        if (!length || length >= ARRAYSIZE(directory) || !GetTempFileNameW(directory, L"prp", 0, state.path))
+            return __LINE__;
+
+        constexpr DWORD create = STGM_CREATE | STGM_SHARE_EXCLUSIVE | STGM_READWRITE;
+        constexpr DWORD read = STGM_READ | STGM_SHARE_EXCLUSIVE;
+        const FMTID format{0x7d27961f, 0xc302, 0x476b, {0x97, 0xa9, 0x91, 0x86, 0x23, 0xde, 0x7b, 0xe1}};
+        wchar_t streamName[CCH_MAX_PROPSTG_NAME + 1]{};
+        FMTID parsed{};
+        if (FAILED(FmtIdToPropStgName(&format, streamName)) ||
+            FAILED(PropStgNameToFmtId(streamName, &parsed)) || !IsEqualGUID(format, parsed)) return __LINE__;
+
+        void* object = nullptr;
+        STGOPTIONS options{};
+        options.usVersion = 1;
+        options.ulSectorSize = 512;
+        if (FAILED(StgCreateStorageEx(state.path, create, STGFMT_DOCFILE, 0, &options, nullptr,
+            __uuidof(IPropertySetStorage), &object))) return __LINE__;
+        state.sets = static_cast<IPropertySetStorage*>(object);
+        if (FAILED(state.sets->Create(format, nullptr, PROPSETFLAG_DEFAULT, create, &state.property))) return __LINE__;
+        PROPSPEC spec{};
+        spec.ulKind = PRSPEC_PROPID;
+        spec.propid = PID_FIRST_USABLE;
+        wchar_t sample[] = L"Persistent property";
+        PROPVARIANT input{};
+        input.vt = VT_LPWSTR;
+        input.pwszVal = sample;
+        if (FAILED(state.property->WriteMultiple(1, &spec, &input, PID_FIRST_USABLE)) ||
+            FAILED(state.property->Commit(STGC_DEFAULT))) return __LINE__;
+        state.Close();
+
+        options.ulSectorSize = 0;
+        object = nullptr;
+        if (FAILED(StgOpenStorageEx(state.path, read, STGFMT_DOCFILE, 0, &options, nullptr,
+            __uuidof(IPropertySetStorage), &object))) return __LINE__;
+        state.sets = static_cast<IPropertySetStorage*>(object);
+        if (options.ulSectorSize != 0 || FAILED(state.sets->Open(format, read, &state.property))) return __LINE__;
+        PROPVARIANT output{}, copy{};
+        const HRESULT loaded = state.property->ReadMultiple(1, &spec, &output);
+        const HRESULT copied = SUCCEEDED(loaded) ? PropVariantCopy(&copy, &output) : loaded;
+        const HRESULT cleared = PropVariantClear(&output);
+        const bool matches = loaded == S_OK && copied == S_OK && cleared == S_OK && copy.vt == VT_LPWSTR &&
+            copy.pwszVal && std::wcscmp(copy.pwszVal, sample) == 0;
+        const HRESULT freed = FreePropVariantArray(1, &copy);
+        if (!matches || FAILED(freed)) return __LINE__;
+        state.Close();
+
+        object = nullptr;
+        if (FAILED(StgOpenStorageEx(state.path, read, STGFMT_DOCFILE, 0, &options, nullptr,
+            __uuidof(IStorage), &object))) return __LINE__;
+        static_cast<IStorage*>(object)->Release();
+        if (options.ulSectorSize != 512) return __LINE__;
+
+
+        IStorage* temporary = nullptr;
+        if (FAILED(StgCreateDocfile(nullptr, create | STGM_DELETEONRELEASE, 0, &temporary))) return __LINE__;
+        temporary->Release();
+        return 0;
+    }
+
+    int ProcessMemoryHandles(HWND)
+    {
+        struct Resources
+        {
+            HANDLE process = nullptr;
+            HANDLE limited = nullptr;
+            BYTE* base = nullptr;
+            ~Resources()
+            {
+                if (base) VirtualFree(base, 0, MEM_RELEASE);
+                if (limited) CloseHandle(limited);
+                if (process) CloseHandle(process);
+            }
+        } resources;
+        const DWORD pid = GetCurrentProcessId();
+        resources.process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_OPERATION | PROCESS_VM_READ, FALSE, pid);
+        resources.limited = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!resources.process || !resources.limited) return __LINE__;
+        SYSTEM_INFO system{};
+        GetSystemInfo(&system);
+        const SIZE_T page = system.dwPageSize;
+        resources.base = static_cast<BYTE*>(VirtualAllocEx(resources.process, nullptr, 2 * page,
+            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!resources.base) return __LINE__;
+
+        MEMORY_BASIC_INFORMATION info{};
+        if (VirtualQueryEx(resources.limited, resources.base, &info, sizeof(info)) != sizeof(info) ||
+            info.AllocationBase != resources.base || info.State != MEM_COMMIT || info.Protect != PAGE_READWRITE ||
+            VirtualQueryEx(resources.process, resources.base, &info, sizeof(info) - 1) != 0 ||
+            GetLastError() != ERROR_BAD_LENGTH) return __LINE__;
+        void* rejected = VirtualAllocEx(resources.limited, nullptr, page, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+        if (rejected) { VirtualFree(rejected, 0, MEM_RELEASE); return __LINE__; }
+        if (GetLastError() != ERROR_ACCESS_DENIED) return __LINE__;
+
+        resources.base[page - 1] = 0x5a;
+        BYTE readback[2]{};
+        SIZE_T read = 9;
+        if (ReadProcessMemory(resources.limited, resources.base + page - 1, readback, 1, &read) ||
+            GetLastError() != ERROR_ACCESS_DENIED || read != 0 ||
+            !ReadProcessMemory(resources.process, resources.base + page - 1, readback, 1, &read) ||
+            read != 1 || readback[0] != 0x5a) return __LINE__;
+        DWORD previous = 0;
+        if (!VirtualProtectEx(resources.process, resources.base + page, page, PAGE_NOACCESS, &previous) ||
+            previous != PAGE_READWRITE ||
+            ReadProcessMemory(resources.process, resources.base + page - 1, readback, sizeof(readback), &read) ||
+            GetLastError() != ERROR_PARTIAL_COPY || read != 0 ||
+            !FlushInstructionCache(resources.process, resources.base, page) ||
+            !VirtualFreeEx(resources.process, resources.base, 0, MEM_RELEASE)) return __LINE__;
+        resources.base = nullptr;
+        return 0;
     }
 
     int VirtualMemory(HWND)
@@ -461,6 +1527,93 @@ namespace
             std::wcscmp(nativeDirectory, win32Directory) == 0 ? 0 : __LINE__;
     }
 
+    int PrivateProfileContracts(HWND)
+    {
+        struct ScratchProfile
+        {
+            wchar_t path[MAX_PATH]{};
+            ~ScratchProfile() { if (path[0]) DeleteFileW(path); }
+        } profile;
+        wchar_t temp[MAX_PATH]{};
+        const DWORD length = GetTempPathW(ARRAYSIZE(temp), temp);
+        if (!length || length >= ARRAYSIZE(temp) || !GetTempFileNameW(temp, L"ini", 0, profile.path))
+            return __LINE__;
+        if (!WritePrivateProfileStringW(L"Sample", L"Name", L"old", profile.path) ||
+            !WritePrivateProfileStringW(L" sample ", L" NAME ", L"\"updated\"", profile.path))
+            return __LINE__;
+
+        wchar_t value[32]{};
+        if (GetPrivateProfileStringW(L" SAMPLE ", L" name ", L"", value, ARRAYSIZE(value), profile.path) != 7 ||
+            std::wcscmp(value, L"updated") != 0) return __LINE__;
+        if (GetPrivateProfileStringW(L"Sample", nullptr, L"", value, ARRAYSIZE(value), profile.path) != 5 ||
+            std::wcscmp(value, L"Name") != 0 || value[5] != L'\0') return __LINE__;
+        if (GetPrivateProfileStringW(L"Sample", nullptr, L"", value, 3, profile.path) != 1 ||
+            value[0] != L'N' || value[1] != L'\0' || value[2] != L'\0' ||
+            GetLastError() != ERROR_MORE_DATA) return __LINE__;
+        if (GetPrivateProfileStringW(L"Missing", nullptr, L"fallback  ", value, ARRAYSIZE(value), profile.path) != 8 ||
+            std::wcscmp(value, L"fallback") != 0 || GetLastError() != ERROR_FILE_NOT_FOUND) return __LINE__;
+        if (!DeleteFileW(profile.path) ||
+            GetPrivateProfileStringW(nullptr, nullptr, L"fallback  ", value, ARRAYSIZE(value), profile.path) != 8 ||
+            std::wcscmp(value, L"fallback") != 0 || GetLastError() != ERROR_FILE_NOT_FOUND) return __LINE__;
+        profile.path[0] = L'\0';
+        return 0;
+    }
+
+    int TemporaryPathPolicy(HWND)
+    {
+        struct SavedVariable
+        {
+            LPCWSTR name;
+            wchar_t value[MAX_PATH + 1]{};
+            bool captured = false;
+            bool exists = false;
+
+            bool Save()
+            {
+                SetLastError(ERROR_SUCCESS);
+                const DWORD length = GetEnvironmentVariableW(name, value, ARRAYSIZE(value));
+                captured = length < ARRAYSIZE(value);
+                exists = length != 0 || GetLastError() != ERROR_ENVVAR_NOT_FOUND;
+                return captured;
+            }
+
+            ~SavedVariable()
+            {
+                if (captured) SetEnvironmentVariableW(name, exists ? value : nullptr);
+            }
+        } tmp{L"TMP"}, temp{L"TEMP"}, profile{L"USERPROFILE"};
+        if (!tmp.Save() || !temp.Save() || !profile.Save()) return Validation::Skip;
+
+        const auto expect = [](LPCWSTR value)
+        {
+            wchar_t buffer[MAX_PATH + 1]{};
+            const DWORD length = GetTempPathW(ARRAYSIZE(buffer), buffer);
+            return length == std::wcslen(value) && std::wcscmp(buffer, value) == 0 &&
+                GetTempPathW(0, nullptr) == length + 1;
+        };
+        wchar_t windows[MAX_PATH + 1]{}, candidate[MAX_PATH + 1]{};
+        const UINT count = GetWindowsDirectoryW(windows, ARRAYSIZE(windows));
+        if (!count || count >= MAX_PATH) return __LINE__;
+        const std::wstring base = std::wstring(windows) + (windows[count - 1] == L'\\' ? L"" : L"\\");
+        const auto missing = base + L"Win32Bridge-Validation-Missing";
+        const auto profilePath = base + L"Win32Bridge-Validation-Profile";
+        const DWORD candidateLength = GetFullPathNameW(L".\\validation-temp\\..\\validation-relative",
+            ARRAYSIZE(candidate), candidate, nullptr);
+        if (!candidateLength || candidateLength >= MAX_PATH) return Validation::Skip;
+        const auto relative = std::wstring(candidate) + L"\\";
+        if (!SetEnvironmentVariableW(tmp.name, L".\\validation-temp\\..\\validation-relative") ||
+            !SetEnvironmentVariableW(temp.name, missing.c_str()) ||
+            !SetEnvironmentVariableW(profile.name, profilePath.c_str()) || !expect(relative.c_str())) return __LINE__;
+        char ansi[MAX_PATH + 1]{};
+        const DWORD ansiLength = GetTempPathA(ARRAYSIZE(ansi), ansi);
+        if (!ansiLength || ansiLength >= ARRAYSIZE(ansi) || ansi[ansiLength - 1] != '\\' ||
+            GetTempPathA(0, nullptr) != ansiLength + 1) return __LINE__;
+        if (!SetEnvironmentVariableW(tmp.name, nullptr) || !expect((missing + L"\\").c_str()) ||
+            !SetEnvironmentVariableW(temp.name, nullptr) || !expect((profilePath + L"\\").c_str()) ||
+            !SetEnvironmentVariableW(profile.name, nullptr) || !expect(base.c_str())) return __LINE__;
+        return 0;
+    }
+
     int AnsiSystemPaths(HWND)
     {
         char system[MAX_PATH]{}, windows[MAX_PATH]{}, sharedWindows[MAX_PATH]{};
@@ -515,7 +1668,8 @@ namespace
         const DWORD finalLength = GetFinalPathNameByHandleA(file, path, ARRAYSIZE(path), 0);
         const DWORD needed = GetFinalPathNameByHandleA(file, nullptr, 0, 0);
         CloseHandle(file);
-        if (!finalLength || finalLength >= ARRAYSIZE(path) || needed != finalLength + 1)
+        if (!finalLength || finalLength >= ARRAYSIZE(path) || needed != finalLength ||
+            std::strncmp(path, "\\\\?\\", 4) != 0)
             return __LINE__;
 
         char root[] = {module[0], ':', '\\', '\0'};
@@ -523,6 +1677,71 @@ namespace
         DWORD serial = 0, maxComponent = 0, flags = 0;
         return GetVolumeInformationA(root, volume, ARRAYSIZE(volume), &serial, &maxComponent,
             &flags, fileSystem, ARRAYSIZE(fileSystem)) && fileSystem[0] && maxComponent ? 0 : __LINE__;
+    }
+
+    int FileApiEncoding(HWND)
+    {
+        struct ScratchFiles
+        {
+            BOOL originalMode = AreFileApisANSI();
+            wchar_t seed[MAX_PATH]{};
+            std::wstring path;
+
+            ~ScratchFiles()
+            {
+                if (originalMode) SetFileApisToANSI();
+                else SetFileApisToOEM();
+                if (!path.empty()) DeleteFileW(path.c_str());
+                if (seed[0]) DeleteFileW(seed);
+            }
+        } scratch;
+        wchar_t temp[MAX_PATH]{};
+        const DWORD tempSize = GetTempPathW(ARRAYSIZE(temp), temp);
+        if (!tempSize || tempSize >= ARRAYSIZE(temp) || !GetTempFileNameW(temp, L"oem", 0, scratch.seed))
+            return __LINE__;
+        const std::wstring path = std::wstring(scratch.seed) + L"-\u00e9.txt";
+        const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return __LINE__;
+        CloseHandle(file);
+        scratch.path = path;
+
+        SetFileApisToOEM();
+        if (AreFileApisANSI()) return __LINE__;
+        for (const UINT codePage : {CP_OEMCP, CP_ACP})
+        {
+            if (codePage == CP_ACP) SetFileApisToANSI();
+            if ((AreFileApisANSI() != FALSE) != (codePage == CP_ACP)) return __LINE__;
+            char encoded[MAX_PATH * 4]{};
+            wchar_t decoded[MAX_PATH]{};
+            if (!WideCharToMultiByte(codePage, 0, path.c_str(), -1, encoded, ARRAYSIZE(encoded), nullptr, nullptr) ||
+                !MultiByteToWideChar(codePage, 0, encoded, -1, decoded, ARRAYSIZE(decoded)) || path != decoded)
+                continue;
+            const HANDLE opened = CreateFileA(encoded, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+                nullptr, OPEN_EXISTING, 0, nullptr);
+            if (opened == INVALID_HANDLE_VALUE) return __LINE__;
+            CloseHandle(opened);
+            WIN32_FIND_DATAA found{};
+            const HANDLE search = FindFirstFileA(encoded, &found);
+            if (search == INVALID_HANDLE_VALUE) return __LINE__;
+            FindClose(search);
+            const auto nameOffset = path.find_last_of(L'\\') + 1;
+            char expectedName[MAX_PATH * 4]{};
+            if (!WideCharToMultiByte(codePage, 0, path.c_str() + nameOffset, -1,
+                    expectedName, ARRAYSIZE(expectedName), nullptr, nullptr) ||
+                std::strcmp(found.cFileName, expectedName) != 0) return __LINE__;
+
+            const DWORD required = GetLongPathNameA(encoded, nullptr, 0);
+            char untouched = 'x';
+            if (required < 2 || required > ARRAYSIZE(encoded) ||
+                GetLongPathNameA(encoded, &untouched, 1) != required || untouched != 'x' ||
+                GetLongPathNameA(encoded, encoded, ARRAYSIZE(encoded)) != required - 1)
+                return __LINE__;
+        }
+
+        wchar_t shortPath[MAX_PATH]{};
+        const DWORD length = GetShortPathNameW(path.c_str(), shortPath, ARRAYSIZE(shortPath));
+        return length && length < ARRAYSIZE(shortPath) &&
+            GetFileAttributesW(shortPath) != INVALID_FILE_ATTRIBUTES ? 0 : __LINE__;
     }
 
     int ComputerIdentity(HWND)
@@ -583,6 +1802,38 @@ namespace
         const auto length = GetFinalPathNameByHandleW(file.handle, guidPath, ARRAYSIZE(guidPath), 0x1);
         if (!length || length >= ARRAYSIZE(guidPath) ||
             _wcsnicmp(guidPath, volume, std::wcslen(volume)) != 0) return __LINE__;
+        if (mount[1] == L':' && mount[2] == L'\\' && mount[3] == 0)
+        {
+            const wchar_t drive[]{mount[0], L':', 0};
+            const char driveA[]{static_cast<char>(mount[0]), ':', 0};
+            wchar_t device[MAX_PATH]{}, ntPath[2 * MAX_PATH]{}, guidDevice[MAX_PATH]{};
+            wchar_t tooSmall[1]{};
+            char deviceA[MAX_PATH]{};
+            const DWORD size = QueryDosDeviceW(drive, device, ARRAYSIZE(device));
+            if (!size || size > ARRAYSIZE(device) || !*device ||
+                !QueryDosDeviceA(driveA, deviceA, ARRAYSIZE(deviceA)) ||
+                std::strncmp(deviceA, "\\Device\\", 8) != 0 ||
+                QueryDosDeviceW(drive, tooSmall, ARRAYSIZE(tooSmall)) || GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+                return __LINE__;
+            std::wstring guidName(volume + 4, std::wcslen(volume) - 5);
+            if (!QueryDosDeviceW(guidName.c_str(), guidDevice, ARRAYSIZE(guidDevice)) ||
+                std::wcscmp(device, guidDevice) != 0 ||
+                !GetFinalPathNameByHandleW(file.handle, ntPath, ARRAYSIZE(ntPath), 0x2) ||
+                std::wcsncmp(ntPath, device, std::wcslen(device)) != 0 ||
+                ntPath[std::wcslen(device)] != L'\\')
+                return __LINE__;
+            std::vector<wchar_t> devices(32768);
+            const DWORD listed = QueryDosDeviceW(nullptr, devices.data(), static_cast<DWORD>(devices.size()));
+            if (listed < 2 || listed > devices.size() || devices[listed - 1] || devices[listed - 2])
+                return __LINE__;
+            bool listedDrive = false, listedGuid = false;
+            for (const wchar_t* entry = devices.data(); *entry; entry += std::wcslen(entry) + 1)
+            {
+                listedDrive |= _wcsicmp(entry, drive) == 0;
+                listedGuid |= _wcsicmp(entry, guidName.c_str()) == 0;
+            }
+            if (!listedDrive || !listedGuid) return __LINE__;
+        }
         const HANDLE reopened = CreateFileW(guidPath, GENERIC_READ, FILE_SHARE_READ, nullptr,
             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (reopened == INVALID_HANDLE_VALUE) return __LINE__;
@@ -660,6 +1911,67 @@ namespace
         }
         const BOOL restored = SetCurrentDirectoryW(original);
         return restored && relative && driveRelative && rootRelative && native && extended && devices && found ? 0 : __LINE__;
+    }
+
+    DWORD WINAPI CheckErrorModeOnNewThread(void*)
+    {
+        return (GetErrorMode() & 0x8003) == 0x8001 && GetThreadErrorMode() == 0 ? 0 : __LINE__;
+    }
+
+    int ErrorModeContracts(HWND)
+    {
+        struct ModeScope
+        {
+            UINT process = GetErrorMode();
+            DWORD thread = GetThreadErrorMode();
+            ~ModeScope() { SetThreadErrorMode(thread, nullptr); SetErrorMode(process); }
+        } restore;
+        if (SetErrorMode(0x8001) != restore.process || (GetErrorMode() & 0x8003) != 0x8001) return __LINE__;
+        DWORD previous = 0;
+        if (!SetThreadErrorMode(0x8000, &previous) || previous != restore.thread) return __LINE__;
+        if (SetThreadErrorMode(4, nullptr) || GetLastError() != ERROR_INVALID_PARAMETER ||
+            GetThreadErrorMode() != 0x8000) return __LINE__;
+
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        using NativeGetThreadMode = DWORD (NTAPI*)();
+        using NativeSetThreadMode = LONG (NTAPI*)(DWORD, DWORD*);
+        using NativeQueryProcess = LONG (NTAPI*)(HANDLE, ULONG, void*, ULONG, ULONG*);
+        const auto get = reinterpret_cast<NativeGetThreadMode>(GetProcAddress(ntdll, "RtlGetThreadErrorMode"));
+        const auto set = reinterpret_cast<NativeSetThreadMode>(GetProcAddress(ntdll, "RtlSetThreadErrorMode"));
+        const auto query = reinterpret_cast<NativeQueryProcess>(GetProcAddress(ntdll, "NtQueryInformationProcess"));
+        DWORD nativeProcess = 0;
+        if (!get || !set || !query || get() != 0x40 || set(0x20, &previous) != 0 ||
+            previous != 0x40 || GetThreadErrorMode() != 2 ||
+            query(GetCurrentProcess(), 12, &nativeProcess, sizeof(nativeProcess), nullptr) != 0 ||
+            nativeProcess != (GetErrorMode() ^ 1u)) return __LINE__;
+
+        const HANDLE worker = CreateThread(nullptr, 0, CheckErrorModeOnNewThread, nullptr, 0, nullptr);
+        if (!worker) return __LINE__;
+        DWORD result = 0;
+        const bool independent = WaitForSingleObject(worker, 5000) == WAIT_OBJECT_0 &&
+            GetExitCodeThread(worker, &result) && result == 0 && GetThreadErrorMode() == 2;
+        CloseHandle(worker);
+        if (!independent) return __LINE__;
+
+        wchar_t image[MAX_PATH]{};
+        const auto length = GetModuleFileNameW(nullptr, image, ARRAYSIZE(image));
+        if (!length || length >= ARRAYSIZE(image)) return __LINE__;
+        for (DWORD flags : {0u, 0x04000000u})
+        {
+            const DWORD expected = flags ? 0 : 0x8001;
+            auto command = L"\"" + std::wstring(image) + L"\" " + ErrorModeChildArgument + std::to_wstring(expected);
+            STARTUPINFOW startup{};
+            startup.cb = sizeof(startup);
+            PROCESS_INFORMATION child{};
+            if (!CreateProcessW(image, &command[0], nullptr, nullptr, FALSE, flags,
+                nullptr, nullptr, &startup, &child)) return __LINE__;
+            CloseHandle(child.hThread);
+            const bool inherited = WaitForSingleObject(child.hProcess, 15000) == WAIT_OBJECT_0 &&
+                GetExitCodeProcess(child.hProcess, &result) && result == 0;
+            CloseHandle(child.hProcess);
+            if (!inherited || (GetErrorMode() & 0x8003) != 0x8001) return __LINE__;
+        }
+        return 0;
     }
 
     int SearchPathContracts(HWND)
@@ -794,6 +2106,41 @@ namespace
             if (!submitted) return result;
             if (result != WAIT_OBJECT_0) return __LINE__;
         }
+        return 0;
+    }
+
+    int ClockContracts(HWND)
+    {
+        using NativeCounter = LONG (NTAPI*)(LARGE_INTEGER*, LARGE_INTEGER*);
+        using NativeSystemTime = LONG (NTAPI*)(LARGE_INTEGER*);
+        using MultimediaTicks = DWORD (WINAPI*)();
+        using MultimediaTime = UINT (WINAPI*)(void*, UINT);
+        const HMODULE native = GetModuleHandleW(L"ntdll.dll");
+        const auto nativeCounter = reinterpret_cast<NativeCounter>(GetProcAddress(native, "NtQueryPerformanceCounter"));
+        const auto nativeTime = reinterpret_cast<NativeSystemTime>(GetProcAddress(native, "NtQuerySystemTime"));
+        struct Library
+        {
+            HMODULE handle = LoadLibraryW(L"winmm.dll");
+            ~Library() { if (handle) FreeLibrary(handle); }
+        } multimedia;
+        if (!nativeCounter || !nativeTime || !multimedia.handle) return ERROR_PROC_NOT_FOUND;
+        const auto multimediaTicks = reinterpret_cast<MultimediaTicks>(GetProcAddress(multimedia.handle, "timeGetTime"));
+        const auto multimediaTime = reinterpret_cast<MultimediaTime>(GetProcAddress(multimedia.handle, "timeGetSystemTime"));
+        if (!multimediaTicks || !multimediaTime) return ERROR_PROC_NOT_FOUND;
+
+        LARGE_INTEGER frequency{}, before{}, now{}, rate{}, after{}, systemTime{};
+        if (!QueryPerformanceFrequency(&frequency) || frequency.QuadPart <= 1000 ||
+            !QueryPerformanceCounter(&before) || nativeCounter(&now, &rate) ||
+            !QueryPerformanceCounter(&after) || rate.QuadPart != frequency.QuadPart ||
+            now.QuadPart < before.QuadPart || now.QuadPart > after.QuadPart ||
+            nativeCounter(nullptr, nullptr) != static_cast<LONG>(0xc0000005u) ||
+            nativeTime(&systemTime) || systemTime.QuadPart <= 0) return __LINE__;
+
+        DWORD result[] = {0, 0, 0x12345678};
+        if (multimediaTime(result, sizeof(result) - 1) != 129 || result[0] || result[1]) return __LINE__;
+        const DWORD start = multimediaTicks();
+        if (multimediaTime(result, sizeof(result)) || result[0] != 1 || result[2] != 0x12345678 ||
+            result[1] - start > multimediaTicks() - start) return __LINE__;
         return 0;
     }
 
@@ -953,6 +2300,55 @@ namespace
         return configured && denied && completed ? 0 : __LINE__;
     }
 
+    int TimeZoneConversions(HWND)
+    {
+        DYNAMIC_TIME_ZONE_INFORMATION zone{};
+        if (GetDynamicTimeZoneInformation(&zone) == TIME_ZONE_ID_INVALID) return __LINE__;
+
+        // A named zone makes the test independent of the device's current zone.
+        for (DWORD index = 0;; ++index)
+        {
+            const DWORD status = EnumDynamicTimeZoneInformation(index, &zone);
+            if (status != ERROR_SUCCESS) return __LINE__;
+            if (std::wcscmp(zone.TimeZoneKeyName, L"Eastern Standard Time") == 0) break;
+        }
+        DWORD firstYear = 0, lastYear = 0;
+        if (GetDynamicTimeZoneInformationEffectiveYears(&zone, &firstYear, &lastYear) != ERROR_SUCCESS ||
+            firstYear == 0 || firstYear > lastYear) return __LINE__;
+
+        // US daylight saving time started in April in 2006 and March in 2008.
+        const WORD years[] = {2006, 2008};
+        for (const WORD year : years)
+        {
+            TIME_ZONE_INFORMATION annual{};
+            if (!GetTimeZoneInformationForYear(year, &zone, &annual)) return __LINE__;
+
+            const SYSTEMTIME utc{year, 3, 0, 20, 12, 0, 0, 0};
+            const WORD localHour = year == 2006 ? 7 : 8;
+            SYSTEMTIME local{}, roundTrip{};
+            if (!SystemTimeToTzSpecificLocalTime(&annual, &utc, &local) ||
+                local.wYear != year || local.wMonth != 3 || local.wDay != 20 || local.wHour != localHour ||
+                !TzSpecificLocalTimeToSystemTime(&annual, &local, &roundTrip) ||
+                roundTrip.wYear != year || roundTrip.wMonth != 3 || roundTrip.wDay != 20 ||
+                roundTrip.wHour != utc.wHour) return __LINE__;
+
+            local = {};
+            roundTrip = {};
+            if (!SystemTimeToTzSpecificLocalTimeEx(&zone, &utc, &local) ||
+                local.wYear != year || local.wMonth != 3 || local.wDay != 20 || local.wHour != localHour ||
+                !TzSpecificLocalTimeToSystemTimeEx(&zone, &local, &roundTrip) ||
+                roundTrip.wYear != year || roundTrip.wMonth != 3 || roundTrip.wDay != 20 ||
+                roundTrip.wHour != utc.wHour) return __LINE__;
+        }
+
+        const SYSTEMTIME invalid{2008, 13, 0, 20, 12, 0, 0, 0};
+        SYSTEMTIME local{};
+        SetLastError(ERROR_SUCCESS);
+        if (SystemTimeToTzSpecificLocalTimeEx(&zone, &invalid, &local) ||
+            GetLastError() != ERROR_INVALID_PARAMETER) return __LINE__;
+        return 0;
+    }
+
     int ProcessorTopology(HWND)
     {
         SYSTEM_INFO system{}, native{};
@@ -976,6 +2372,28 @@ namespace
         PROCESSOR_NUMBER processor{};
         GetCurrentProcessorNumberEx(&processor);
         if (processor.Group >= activeGroups || processor.Number >= 64) return __LINE__;
+        ULONG highestNode = 0;
+        USHORT node = MAXWORD;
+        if (!GetNumaHighestNodeNumber(&highestNode) ||
+            !GetNumaProcessorNodeEx(&processor, &node) || node > highestNode)
+            return __LINE__;
+        if (activeGroups == 1 && node < 0xff)
+        {
+            UCHAR legacyNode = 0xff;
+            ULONGLONG mask = 0;
+            if (!GetNumaProcessorNode(processor.Number, &legacyNode) || legacyNode != node ||
+                !GetNumaNodeProcessorMask(legacyNode, &mask) || !(mask & (1ull << processor.Number)))
+                return __LINE__;
+        }
+        UCHAR legacyInvalid = 0;
+        PROCESSOR_NUMBER invalid = processor;
+        invalid.Number = 0xff;
+        if (GetNumaProcessorNodeEx(&invalid, &node) || node != MAXWORD ||
+            GetLastError() != ERROR_INVALID_PARAMETER ||
+            GetNumaProcessorNode(invalid.Number, &legacyInvalid) || legacyInvalid != 0xff ||
+            GetLastError() != ERROR_INVALID_PARAMETER)
+            return __LINE__;
+
         DWORD legacyBytes = 0, groupBytes = 0;
         if (GetLogicalProcessorInformation(nullptr, &legacyBytes) ||
             GetLastError() != ERROR_INSUFFICIENT_BUFFER || !legacyBytes ||
@@ -1041,6 +2459,79 @@ namespace
         if (result->text != text || result->length % sizeof(wchar_t) ||
             result->length > bytes - sizeof(NativeString)) return __LINE__;
         return std::wstring_view(text, result->length / sizeof(wchar_t)) == GetCommandLineW() ? 0 : __LINE__;
+    }
+
+    int LocaleEnumeration(HWND)
+    {
+        struct Enumeration
+        {
+            unsigned count = 0;
+            bool foundPortuguese = false;
+        } locales;
+        if (!EnumSystemLocalesEx([](LPWSTR name, DWORD, LPARAM data) -> BOOL
+            {
+                auto& result = *reinterpret_cast<Enumeration*>(data);
+                ++result.count;
+                if (std::wcscmp(name, L"pt-BR") == 0) result.foundPortuguese = true;
+                return TRUE;
+            }, 0, reinterpret_cast<LPARAM>(&locales), nullptr) ||
+            locales.count <= 2 || !locales.foundPortuguese) return __LINE__;
+
+        unsigned dateCallbacks = 0, timeCallbacks = 0;
+        if (!EnumDateFormatsExEx([](LPWSTR pattern, CALID calendar, LPARAM data) -> BOOL
+            {
+                if (*pattern && calendar == CAL_GREGORIAN) ++*reinterpret_cast<unsigned*>(data);
+                return FALSE;
+            }, L"pt-BR", DATE_SHORTDATE, reinterpret_cast<LPARAM>(&dateCallbacks)) ||
+            dateCallbacks != 1) return __LINE__;
+        if (!EnumTimeFormatsEx([](LPWSTR pattern, LPARAM data) -> BOOL
+            {
+                if (*pattern) ++*reinterpret_cast<unsigned*>(data);
+                return FALSE;
+            }, L"pt-BR", 0, reinterpret_cast<LPARAM>(&timeCallbacks)) ||
+            timeCallbacks != 1) return __LINE__;
+
+        wchar_t january[32]{};
+        bool matches = false;
+        if (!GetCalendarInfoEx(L"pt-BR", CAL_GREGORIAN, nullptr, CAL_SMONTHNAME1,
+            january, ARRAYSIZE(january), nullptr) || std::wcscmp(january, L"janeiro") != 0 ||
+            !EnumCalendarInfoExEx([](LPWSTR value, CALID calendar, LPWSTR, LPARAM data) -> BOOL
+            {
+                *reinterpret_cast<bool*>(data) =
+                    calendar == CAL_GREGORIAN && std::wcscmp(value, L"janeiro") == 0;
+                return FALSE;
+            }, L"pt-BR", CAL_GREGORIAN, nullptr, CAL_SMONTHNAME1, reinterpret_cast<LPARAM>(&matches)) ||
+            !matches) return __LINE__;
+
+        SetLastError(ERROR_SUCCESS);
+        if (EnumSystemLocalesEx(nullptr, 0, 0, nullptr) ||
+            GetLastError() != ERROR_INVALID_PARAMETER) return __LINE__;
+
+        constexpr LCID portuguese = 0x0416;
+        static thread_local unsigned legacyCallbacks = 0;
+        static thread_local bool legacyMatches = false;
+        legacyCallbacks = 0;
+        legacyMatches = false;
+        if (!EnumDateFormatsExW([](LPWSTR pattern, CALID calendar) -> BOOL
+            {
+                ++legacyCallbacks;
+                if (*pattern && calendar == CAL_GREGORIAN)
+                {
+                    const BOOL nested = EnumCalendarInfoExA([](LPSTR month, CALID monthCalendar) -> BOOL
+                        {
+                            legacyMatches = monthCalendar == CAL_GREGORIAN &&
+                                std::strcmp(month, "mar\xe7o") == 0;
+                            return FALSE;
+                        }, portuguese, CAL_GREGORIAN, CAL_SMONTHNAME3);
+                    legacyMatches = nested && legacyMatches;
+                }
+                return FALSE;
+            }, portuguese, DATE_SHORTDATE) || legacyCallbacks != 1 || !legacyMatches) return __LINE__;
+
+        SetLastError(ERROR_SUCCESS);
+        if (EnumTimeFormatsA([](LPSTR) -> BOOL { return FALSE; }, portuguese, TIME_NOSECONDS) ||
+            GetLastError() != ERROR_INVALID_FLAGS) return __LINE__;
+        return 0;
     }
 
     int LocaleContracts(HWND)
@@ -1115,7 +2606,8 @@ namespace
         DWORD size = ARRAYSIZE(query);
         const DWORD written = GetProcessImageFileNameW(GetCurrentProcess(), image, ARRAYSIZE(image));
         if (!written || !QueryFullProcessImageNameW(GetCurrentProcess(), PROCESS_NAME_NATIVE, query, &size) ||
-            written != size || std::wcscmp(image, query) != 0) return __LINE__;
+            written != size || std::wcscmp(image, query) != 0 || std::wcsncmp(image, L"\\Device\\", 8) != 0)
+            return __LINE__;
 
         FILETIME processStart{}, threadStart{}, threadAgain{}, exited{}, kernel{}, user{};
         if (!GetProcessTimes(GetCurrentProcess(), &processStart, &exited, &kernel, &user) ||
@@ -1125,6 +2617,63 @@ namespace
             CompareFileTime(&threadStart, &processStart) < 0)
             return __LINE__;
         return 0;
+    }
+
+    int ThreadInformationContracts(HWND)
+    {
+        using QueryInformation = LONG (NTAPI*)(HANDLE, ULONG, void*, ULONG, ULONG*);
+        using GetDescription = HRESULT (WINAPI*)(HANDLE, PWSTR*);
+        using SetDescription = HRESULT (WINAPI*)(HANDLE, PCWSTR);
+        const HMODULE native = GetModuleHandleW(L"ntdll.dll");
+        const auto queryThread = reinterpret_cast<QueryInformation>(GetProcAddress(native, "NtQueryInformationThread"));
+        const auto queryProcess = reinterpret_cast<QueryInformation>(GetProcAddress(native, "NtQueryInformationProcess"));
+        if (!queryThread || !queryProcess) return ERROR_PROC_NOT_FOUND;
+
+        constexpr LONG lengthMismatch = static_cast<LONG>(0xc0000004u);
+        ULONGLONG times[5]{};
+        ULONG returned = 0x1234;
+        if (queryThread(GetCurrentThread(), 1, times, sizeof(times), &returned) != lengthMismatch ||
+            returned != 0x1234 || queryProcess(GetCurrentProcess(), 4, times, sizeof(times), &returned) != lengthMismatch ||
+            returned != 0x1234 || queryThread(GetCurrentThread(), 1, times, 32, &returned) ||
+            returned != 32 || !times[0] || queryProcess(GetCurrentProcess(), 4, times, 32, &returned) ||
+            returned != 32 || !times[0]) return __LINE__;
+
+        const HMODULE kernel = GetModuleHandleW(L"kernelbase.dll");
+        const auto get = reinterpret_cast<GetDescription>(GetProcAddress(kernel, "GetThreadDescription"));
+        const auto set = reinterpret_cast<SetDescription>(GetProcAddress(kernel, "SetThreadDescription"));
+        if (!get || !set) return Validation::Skip;
+        struct ThreadName
+        {
+            SetDescription restore;
+            PWSTR value = nullptr;
+            ~ThreadName() { if (value) { restore(GetCurrentThread(), value); LocalFree(value); } }
+        } original{set};
+        if (FAILED(get(GetCurrentThread(), &original.value))) return __LINE__;
+        constexpr wchar_t expected[] = L"Validation \u03A9";
+        if (FAILED(set(GetCurrentThread(), expected))) return __LINE__;
+        PWSTR loaded = nullptr;
+        if (FAILED(get(GetCurrentThread(), &loaded)) || !loaded) return __LINE__;
+        const bool matches = std::wcscmp(loaded, expected) == 0;
+        LocalFree(loaded);
+        if (!matches) return __LINE__;
+
+        struct
+        {
+            USHORT length, capacity;
+            wchar_t* buffer;
+            wchar_t text[64];
+        } name{};
+        constexpr ULONG bytes = sizeof(expected) - sizeof(wchar_t);
+        if (queryThread(GetCurrentThread(), 38, nullptr, 0, &returned) != static_cast<LONG>(0xc0000023u) ||
+            returned != offsetof(decltype(name), text) + bytes ||
+            queryThread(GetCurrentThread(), 38, &name, sizeof(name), &returned) ||
+            name.length != bytes || name.capacity != bytes || name.buffer != name.text ||
+            std::wmemcmp(name.text, expected, ARRAYSIZE(expected) - 1) != 0) return __LINE__;
+        const HANDLE waitOnly = OpenThread(SYNCHRONIZE, FALSE, GetCurrentThreadId());
+        if (!waitOnly) return __LINE__;
+        const HRESULT writeResult = set(waitOnly, L"blocked");
+        CloseHandle(waitOnly);
+        return FAILED(writeResult) ? 0 : __LINE__;
     }
 
     int RegistryChild(const wchar_t* arguments)
@@ -1337,10 +2886,113 @@ namespace
                 handles.event, TRUE) ||
             RegDeleteKeyValueW(handles.root, L"Child", L"Value") ||
             WaitForSingleObject(handles.event, 1000) != WAIT_OBJECT_0) return __LINE__;
-        if (RegNotifyChangeKeyValue(handles.subtree, TRUE, REG_NOTIFY_CHANGE_LAST_SET,
+        if (RegNotifyChangeKeyValue(handles.subtree, FALSE, 0,
             handles.event, TRUE) || RegCloseKey(handles.subtree)) return __LINE__;
         handles.subtree = nullptr;
         return WaitForSingleObject(handles.event, 1000) == WAIT_OBJECT_0 ? 0 : __LINE__;
+    }
+
+    struct RegistryNotifyStatus
+    {
+        LONG_PTR status = -1;
+        ULONG_PTR information = 0;
+    };
+
+    void NTAPI RegistryNotifyApc(void* context, RegistryNotifyStatus* io, ULONG)
+    {
+        *static_cast<LONG*>(context) = static_cast<LONG>(io->status);
+    }
+
+    int NativeRegistryNotifications(HWND)
+    {
+        struct UnicodeName { USHORT length, capacity; PWSTR text; };
+        struct KeyAttributes { ULONG length; HANDLE root; UnicodeName* name; ULONG flags; PVOID security, qos; };
+        using Notify = LONG (NTAPI*)(HANDLE, HANDLE, decltype(&RegistryNotifyApc), void*,
+            RegistryNotifyStatus*, ULONG, BOOLEAN, void*, ULONG, BOOLEAN);
+        using NotifyMultiple = LONG (NTAPI*)(HANDLE, ULONG, const KeyAttributes*, HANDLE,
+            decltype(&RegistryNotifyApc), void*, RegistryNotifyStatus*, ULONG, BOOLEAN, void*, ULONG, BOOLEAN);
+        const HMODULE native = GetModuleHandleW(L"ntdll.dll");
+        const auto notify = reinterpret_cast<Notify>(GetProcAddress(native, "NtNotifyChangeKey"));
+        const auto notifyMultiple = reinterpret_cast<NotifyMultiple>(GetProcAddress(native, "NtNotifyChangeMultipleKeys"));
+        if (!notify || !notifyMultiple) return ERROR_PROC_NOT_FOUND;
+        const auto path = L"Software\\Win32Bridge-ntnotify-" + std::to_wstring(GetCurrentProcessId()) +
+            L"-" + std::to_wstring(GetTickCount64());
+        LONG apcResult = -1;
+        RegistryNotifyStatus status;
+        struct Cleanup
+        {
+            const std::wstring& path;
+            HKEY key = nullptr;
+            HKEY child = nullptr;
+            HANDLE event = nullptr;
+            ~Cleanup()
+            {
+                if (key) RegCloseKey(key);
+                SleepEx(0, TRUE);
+                if (child) RegCloseKey(child);
+                if (event) CloseHandle(event);
+                RegDeleteTreeW(HKEY_CURRENT_USER, path.c_str());
+            }
+        } handles{path};
+        if (RegCreateKeyExW(HKEY_CURRENT_USER, path.c_str(), 0, nullptr, 0,
+            KEY_NOTIFY | KEY_SET_VALUE | KEY_CREATE_SUB_KEY | KEY_ENUMERATE_SUB_KEYS,
+            nullptr, &handles.key, nullptr)) return __LINE__;
+        handles.event = CreateEventW(nullptr, FALSE, TRUE, nullptr);
+        if (!handles.event) return __LINE__;
+
+        constexpr LONG pending = 0x103, changed = 0x10c, cleanup = 0x10b;
+        const auto write = [&](DWORD value)
+        {
+            return RegSetValueExW(handles.key, L"Value", 0, REG_DWORD,
+                reinterpret_cast<const BYTE*>(&value), sizeof(value)) == ERROR_SUCCESS;
+        };
+        if (notify(handles.key, handles.event, nullptr, nullptr, &status, REG_NOTIFY_CHANGE_LAST_SET,
+                FALSE, nullptr, 0, TRUE) != pending ||
+            status.status != pending || status.information ||
+            WaitForSingleObject(handles.event, 0) != WAIT_TIMEOUT ||
+            !write(1) || WaitForSingleObject(handles.event, 1000) != WAIT_OBJECT_0 ||
+            status.status != changed || status.information) return __LINE__;
+
+        if (!write(2)) return __LINE__;
+        if (notify(handles.key, handles.event, nullptr, nullptr, &status, 0, FALSE, nullptr, 0, TRUE) != 0 ||
+            WaitForSingleObject(handles.event, 1000) != WAIT_OBJECT_0 || status.status != changed)
+            return __LINE__;
+
+        if (notify(handles.key, nullptr, &RegistryNotifyApc, &apcResult, &status, 0, FALSE, nullptr, 0, TRUE) != pending ||
+            !write(3) || apcResult != -1 || SleepEx(1000, TRUE) != WAIT_IO_COMPLETION || apcResult != changed)
+            return __LINE__;
+
+        if (notify(handles.key, nullptr, nullptr, nullptr, &status, 0, FALSE, nullptr, 0, TRUE) != pending ||
+            status.status != pending || WaitForSingleObject(handles.key, 0) != WAIT_FAILED ||
+            GetLastError() != ERROR_ACCESS_DENIED || !write(4) || status.status != changed)
+            return __LINE__;
+
+        constexpr ULONG independent = 0x10000000u;
+        status = {-1, 123};
+        if (notify(handles.key, nullptr, nullptr, nullptr, &status, independent, FALSE, nullptr, 0, TRUE) !=
+                static_cast<LONG>(0xc000000du) ||
+            notify(handles.key, handles.event, nullptr, nullptr, &status, independent, FALSE, nullptr, 0, TRUE) != pending ||
+            !write(5) || WaitForSingleObject(handles.event, 1000) != WAIT_OBJECT_0 ||
+            status.status != -1 || status.information != 123)
+            return __LINE__;
+
+        wchar_t childName[] = L"Child";
+        if (RegCreateKeyExW(handles.key, childName, 0, nullptr, 0, KEY_SET_VALUE,
+            nullptr, &handles.child, nullptr)) return __LINE__;
+        UnicodeName name{sizeof(childName) - sizeof(wchar_t), sizeof(childName), childName};
+        const KeyAttributes child{sizeof(KeyAttributes), handles.key, &name, 0x40, nullptr, nullptr};
+        const DWORD childValue = 4;
+        if (notifyMultiple(handles.key, 1, &child, handles.event, nullptr, nullptr, &status,
+                REG_NOTIFY_CHANGE_LAST_SET, FALSE, nullptr, 0, TRUE) != pending ||
+            RegSetValueExW(handles.child, L"Value", 0, REG_DWORD,
+                reinterpret_cast<const BYTE*>(&childValue), sizeof(childValue)) ||
+            WaitForSingleObject(handles.event, 1000) != WAIT_OBJECT_0 || status.status != changed)
+            return __LINE__;
+
+        if (notify(handles.key, handles.event, nullptr, nullptr, &status, 0, FALSE, nullptr, 0, TRUE) != pending ||
+            RegCloseKey(handles.key)) return __LINE__;
+        handles.key = nullptr;
+        return WaitForSingleObject(handles.event, 1000) == WAIT_OBJECT_0 && status.status == cleanup ? 0 : __LINE__;
     }
 
     int ShellRegistryValues(HWND)
@@ -1374,10 +3026,10 @@ namespace
             SHQueryValueExA(cleanup.opened, "Path", nullptr, &type, expanded, &size) ||
             type != REG_SZ || size != expectedSize || std::strcmp(expanded, expected) != 0)
             return __LINE__;
-        char small[] = {'x', 'x'};
-        size = sizeof(small);
+        char smallBuffer[] = {'x', 'x'};
+        size = sizeof(smallBuffer);
         if (RegGetValueA(cleanup.opened, nullptr, "Path", RRF_RT_REG_SZ | RRF_ZEROONFAILURE,
-            nullptr, small, &size) != ERROR_MORE_DATA || size != expectedSize || small[0] || small[1])
+            nullptr, smallBuffer, &size) != ERROR_MORE_DATA || size != expectedSize || smallBuffer[0] || smallBuffer[1])
             return __LINE__;
         if (SHDeleteKeyA(HKEY_CURRENT_USER, root.c_str())) return __LINE__;
         return RegGetValueA(cleanup.opened, nullptr, "Path", RRF_RT_ANY, nullptr, nullptr, nullptr)
@@ -1509,31 +3161,64 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
 {
     if (command && std::wcsncmp(command, RegistryChildArgument, ARRAYSIZE(RegistryChildArgument) - 1) == 0)
         return RegistryChild(command + ARRAYSIZE(RegistryChildArgument) - 1);
+    if (command && std::wcsncmp(command, ErrorModeChildArgument, ARRAYSIZE(ErrorModeChildArgument) - 1) == 0)
+    {
+        const auto expected = std::wcstoul(command + ARRAYSIZE(ErrorModeChildArgument) - 1, nullptr, 10);
+        const bool matches = (GetErrorMode() & 0x8003) == expected && GetThreadErrorMode() == 0;
+        SetErrorMode(0);
+        return matches ? 0 : __LINE__;
+    }
     Validation::Log log(L"SystemValidation");
     registryLog = &log;
     const Validation::Button choices[] = {{L"Registry create / reopen / remove", Registry}, {L"COM memory stream", Stream},
+        {L"COM stream on movable HGLOBAL", GlobalMemoryStream},
+        {L"Shell file stream", ShellFileStream},
+        {L"OLE compound storage in memory and on disk", CompoundStorage},
+        {L"OLE persistent property storage", CompoundProperties},
         {L"OLE Automation and BSTR", Automation}, {L"Virtual memory and protection", VirtualMemory},
+        {L"Process memory through explicit handles", ProcessMemoryHandles},
+        {L"Time zones and historical daylight saving rules", TimeZoneConversions},
+        {L"OLE Automation dispatch arguments", AutomationDispatchArguments},
+        {L"OLE Automation standard dispatch", AutomationStandardDispatch},
+        {L"COM error information per thread", AutomationErrorInfo},
+        {L"COM class factory registration and activation", ComClassRegistration},
+        {L"COM explicit and implicit apartments", ComApartmentUsage},
+        {L"COM context token, threading information and callback", ComObjectContext},
+        {L"COM handle waits and atomic wait-all", ComWaitHandles},
+        {L"COM message filter and proxy/stub registration", ComMessageFilterAndProxy},
+        {L"COM file persistence and interface results", ComFilePersistence},
+        {L"COM file class from registered byte signatures", ComFileTypeSignature},
+        {L"COM task allocator, clock and thread identity", ComTaskMemory},
+        {L"COM apartment initialization notifications", ComInitializeSpies},
         {L"Native handle attributes and access", NativeHandles},
         {L"Private heap and native RTL", PrivateHeap},
-        {L"Environment and expansion", Environment}, {L"ANSI system paths and drives", AnsiSystemPaths},
-        {L"ANSI path and volume metadata", AnsiPathMetadata}, {L"Computer identity", ComputerIdentity},
+        {L"Environment and expansion", Environment}, {L"Temporary path policy", TemporaryPathPolicy},
+        {L"Private profile contracts", PrivateProfileContracts},
+        {L"ANSI system paths and drives", AnsiSystemPaths},
+        {L"ANSI path and volume metadata", AnsiPathMetadata}, {L"ANSI and OEM file names", FileApiEncoding},
+        {L"Computer identity", ComputerIdentity},
         {L"Volume discovery and GUID paths", VolumeDiscovery},
         {L"DOS path resolution", DosPathResolution}, {L"SHLWAPI path helpers", ShellPaths},
         {L"Executable and file search paths", SearchPathContracts},
+        {L"Process and thread error modes", ErrorModeContracts},
         {L"SHLWAPI string helpers", ShellStrings}, {L"SHLWAPI registry values", ShellRegistryValues},
         {L"Registry change notifications", RegistryNotifications},
+        {L"Native registry notifications and APCs", NativeRegistryNotifications},
         {L"Legacy registry and default values", LegacyRegistry},
         {L"Native registry and Win32 handle sharing", NativeRegistry},
         {L"Registry across guest processes", RegistryAcrossProcesses},
         {L"Registry tree copy and rename", RegistryTreeMutation},
         {L"Known folders and shell PIDLs", KnownFoldersAndPidls},
         {L"Process and thread diagnostics", ProcessDiagnostics},
+        {L"Native timing buffers and thread descriptions", ThreadInformationContracts},
         {L"Native command line by process handle", ProcessCommandLineInformation},
         {L"Thread pool waits", ThreadpoolWait},
         {L"Thread priority and handle access", ThreadScheduling},
         {L"CPU topology and memory status", ProcessorTopology},
         {L"Locale, formatting and normalization", LocaleContracts},
+        {L"Locale, date, time, and calendar enumeration", LocaleEnumeration},
         {L"Thread pool work and one-shot callbacks", ThreadpoolWork},
+        {L"Clock and multimedia timing APIs", ClockContracts},
         {L"Thread pool timers and cancellation", ThreadpoolTimer},
         {L"Registered waits and cancellation", RegisteredWait},
         {L"ANSI file enumeration", AnsiFileEnumeration}};

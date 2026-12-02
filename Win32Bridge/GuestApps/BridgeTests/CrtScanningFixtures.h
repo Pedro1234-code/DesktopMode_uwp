@@ -142,8 +142,8 @@ namespace
         if (ScanInputFixture(0, suppressed, "%*d %2s%n", text, &count) != 1 || strcmp(text, "ab") || count != 5 || suppressed.cursor != 5) return false;
         ScanMemoryFixture<wchar_t> wideInput(L"12 wide!");
         if (ScanInputFixture(CrtNamedUcrtScanOptions, wideInput, L"%d %4s%n", &number, wide, &count) != 2 || number != 12 || wcscmp(wide, L"wide") || count != 7) return false;
-        ScanMemoryFixture<char> lengths("abc"); signed char tiny = -1; short small = -1; long long large = -1;
-        if (ScanInputFixture(0, lengths, "%*2c%hhn%hn%lln", &tiny, &small, &large) != 0 || tiny != 2 || small != 2 || large != 2) return false;
+        ScanMemoryFixture<char> lengths("abc"); signed char tiny = -1; short shortCount = -1; long long large = -1;
+        if (ScanInputFixture(0, lengths, "%*2c%hhn%hn%lln", &tiny, &shortCount, &large) != 0 || tiny != 2 || shortCount != 2 || large != 2) return false;
         ScanMemoryFixture<char> percent("%7!");
         return ScanInputFixture(0, percent, "%%%d", &number) == 1 && number == 7 && percent.cursor == 2;
     }

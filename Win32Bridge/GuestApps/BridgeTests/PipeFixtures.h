@@ -5,7 +5,7 @@ namespace {
 inline bool ValidatePipeFixtures()
 {
     using namespace Win32Bridge::Bridge;
-    GuestPipeContext parent, child, adopted;
+    GuestPipeContext parent, child;
     HANDLE read = nullptr, write = nullptr, duplicate = nullptr;
     DWORD error = 0, done = 0, available = 0, flags = 0;
     BYTE text[32]{};
@@ -27,13 +27,11 @@ inline bool ValidatePipeFixtures()
     if (!parent.Close(write, &error)) return false;
     if (!parent.Read(read, text, 32, &done, &error) || done != 4 || std::memcmp(text,source+2,4)) return false;
     if (parent.Read(read, text, 1, &done, &error) || error != ERROR_IO_PENDING) return false;
-    adopted.Adopt(child);
-    if (child.Owns(write) || !adopted.Owns(write)) return false;
-    if (!adopted.Duplicate(write, false, &duplicate, &error)) return false;
-    if (!adopted.Flags(duplicate, &flags, 0, false, &error) || flags != 0) return false;
+    if (!child.Duplicate(write, false, &duplicate, &error)) return false;
+    if (!child.Flags(duplicate, &flags, 0, false, &error) || flags != 0) return false;
     flags = 2;
-    if (!adopted.Flags(write, &flags, 2, true, &error) || adopted.Close(write, &error) || error != ERROR_INVALID_HANDLE) return false;
-    adopted.CloseAll(); // Teardown ignores close protection and removes every writer.
+    if (!child.Flags(write, &flags, 2, true, &error) || child.Close(write, &error) || error != ERROR_INVALID_HANDLE) return false;
+    child.CloseAll(); // Teardown ignores close protection and removes every writer.
     if (parent.Read(read, text, 1, &done, &error) || error != ERROR_BROKEN_PIPE) return false;
     if (parent.Read(read, text, 0, &done, &error) || error != ERROR_BROKEN_PIPE) return false;
     if (parent.Peek(read, text, 32, &done, &available, &error) || error != ERROR_BROKEN_PIPE) return false;

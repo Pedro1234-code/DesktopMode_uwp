@@ -140,7 +140,14 @@ bool VirtualPathResolver::Parse(
     // rejected below, including \\?\\UNC\\..., so this never broadens the
     // guest's storage authority.
     constexpr size_t volumePathLength = sizeof(GuestVolumeGuidPath) / sizeof(wchar_t) - 1;
-    if (_wcsnicmp(input.c_str(), GuestVolumeGuidPath, volumePathLength) == 0)
+    constexpr size_t devicePathLength = sizeof(GuestVolumeDevicePath) / sizeof(wchar_t) - 1;
+    if (_wcsnicmp(input.c_str(), GuestVolumeDevicePath, devicePathLength) == 0 &&
+        (input.size() == devicePathLength || input[devicePathLength] == L'\\'))
+    {
+        input.replace(0, devicePathLength, L"C:");
+        if (input.size() == 2) input += L'\\';
+    }
+    else if (_wcsnicmp(input.c_str(), GuestVolumeGuidPath, volumePathLength) == 0)
     {
         input.replace(0, volumePathLength, L"C:\\");
     }

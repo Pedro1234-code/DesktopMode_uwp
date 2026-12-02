@@ -245,16 +245,157 @@ BOOL WINAPI BridgeSystemTimeToFileTime(const SYSTEMTIME* time,LPFILETIME file){i
 BOOL WINAPI BridgeSetLocalTime(const SYSTEMTIME*){SetGuestLastError(ERROR_PRIVILEGE_NOT_HELD);return FALSE;} // The guest cannot change the host clock.
 void WINAPI BridgeDebugBreak(){BridgeRaiseException(EXCEPTION_BREAKPOINT,0,0,nullptr);}
 SIZE_T WINAPI BridgeVirtualQuery(LPCVOID address,PMEMORY_BASIC_INFORMATION result,SIZE_T length){SIZE_T size=::VirtualQuery(address,result,length);SetGuestLastError(size? 0 : ::GetLastError());return size;}
-BOOL WINAPI BridgeReadProcessMemory(HANDLE process,LPCVOID source,LPVOID target,SIZE_T count,SIZE_T* copied){
-    if(copied)*copied=0;if(process!=BridgeGetCurrentProcess()){SetGuestLastError(ERROR_INVALID_HANDLE);return FALSE;}
-    SYSTEM_INFO info{};BridgeGetSystemInfo(&info);const SIZE_T pageSize=info.dwPageSize;
-    if(!pageSize){SetGuestLastError(ERROR_INVALID_PARAMETER);return FALSE;}
-    const SIZE_T sourceBase=reinterpret_cast<SIZE_T>(source),targetBase=reinterpret_cast<SIZE_T>(target);
-    if(count&&((count-1)>(std::numeric_limits<SIZE_T>::max)()-sourceBase||(count-1)>(std::numeric_limits<SIZE_T>::max)()-targetBase)){SetGuestLastError(ERROR_PARTIAL_COPY);return FALSE;}
-    SIZE_T done=0;while(done<count){const SIZE_T address=sourceBase+done,destination=targetBase+done;
-        const SIZE_T chunk=(std::min)((std::min)(count-done,pageSize-address%pageSize),pageSize-destination%pageSize);
-        if(!CopyConsoleBytes(reinterpret_cast<void*>(destination),reinterpret_cast<const void*>(address),chunk)){if(copied)*copied=done;SetGuestLastError(ERROR_PARTIAL_COPY);return FALSE;}done+=chunk;}
-    if(copied)*copied=done;SetGuestLastError(0);return TRUE;
+
+bool CheckCurrentGuestMemoryProcess(HANDLE process, DWORD access)
+{
+    const auto kernel = CurrentGuestKernelContext();
+    if (kernel && process == BridgeGetCurrentProcess()) return true;
+    DWORD id = 0, error = ERROR_INVALID_HANDLE;
+    if (kernel && kernel->GetCompletionId(process, true, &id, &error, access))
+    {
+        if (id == BridgeGetCurrentProcessId()) return true;
+        error = ERROR_ACCESS_DENIED;
+    }
+    SetGuestLastError(error);
+    return false;
+}
+
+LPVOID WINAPI BridgeVirtualAllocEx(HANDLE process, LPVOID address, SIZE_T size, DWORD flags, DWORD protection)
+{
+    if (!CheckCurrentGuestMemoryProcess(process, PROCESS_VM_OPERATION)) return nullptr;
+    return BridgeVirtualAlloc(address, size, flags, protection);
+}
+
+BOOL WINAPI BridgeVirtualFreeEx(HANDLE process, LPVOID address, SIZE_T size, DWORD freeType)
+{
+    if (!CheckCurrentGuestMemoryProcess(process, PROCESS_VM_OPERATION)) return FALSE;
+    return BridgeVirtualFree(address, size, freeType);
+}
+
+BOOL WINAPI BridgeVirtualProtectEx(HANDLE process, LPVOID address, SIZE_T size, DWORD protection, PDWORD oldProtection)
+{
+    if (!CheckCurrentGuestMemoryProcess(process, PROCESS_VM_OPERATION)) return FALSE;
+    const auto start = reinterpret_cast<ULONG_PTR>(address);
+    if (!start || !size || size - 1 > (std::numeric_limits<ULONG_PTR>::max)() - start || !oldProtection)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    MEMORY_BASIC_INFORMATION first{}, last{};
+    if (!ReadGuestMemoryBasicInformation(address, first) ||
+        !ReadGuestMemoryBasicInformation(reinterpret_cast<void*>(start + size - 1), last) ||
+        first.AllocationBase != last.AllocationBase)
+    {
+        SetGuestLastError(ERROR_INVALID_ADDRESS);
+        return FALSE;
+    }
+    if (!ProbeNativeOutput(oldProtection, sizeof(*oldProtection)))
+    {
+        SetGuestLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
+    DWORD previous = 0;
+    if (!BridgeVirtualProtect(address, size, protection, &previous)) return FALSE;
+    if (CopyConsoleBytes(oldProtection, &previous, sizeof(previous))) return TRUE;
+    SetGuestLastError(ERROR_NOACCESS);
+    return FALSE;
+}
+
+SIZE_T WINAPI BridgeVirtualQueryEx(HANDLE process, LPCVOID address, PMEMORY_BASIC_INFORMATION result, SIZE_T length)
+{
+    if (!CheckCurrentGuestMemoryProcess(process, PROCESS_QUERY_LIMITED_INFORMATION)) return 0;
+    if (length < sizeof(*result) || !result)
+    {
+        SetGuestLastError(length < sizeof(*result) ? ERROR_BAD_LENGTH : ERROR_NOACCESS);
+        return 0;
+    }
+    MEMORY_BASIC_INFORMATION info{};
+    if (!ReadGuestMemoryBasicInformation(const_cast<void*>(address), info) &&
+        !BridgeVirtualQuery(address, &info, sizeof(info))) return 0;
+    if (!CopyConsoleBytes(result, &info, sizeof(info)))
+    {
+        SetGuestLastError(ERROR_NOACCESS);
+        return 0;
+    }
+    SetGuestLastError(ERROR_SUCCESS);
+    return sizeof(info);
+}
+
+BOOL WINAPI BridgeFlushInstructionCache(HANDLE process, LPCVOID address, SIZE_T size)
+{
+    if (!CheckCurrentGuestMemoryProcess(process, 0)) return FALSE;
+    const BOOL result = ::FlushInstructionCache(::GetCurrentProcess(), address, size);
+    SetGuestLastError(result ? ERROR_SUCCESS : ::GetLastError());
+    return result;
+}
+
+bool CheckMemoryCopyRange(ULONG_PTR address, SIZE_T size, bool writing)
+{
+    while (size)
+    {
+        MEMORY_BASIC_INFORMATION info{};
+        if (!::VirtualQuery(reinterpret_cast<const void*>(address), &info, sizeof(info)) || info.State != MEM_COMMIT ||
+            (info.Protect & PAGE_GUARD)) return false;
+        const DWORD access = info.Protect & 0xff;
+        const bool writable = access == PAGE_READWRITE || access == PAGE_WRITECOPY ||
+            access == PAGE_EXECUTE_READWRITE || access == PAGE_EXECUTE_WRITECOPY;
+        if (!writable && (writing || (access != PAGE_READONLY && access != PAGE_EXECUTE_READ && access != PAGE_EXECUTE)))
+            return false;
+        const auto regionOffset = address - reinterpret_cast<ULONG_PTR>(info.BaseAddress);
+        if (regionOffset >= info.RegionSize) return false;
+        const SIZE_T chunk = (std::min)(size, info.RegionSize - regionOffset);
+        size -= chunk;
+        if (size) address += chunk;
+    }
+    return true;
+}
+
+BOOL WINAPI BridgeReadProcessMemory(HANDLE process, LPCVOID source, LPVOID target, SIZE_T count, SIZE_T* copied)
+{
+    SIZE_T done = 0;
+    if (copied && !CopyConsoleBytes(copied, &done, sizeof(done)))
+    {
+        SetGuestLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
+    if (!CheckCurrentGuestMemoryProcess(process, PROCESS_VM_READ)) return FALSE;
+    SYSTEM_INFO info{};
+    BridgeGetSystemInfo(&info);
+    const SIZE_T pageSize = info.dwPageSize;
+    if (!pageSize)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    const SIZE_T sourceBase = reinterpret_cast<SIZE_T>(source);
+    const SIZE_T targetBase = reinterpret_cast<SIZE_T>(target);
+    const SIZE_T limit = (std::numeric_limits<SIZE_T>::max)();
+    if (count && (count - 1 > limit - sourceBase || count - 1 > limit - targetBase))
+    {
+        SetGuestLastError(ERROR_PARTIAL_COPY);
+        return FALSE;
+    }
+    if (!CheckMemoryCopyRange(sourceBase, count, false) || !CheckMemoryCopyRange(targetBase, count, true))
+    {
+        SetGuestLastError(ERROR_PARTIAL_COPY);
+        return FALSE;
+    }
+    while (done < count)
+    {
+        const SIZE_T address = sourceBase + done;
+        const SIZE_T destination = targetBase + done;
+        const SIZE_T chunk = (std::min)((std::min)(count - done, pageSize - address % pageSize),
+            pageSize - destination % pageSize);
+        if (!CopyConsoleBytes(reinterpret_cast<void*>(destination), reinterpret_cast<const void*>(address), chunk)) break;
+        done += chunk;
+    }
+    if (copied && !CopyConsoleBytes(copied, &done, sizeof(done)))
+    {
+        SetGuestLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
+    SetGuestLastError(done == count ? ERROR_SUCCESS : ERROR_PARTIAL_COPY);
+    return done == count;
 }
 BOOL WINAPI BridgeGetVolumePathNameW(LPCWSTR path,LPWSTR output,DWORD length){
     auto storage=CurrentGuestStorageContext();std::wstring resolved;DWORD error=0;
@@ -278,6 +419,59 @@ BOOL WINAPI BridgeGetVolumePathNameA(LPCSTR path, LPSTR output, DWORD length)
 
 namespace
 {
+    constexpr std::wstring_view GuestDosDriveName = L"C:";
+    // A DOS device name has neither the extended-path prefix nor a trailing slash.
+    constexpr std::wstring_view GuestDosVolumeName(GuestVolumeGuidPath + 4, ARRAYSIZE(GuestVolumeGuidPath) - 6);
+
+    template<typename Char>
+    DWORD QueryGuestDosDevice(const Char* device, Char* output, DWORD capacity)
+    {
+        if (!capacity)
+        { SetGuestLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
+
+        constexpr size_t listSize = GuestDosDriveName.size() + GuestDosVolumeName.size() + 3;
+        static_assert(listSize > ARRAYSIZE(GuestVolumeDevicePath));
+        Char result[listSize]{};
+        size_t count = 0;
+        const auto append = [&](std::wstring_view name)
+        {
+            for (const auto character : name) result[count++] = static_cast<Char>(character);
+            result[count++] = 0;
+        };
+        if (device)
+        {
+            wchar_t name[GuestDosVolumeName.size() + 1]{};
+            size_t length = 0;
+            for (; length < ARRAYSIZE(name); ++length)
+            {
+                Char character = 0;
+                if (!CopyConsoleBytes(&character, device + length, sizeof(character)))
+                { SetGuestLastError(ERROR_NOACCESS); return 0; }
+                if (!character) break;
+                name[length] = static_cast<wchar_t>(character);
+            }
+            const bool drive = length == GuestDosDriveName.size() &&
+                _wcsnicmp(name, GuestDosDriveName.data(), length) == 0;
+            const bool volume = length == GuestDosVolumeName.size() &&
+                _wcsnicmp(name, GuestDosVolumeName.data(), length) == 0;
+            if (!drive && !volume)
+            { SetGuestLastError(ERROR_FILE_NOT_FOUND); return 0; }
+            append(GuestVolumeDevicePath);
+            if (capacity > count) ++count;
+        }
+        else
+        {
+            append(GuestDosDriveName);
+            append(GuestDosVolumeName);
+            ++count;
+        }
+        if (capacity < count)
+        { SetGuestLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
+        if (!output || !CopyConsoleBytes(output, result, count * sizeof(Char)))
+        { SetGuestLastError(ERROR_NOACCESS); return 0; }
+        return static_cast<DWORD>(count);
+    }
+
     template<typename Char>
     bool CopyGuestVolumeName(Char* output, DWORD capacity)
     {
@@ -331,6 +525,16 @@ namespace
         SetGuestLastError(paths ? ERROR_NOACCESS : ERROR_INVALID_PARAMETER);
         return FALSE;
     }
+}
+
+DWORD WINAPI BridgeQueryDosDeviceW(LPCWSTR device, LPWSTR output, DWORD capacity)
+{
+    return QueryGuestDosDevice(device, output, capacity);
+}
+
+DWORD WINAPI BridgeQueryDosDeviceA(LPCSTR device, LPSTR output, DWORD capacity)
+{
+    return QueryGuestDosDevice(device, output, capacity);
 }
 
 HANDLE WINAPI BridgeFindFirstVolumeW(LPWSTR output, DWORD capacity)
@@ -444,7 +648,7 @@ BOOL WINAPI BridgeNeedCurrentDirectoryForExePathW(LPCWSTR name)
 BOOL WINAPI BridgeNeedCurrentDirectoryForExePathA(LPCSTR name)
 {
     std::wstring wide;
-    return DecodeGuestAnsiPath(name, wide) && BridgeNeedCurrentDirectoryForExePathW(name ? wide.c_str() : nullptr);
+    return DecodeGuestAnsiPath(name, wide, CP_ACP) && BridgeNeedCurrentDirectoryForExePathW(name ? wide.c_str() : nullptr);
 }
 BOOL WINAPI BridgeSetEnvironmentStringsW(LPWCH block)
 {
@@ -580,15 +784,16 @@ DWORD WINAPI BridgeSearchPathA(LPCSTR search, LPCSTR file, LPCSTR extension, DWO
     try
     {
         std::wstring directories, name, suffix, full;
-        if (!DecodeGuestAnsiPath(search, directories) || !DecodeGuestAnsiPath(file, name) ||
-            !DecodeGuestAnsiPath(extension, suffix)) return 0;
+        const UINT codePage = GuestFileApiCodePage();
+        if (!DecodeGuestAnsiPath(search, directories, codePage) || !DecodeGuestAnsiPath(file, name, codePage) ||
+            !DecodeGuestAnsiPath(extension, suffix, codePage)) return 0;
         size_t part = std::wstring::npos;
         if (!FindGuestSearchPath(search ? directories.c_str() : nullptr, file ? name.c_str() : nullptr,
             extension ? suffix.c_str() : nullptr, full, part)) return 0;
-        const DWORD length = CopyGuestAnsiString(full.c_str(), capacity, output);
+        const DWORD length = CopyGuestAnsiString(full.c_str(), capacity, output, codePage);
         if (filePart && length && length < capacity && part != std::wstring::npos)
         {
-            const int prefix = part ? BridgeWideCharToMultiByte(CP_ACP, 0, full.c_str(),
+            const int prefix = part ? BridgeWideCharToMultiByte(codePage, 0, full.c_str(),
                 static_cast<int>(part), nullptr, 0, nullptr, nullptr) : 0;
             if (part && !prefix) return 0;
             *filePart = output + prefix;
@@ -704,44 +909,56 @@ WORD WINAPI BridgeGetMaximumProcessorGroupCount()
     return groups ? groups->MaximumGroupCount : 0;
 }
 
-bool ReadNumaTopology(USHORT node, DWORD& highest, GROUP_AFFINITY& affinity)
+template<typename Visitor>
+bool VisitNumaTopology(bool includeAllGroups, Visitor visit)
 {
     std::vector<ULONG_PTR> storage;
     DWORD length = 0;
-    if (!ReadProcessorTopology(RelationNumaNode, storage, length)) return false;
+    auto relationship = includeAllGroups ? RelationNumaNodeEx : RelationNumaNode;
+    const DWORD previousError = BridgeGetLastError();
+    if (!ReadProcessorTopology(relationship, storage, length))
+    {
+        const DWORD error = BridgeGetLastError();
+        if (relationship != RelationNumaNodeEx ||
+            (error != ERROR_INVALID_PARAMETER && error != ERROR_NOT_SUPPORTED))
+            return false;
+        relationship = RelationNumaNode;
+        if (!ReadProcessorTopology(relationship, storage, length)) return false;
+        SetGuestLastError(previousError);
+    }
     const auto* bytes = reinterpret_cast<const BYTE*>(storage.data());
     constexpr size_t header = offsetof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX, NumaNode) +
-        offsetof(NUMA_NODE_RELATIONSHIP, GroupMask) + sizeof(GROUP_AFFINITY);
-    bool found = false;
+        offsetof(NUMA_NODE_RELATIONSHIP, GroupMask);
     for (DWORD offset = 0; offset < length;)
     {
         const auto* record = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(bytes + offset);
-        if (length - offset < header || record->Size < header || record->Size > length - offset ||
-            record->Size % alignof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) || record->Relationship != RelationNumaNode)
+        if (length - offset < header + sizeof(GROUP_AFFINITY) ||
+            record->Size < header + sizeof(GROUP_AFFINITY) || record->Size > length - offset ||
+            record->Size % alignof(SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX) ||
+            (record->Relationship != RelationNumaNode && record->Relationship != relationship))
         {
             SetGuestLastError(ERROR_INVALID_DATA);
             return false;
         }
-        highest = (std::max)(highest, record->NumaNode.NodeNumber);
-        if (record->NumaNode.NodeNumber == node)
+        const WORD groupCount = relationship == RelationNumaNodeEx ? record->NumaNode.GroupCount : 1;
+        if (!groupCount || groupCount > (record->Size - header) / sizeof(GROUP_AFFINITY))
         {
-            affinity.Mask = record->NumaNode.GroupMask.Mask;
-            affinity.Group = record->NumaNode.GroupMask.Group;
-            found = true;
+            SetGuestLastError(ERROR_INVALID_DATA);
+            return false;
         }
+        const auto* masks = reinterpret_cast<const GROUP_AFFINITY*>(bytes + offset + header);
+        visit(record->NumaNode.NodeNumber, masks, groupCount);
         offset += record->Size;
     }
-    if (node == MAXWORD || found) return true;
-    SetGuestLastError(ERROR_INVALID_PARAMETER);
-    return false;
+    return true;
 }
 
 BOOL WINAPI BridgeGetNumaHighestNodeNumber(PULONG highest)
 {
     DWORD result = 0;
-    GROUP_AFFINITY unused{};
     if (!highest) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (!ReadNumaTopology(MAXWORD, result, unused)) return FALSE;
+    if (!VisitNumaTopology(false, [&](DWORD node, const GROUP_AFFINITY*, WORD)
+        { result = (std::max)(result, node); })) return FALSE;
     if (CopyConsoleBytes(highest, &result, sizeof(result))) return TRUE;
     SetGuestLastError(ERROR_NOACCESS);
     return FALSE;
@@ -749,11 +966,93 @@ BOOL WINAPI BridgeGetNumaHighestNodeNumber(PULONG highest)
 
 BOOL WINAPI BridgeGetNumaNodeProcessorMaskEx(USHORT node, PGROUP_AFFINITY affinity)
 {
-    DWORD unused = 0;
     GROUP_AFFINITY result{};
     if (!affinity || node == MAXWORD) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (!ReadNumaTopology(node, unused, result)) return FALSE;
+    bool found = false;
+    if (!VisitNumaTopology(false, [&](DWORD number, const GROUP_AFFINITY* masks, WORD)
+    {
+        if (number == node)
+        {
+            result.Mask = masks[0].Mask;
+            result.Group = masks[0].Group;
+            found = true;
+        }
+    })) return FALSE;
+    if (!found) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (CopyConsoleBytes(affinity, &result, sizeof(result))) return TRUE;
+    SetGuestLastError(ERROR_NOACCESS);
+    return FALSE;
+}
+
+BOOL WINAPI BridgeGetNumaNodeProcessorMask(UCHAR node, PULONGLONG mask)
+{
+    if (!mask) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    GROUP_AFFINITY affinity{};
+    if (!BridgeGetNumaNodeProcessorMaskEx(node, &affinity)) return FALSE;
+    PROCESSOR_NUMBER current{};
+    ::GetCurrentProcessorNumberEx(&current);
+    const ULONGLONG result = affinity.Group == current.Group ? affinity.Mask : 0;
+    if (CopyConsoleBytes(mask, &result, sizeof(result))) return TRUE;
+    SetGuestLastError(ERROR_NOACCESS);
+    return FALSE;
+}
+
+bool FindNumaProcessorNode(const PROCESSOR_NUMBER& processor, USHORT& node)
+{
+    if (processor.Reserved || processor.Number >= std::numeric_limits<KAFFINITY>::digits)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return false;
+    }
+    const KAFFINITY bit = static_cast<KAFFINITY>(1) << processor.Number;
+    USHORT result = MAXWORD;
+    if (!VisitNumaTopology(true, [&](DWORD number, const GROUP_AFFINITY* masks, WORD groupCount)
+    {
+        if (number >= MAXWORD) return;
+        for (WORD index = 0; index < groupCount; ++index)
+        {
+            if (masks[index].Group == processor.Group && (masks[index].Mask & bit))
+            {
+                result = static_cast<USHORT>(number);
+                break;
+            }
+        }
+    })) return false;
+    if (result == MAXWORD)
+    {
+        SetGuestLastError(ERROR_INVALID_PARAMETER);
+        return false;
+    }
+    node = result;
+    return true;
+}
+
+BOOL WINAPI BridgeGetNumaProcessorNodeEx(const PROCESSOR_NUMBER* processor, PUSHORT node)
+{
+    if (!processor || !node) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    PROCESSOR_NUMBER input{};
+    if (!CopyConsoleBytes(&input, processor, sizeof(input)))
+    {
+        SetGuestLastError(ERROR_NOACCESS);
+        return FALSE;
+    }
+    USHORT result = MAXWORD;
+    const bool found = FindNumaProcessorNode(input, result);
+    if (CopyConsoleBytes(node, &result, sizeof(result))) return found ? TRUE : FALSE;
+    SetGuestLastError(ERROR_NOACCESS);
+    return FALSE;
+}
+
+BOOL WINAPI BridgeGetNumaProcessorNode(UCHAR processor, PUCHAR node)
+{
+    if (!node) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    PROCESSOR_NUMBER input{};
+    ::GetCurrentProcessorNumberEx(&input);
+    input.Number = processor;
+    USHORT wideNode = MAXWORD;
+    const bool found = FindNumaProcessorNode(input, wideNode);
+    const UCHAR result = found ? static_cast<UCHAR>(wideNode) : 0xff;
+    if (CopyConsoleBytes(node, &result, sizeof(result))) return found ? TRUE : FALSE;
     SetGuestLastError(ERROR_NOACCESS);
     return FALSE;
 }
@@ -1291,6 +1590,50 @@ BOOL WINAPI BridgeSetThreadPriorityBoost(HANDLE thread, BOOL disabled)
     return FALSE;
 }
 
+namespace
+{
+    LONG MeasureThreadDescription(PCWSTR description, USHORT& bytes)
+    {
+        constexpr size_t maxCharacters = USHRT_MAX / sizeof(wchar_t);
+        __try
+        {
+            const size_t length = description ? wcsnlen_s(description, maxCharacters + 1) : 0;
+            if (length > maxCharacters) return NtInvalidParameter;
+            bytes = static_cast<USHORT>(length * sizeof(wchar_t));
+            return 0;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return NtAccessViolation; }
+    }
+}
+
+HRESULT WINAPI BridgeSetThreadDescription(HANDLE thread, PCWSTR description)
+{
+    USHORT bytes = 0;
+    const LONG status = MeasureThreadDescription(description, bytes);
+    if (status) return HRESULT_FROM_NT(status);
+    const GuestUnicodeString name{bytes, bytes, const_cast<PWSTR>(description)};
+    return HRESULT_FROM_NT(GuestNtSetInformationThread(thread,
+        static_cast<ULONG>(GuestThreadInformationClass::Name), &name, sizeof(name)));
+}
+
+HRESULT WINAPI BridgeGetThreadDescription(HANDLE thread, PWSTR* output)
+{
+    const PreserveNativeLastError preserve;
+    if (!output) return E_POINTER;
+    const auto kernel = CurrentGuestKernelContext();
+    DWORD error = ERROR_INVALID_HANDLE;
+    std::wstring description;
+    if (!kernel || !kernel->ThreadDescription(thread, description, false, &error))
+        return HRESULT_FROM_NT(NativeStatus(error));
+    const auto bytes = (description.size() + 1) * sizeof(wchar_t);
+    const auto value = static_cast<PWSTR>(BridgeLocalAlloc(LMEM_FIXED, bytes));
+    if (!value) return E_OUTOFMEMORY;
+    memcpy(value, description.c_str(), bytes);
+    if (CopyConsoleBytes(output, &value, sizeof(value))) return HRESULT_FROM_NT(0);
+    BridgeLocalFree(value);
+    return E_POINTER;
+}
+
 ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     ImportResolution result{ImportDisposition::Unsupported,L"No extended kernel adapter.",0};
     static const struct { const wchar_t* name; ULONGLONG address; } exports[] = {
@@ -1301,6 +1644,8 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("SetThreadPriority",BridgeSetThreadPriority)
     KERNEL_EXTRA("GetThreadPriorityBoost",BridgeGetThreadPriorityBoost)
     KERNEL_EXTRA("SetThreadPriorityBoost",BridgeSetThreadPriorityBoost)
+    KERNEL_EXTRA("GetThreadDescription",BridgeGetThreadDescription)
+    KERNEL_EXTRA("SetThreadDescription",BridgeSetThreadDescription)
     KERNEL_EXTRA("SwitchToThread",::SwitchToThread)
     KERNEL_EXTRA("DelayLoadFailureHook",BridgeDelayLoadFailureHook)
     KERNEL_EXTRA("CreateThreadpoolTimer",BridgeCreateThreadpoolTimer)
@@ -1381,6 +1726,24 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("LocaleNameToLCID",BridgeLocaleNameToLCID)
     KERNEL_EXTRA("ResolveLocaleName",BridgeResolveLocaleName)
     KERNEL_EXTRA("IsValidLocaleName",BridgeIsValidLocaleName)
+    KERNEL_EXTRA("EnumSystemLocalesA",BridgeEnumSystemLocalesA)
+    KERNEL_EXTRA("EnumSystemLocalesW",BridgeEnumSystemLocalesW)
+    KERNEL_EXTRA("EnumSystemLocalesEx",BridgeEnumSystemLocalesEx)
+    KERNEL_EXTRA("EnumSystemCodePagesW",BridgeEnumSystemCodePagesW)
+    KERNEL_EXTRA("EnumDateFormatsA",BridgeEnumDateFormatsA)
+    KERNEL_EXTRA("EnumDateFormatsW",BridgeEnumDateFormatsW)
+    KERNEL_EXTRA("EnumDateFormatsExA",BridgeEnumDateFormatsExA)
+    KERNEL_EXTRA("EnumDateFormatsExW",BridgeEnumDateFormatsExW)
+    KERNEL_EXTRA("EnumDateFormatsExEx",BridgeEnumDateFormatsExEx)
+    KERNEL_EXTRA("EnumTimeFormatsA",BridgeEnumTimeFormatsA)
+    KERNEL_EXTRA("EnumTimeFormatsW",BridgeEnumTimeFormatsW)
+    KERNEL_EXTRA("EnumTimeFormatsEx",BridgeEnumTimeFormatsEx)
+    KERNEL_EXTRA("EnumCalendarInfoA",BridgeEnumCalendarInfoA)
+    KERNEL_EXTRA("EnumCalendarInfoW",BridgeEnumCalendarInfoW)
+    KERNEL_EXTRA("EnumCalendarInfoExA",BridgeEnumCalendarInfoExA)
+    KERNEL_EXTRA("EnumCalendarInfoExW",BridgeEnumCalendarInfoExW)
+    KERNEL_EXTRA("EnumCalendarInfoExEx",BridgeEnumCalendarInfoExEx)
+    KERNEL_EXTRA("GetCalendarInfoEx",BridgeGetCalendarInfoEx)
     KERNEL_EXTRA("FindNLSStringEx",BridgeFindNLSStringEx)
     KERNEL_EXTRA("FindStringOrdinal",BridgeFindStringOrdinal)
     KERNEL_EXTRA("FoldStringA",BridgeFoldStringA)
@@ -1429,6 +1792,11 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("SetLocalTime",BridgeSetLocalTime)
     KERNEL_EXTRA("DebugBreak",BridgeDebugBreak)
     KERNEL_EXTRA("VirtualQuery",BridgeVirtualQuery)
+    KERNEL_EXTRA("VirtualAllocEx",BridgeVirtualAllocEx)
+    KERNEL_EXTRA("VirtualFreeEx",BridgeVirtualFreeEx)
+    KERNEL_EXTRA("VirtualProtectEx",BridgeVirtualProtectEx)
+    KERNEL_EXTRA("VirtualQueryEx",BridgeVirtualQueryEx)
+    KERNEL_EXTRA("FlushInstructionCache",BridgeFlushInstructionCache)
     KERNEL_EXTRA("ReadProcessMemory",BridgeReadProcessMemory)
     KERNEL_EXTRA("GetVolumePathNameW",BridgeGetVolumePathNameW)
     KERNEL_EXTRA("GetVolumePathNameA",BridgeGetVolumePathNameA)
@@ -1441,6 +1809,8 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("GetVolumeNameForVolumeMountPointA",BridgeGetVolumeNameForVolumeMountPointA)
     KERNEL_EXTRA("GetVolumePathNamesForVolumeNameW",BridgeGetVolumePathNamesForVolumeNameW)
     KERNEL_EXTRA("GetVolumePathNamesForVolumeNameA",BridgeGetVolumePathNamesForVolumeNameA)
+    KERNEL_EXTRA("QueryDosDeviceW",BridgeQueryDosDeviceW)
+    KERNEL_EXTRA("QueryDosDeviceA",BridgeQueryDosDeviceA)
     KERNEL_EXTRA("FindFirstChangeNotificationA",BridgeFindFirstChangeNotificationA)
     KERNEL_EXTRA("GetVolumeInformationByHandleW",BridgeGetVolumeInformationByHandleW)
     KERNEL_EXTRA("ReOpenFile",BridgeReOpenFile)
@@ -1451,7 +1821,10 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("SearchPathW",BridgeSearchPathW)
     KERNEL_EXTRA("SearchPathA",BridgeSearchPathA)
     KERNEL_EXTRA("GetNumaHighestNodeNumber",BridgeGetNumaHighestNodeNumber)
+    KERNEL_EXTRA("GetNumaNodeProcessorMask",BridgeGetNumaNodeProcessorMask)
     KERNEL_EXTRA("GetNumaNodeProcessorMaskEx",BridgeGetNumaNodeProcessorMaskEx)
+    KERNEL_EXTRA("GetNumaProcessorNode",BridgeGetNumaProcessorNode)
+    KERNEL_EXTRA("GetNumaProcessorNodeEx",BridgeGetNumaProcessorNodeEx)
     KERNEL_EXTRA("GetLogicalProcessorInformation",BridgeGetLogicalProcessorInformation)
     KERNEL_EXTRA("GetLogicalProcessorInformationEx",BridgeGetLogicalProcessorInformationEx)
     KERNEL_EXTRA("GetActiveProcessorCount",BridgeGetActiveProcessorCount)

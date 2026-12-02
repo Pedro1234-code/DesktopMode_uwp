@@ -2,6 +2,7 @@
 #include "Bridge\\GuestKernel.h"
 #include "Bridge/GuestIoCompletionPort.h"
 #include "Bridge/GuestModule.h"
+#include "Bridge/GuestRegistry.h"
 #include "Bridge/GuestRuntime.h"
 #include "Bridge/GuestStorage.h"
 #include "Bridge/Kernel32Shims.h"
@@ -125,6 +126,26 @@ GuestKernelContext::GuestKernelContext(const GuestKernelContext* parent)
 GuestKernelContext::~GuestKernelContext()
 {
     CloseAll();
+}
+
+DWORD GuestKernelContext::SetProcessErrorMode(DWORD mode, bool keepAlignmentFlag)
+{
+    if (!keepAlignmentFlag) return m_processErrorMode.exchange(mode);
+    constexpr DWORD noAlignmentFaults = 0x4; // SEM_NOALIGNMENTFAULTEXCEPT
+    DWORD previous = m_processErrorMode.load();
+    while (!m_processErrorMode.compare_exchange_weak(previous, mode | (previous & noAlignmentFaults)))
+    {
+    }
+    return previous;
+}
+
+DWORD* GuestKernelContext::CurrentThreadHardErrorMode() const
+{
+    if (g_currentGuestKernel != this) return nullptr;
+    auto* scope = g_currentGuestKernelScope;
+    while (scope && scope->m_previous == this && scope->m_previousScope)
+        scope = scope->m_previousScope;
+    return scope ? &scope->m_threadHardErrorMode : nullptr;
 }
 
 HANDLE GuestKernelContext::CreatePrivateHeap(
@@ -1127,6 +1148,25 @@ bool GuestKernelContext::ThreadPriorityBoost(HANDLE handle, BOOL& disabled, bool
     return true;
 }
 
+bool GuestKernelContext::ThreadDescription(HANDLE handle, std::wstring& description, bool set, DWORD* error) const
+{
+    const auto thread = FindSchedulingThread(handle, set, error);
+    if (!thread) return false;
+    try
+    {
+        std::lock_guard<std::mutex> guard(s_dispatcherLock);
+        if (set) thread->threadDescription.swap(description);
+        else description = thread->threadDescription;
+        SetWin32Error(error, ERROR_SUCCESS);
+        return true;
+    }
+    catch (const std::bad_alloc&)
+    {
+        SetWin32Error(error, ERROR_NOT_ENOUGH_MEMORY);
+        return false;
+    }
+}
+
 bool GuestKernelContext::GetCompletionTimes(HANDLE handle, bool process,
     CompletionTimes& times, DWORD* error) const
 {
@@ -1916,7 +1956,9 @@ bool GuestKernelContext::ResolveWaitHandles(
         SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
         return false;
     }
-    const auto storage = CurrentGuestKernelContext() == this ? CurrentGuestStorageContext() : nullptr;
+    const bool current = CurrentGuestKernelContext() == this;
+    const auto storage = current ? CurrentGuestStorageContext() : nullptr;
+    const auto registry = current ? CurrentGuestRegistryContext() : nullptr;
     for (DWORD index = 0; index < count; ++index)
     {
         DWORD access = 0;
@@ -1925,6 +1967,11 @@ bool GuestKernelContext::ResolveWaitHandles(
         {
             object = storage->LookupFileSignal(handles[index]).m_object;
             if (object) access = SYNCHRONIZE;
+        }
+        if (!object && registry && registry->HasOpenHandle(static_cast<HKEY>(handles[index])))
+        {
+            SetWin32Error(win32Error, ERROR_ACCESS_DENIED);
+            return false;
         }
         if (!object || object->kind == ObjectKind::Token || object->kind == ObjectKind::GraphicsHandle ||
             object->kind == ObjectKind::ToolhelpSnapshot || object->kind == ObjectKind::FileMapping)

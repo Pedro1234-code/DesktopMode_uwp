@@ -12,7 +12,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 
 | Library | Direct | Alias / forwarder | Generated typed stub | Existing stub / conditional | Diagnostic stub | No binding identified | Total | Binding % | Release x64 resolution % |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 2930 | 503 | 4 | 291 | 82795 | 34528 | 121051 | 2.8% | 71.5% |
+| **Total** | 3066 | 530 | 3 | 338 | 82586 | 34528 | 121051 | 3.0% | 71.5% |
 | `1394bus.sys` | 0 | 0 | 0 | 0 | 3 | 0 | 3 | 0.0% | 100.0% |
 | `accessibilitycpl.dll` | 0 | 0 | 0 | 0 | 2 | 4 | 6 | 0.0% | 33.3% |
 | `acgenral.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
@@ -51,7 +51,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `api-ms-win-core-errorhandling-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 7 | 7 | 0.0% | 0.0% |
 | `api-ms-win-core-fibers-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 4 | 4 | 0.0% | 0.0% |
 | `api-ms-win-core-file-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 76 | 76 | 0.0% | 0.0% |
-| `api-ms-win-core-file-l1-2-0.dll` | 0 | 1 | 0 | 0 | 3 | 0 | 4 | 25.0% | 100.0% |
+| `api-ms-win-core-file-l1-2-0.dll` | 0 | 2 | 0 | 0 | 2 | 0 | 4 | 50.0% | 100.0% |
 | `api-ms-win-core-file-l2-1-0.dll` | 0 | 7 | 0 | 0 | 4 | 0 | 11 | 63.6% | 100.0% |
 | `api-ms-win-core-handle-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 4 | 4 | 0.0% | 0.0% |
 | `api-ms-win-core-heap-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 16 | 16 | 0.0% | 0.0% |
@@ -59,14 +59,14 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `api-ms-win-core-io-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 7 | 7 | 0.0% | 0.0% |
 | `api-ms-win-core-libraryloader-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 23 | 23 | 0.0% | 0.0% |
 | `api-ms-win-core-localization-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 47 | 47 | 0.0% | 0.0% |
-| `api-ms-win-core-localization-l1-2-0.dll` | 0 | 30 | 0 | 0 | 29 | 0 | 59 | 50.8% | 100.0% |
+| `api-ms-win-core-localization-l1-2-0.dll` | 0 | 32 | 0 | 0 | 27 | 0 | 59 | 54.2% | 100.0% |
 | `api-ms-win-core-localregistry-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 40 | 40 | 0.0% | 0.0% |
 | `api-ms-win-core-memory-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 16 | 16 | 0.0% | 0.0% |
 | `api-ms-win-core-misc-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 34 | 34 | 0.0% | 0.0% |
 | `api-ms-win-core-namedpipe-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 11 | 11 | 0.0% | 0.0% |
 | `api-ms-win-core-processenvironment-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 22 | 22 | 0.0% | 0.0% |
 | `api-ms-win-core-processthreads-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 49 | 49 | 0.0% | 0.0% |
-| `api-ms-win-core-processthreads-l1-1-1.dll` | 0 | 5 | 0 | 0 | 9 | 0 | 14 | 35.7% | 100.0% |
+| `api-ms-win-core-processthreads-l1-1-1.dll` | 0 | 6 | 0 | 0 | 8 | 0 | 14 | 42.9% | 100.0% |
 | `api-ms-win-core-profile-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 2 | 2 | 0.0% | 0.0% |
 | `api-ms-win-core-rtlsupport-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 15 | 15 | 0.0% | 0.0% |
 | `api-ms-win-core-string-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 8 | 8 | 0.0% | 0.0% |
@@ -74,7 +74,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `api-ms-win-core-synch-l1-2-0.dll` | 0 | 14 | 0 | 0 | 3 | 0 | 17 | 82.4% | 100.0% |
 | `api-ms-win-core-sysinfo-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 28 | 28 | 0.0% | 0.0% |
 | `api-ms-win-core-threadpool-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 42 | 42 | 0.0% | 0.0% |
-| `api-ms-win-core-timezone-l1-1-0.dll` | 0 | 4 | 0 | 0 | 5 | 0 | 9 | 44.4% | 100.0% |
+| `api-ms-win-core-timezone-l1-1-0.dll` | 0 | 7 | 0 | 0 | 2 | 0 | 9 | 77.8% | 100.0% |
 | `api-ms-win-core-ums-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 14 | 14 | 0.0% | 0.0% |
 | `api-ms-win-core-util-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 5 | 5 | 0.0% | 0.0% |
 | `api-ms-win-core-xstate-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 8 | 8 | 0.0% | 0.0% |
@@ -97,10 +97,10 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `api-ms-win-downlevel-advapi32-l1-1-0.dll` | 0 | 38 | 0 | 0 | 106 | 1 | 145 | 26.2% | 99.3% |
 | `api-ms-win-downlevel-advapi32-l2-1-0.dll` | 0 | 4 | 0 | 0 | 10 | 0 | 14 | 28.6% | 100.0% |
 | `api-ms-win-downlevel-normaliz-l1-1-0.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
-| `api-ms-win-downlevel-ole32-l1-1-0.dll` | 0 | 16 | 0 | 0 | 32 | 0 | 48 | 33.3% | 100.0% |
+| `api-ms-win-downlevel-ole32-l1-1-0.dll` | 0 | 32 | 0 | 0 | 16 | 0 | 48 | 66.7% | 100.0% |
 | `api-ms-win-downlevel-shell32-l1-1-0.dll` | 0 | 0 | 0 | 0 | 3 | 0 | 3 | 0.0% | 100.0% |
 | `api-ms-win-downlevel-shlwapi-l1-1-0.dll` | 0 | 107 | 0 | 0 | 48 | 0 | 155 | 69.0% | 100.0% |
-| `api-ms-win-downlevel-shlwapi-l2-1-0.dll` | 0 | 27 | 0 | 0 | 29 | 0 | 56 | 48.2% | 100.0% |
+| `api-ms-win-downlevel-shlwapi-l2-1-0.dll` | 0 | 30 | 0 | 0 | 26 | 0 | 56 | 53.6% | 100.0% |
 | `api-ms-win-downlevel-user32-l1-1-0.dll` | 0 | 7 | 0 | 0 | 15 | 0 | 22 | 31.8% | 100.0% |
 | `api-ms-win-downlevel-version-l1-1-0.dll` | 0 | 4 | 0 | 0 | 2 | 0 | 6 | 66.7% | 100.0% |
 | `api-ms-win-security-base-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 97 | 97 | 0.0% | 0.0% |
@@ -482,7 +482,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `colorui.dll` | 0 | 0 | 0 | 0 | 4 | 2 | 6 | 0.0% | 66.7% |
 | `comadmin.dll` | 0 | 0 | 0 | 0 | 4 | 0 | 4 | 0.0% | 100.0% |
 | `comcat.dll` | 0 | 0 | 0 | 0 | 4 | 0 | 4 | 0.0% | 100.0% |
-| `comctl32.dll` | 30 | 8 | 0 | 0 | 116 | 26 | 180 | 21.1% | 85.6% |
+| `comctl32.dll` | 33 | 8 | 0 | 12 | 101 | 26 | 180 | 22.8% | 85.6% |
 | `comdlg32.dll` | 9 | 0 | 0 | 2 | 18 | 1 | 30 | 30.0% | 96.7% |
 | `commig.dll` | 0 | 0 | 0 | 0 | 2 | 2 | 4 | 0.0% | 50.0% |
 | `compatjit.dll` | 0 | 0 | 0 | 0 | 1 | 1 | 2 | 0.0% | 50.0% |
@@ -1221,8 +1221,8 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `kdcom.dll` | 0 | 0 | 0 | 0 | 9 | 0 | 9 | 0.0% | 100.0% |
 | `kdusb.dll` | 0 | 0 | 0 | 0 | 9 | 0 | 9 | 0.0% | 100.0% |
 | `kerberos.dll` | 0 | 0 | 0 | 0 | 9 | 1 | 10 | 0.0% | 90.0% |
-| `kernel32.dll` | 531 | 3 | 4 | 63 | 758 | 28 | 1387 | 38.5% | 98.0% |
-| `kernelbase.dll` | 327 | 2 | 0 | 12 | 273 | 12 | 626 | 52.6% | 98.1% |
+| `kernel32.dll` | 566 | 3 | 3 | 67 | 720 | 28 | 1387 | 41.0% | 98.0% |
+| `kernelbase.dll` | 349 | 2 | 0 | 15 | 248 | 12 | 626 | 56.1% | 98.1% |
 | `keyiso.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
 | `keymgr.dll` | 0 | 0 | 0 | 0 | 9 | 1 | 10 | 0.0% | 90.0% |
 | `kmddsp.tsp` | 0 | 0 | 0 | 0 | 37 | 0 | 37 | 0.0% | 100.0% |
@@ -1546,7 +1546,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `nshwfp.dll` | 0 | 0 | 0 | 0 | 7 | 0 | 7 | 0.0% | 100.0% |
 | `nsi.dll` | 0 | 0 | 0 | 0 | 26 | 0 | 26 | 0.0% | 100.0% |
 | `nsisvc.dll` | 0 | 0 | 0 | 0 | 1 | 1 | 2 | 0.0% | 50.0% |
-| `ntdll.dll` | 170 | 1 | 0 | 77 | 1725 | 19 | 1992 | 8.6% | 99.0% |
+| `ntdll.dll` | 179 | 1 | 0 | 81 | 1712 | 19 | 1992 | 9.0% | 99.0% |
 | `ntdsapi.dll` | 0 | 0 | 0 | 0 | 105 | 8 | 113 | 0.0% | 92.9% |
 | `ntevt.dll` | 0 | 0 | 0 | 0 | 4 | 0 | 4 | 0.0% | 100.0% |
 | `ntlanman.dll` | 0 | 0 | 0 | 0 | 15 | 3 | 18 | 0.0% | 83.3% |
@@ -1575,10 +1575,10 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `odbctrac.dll` | 0 | 0 | 0 | 0 | 121 | 2 | 123 | 0.0% | 98.4% |
 | `oemhelpins.dll` | 0 | 0 | 0 | 0 | 1 | 1 | 2 | 0.0% | 50.0% |
 | `ogldrv.dll` | 0 | 0 | 0 | 0 | 13 | 4 | 17 | 0.0% | 76.5% |
-| `ole32.dll` | 25 | 2 | 0 | 0 | 395 | 36 | 458 | 5.9% | 92.1% |
+| `ole32.dll` | 74 | 2 | 0 | 0 | 346 | 36 | 458 | 16.6% | 92.1% |
 | `oleacc.dll` | 0 | 0 | 0 | 0 | 21 | 3 | 24 | 0.0% | 87.5% |
 | `oleacchooks.dll` | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 0.0% | 100.0% |
-| `oleaut32.dll` | 283 | 0 | 0 | 0 | 124 | 5 | 412 | 68.7% | 98.8% |
+| `oleaut32.dll` | 289 | 0 | 0 | 0 | 118 | 5 | 412 | 70.1% | 98.8% |
 | `oledlg.dll` | 0 | 0 | 0 | 0 | 23 | 0 | 23 | 0.0% | 100.0% |
 | `oleprn.dll` | 0 | 0 | 0 | 0 | 2 | 2 | 4 | 0.0% | 50.0% |
 | `onex.dll` | 0 | 0 | 0 | 0 | 28 | 0 | 28 | 0.0% | 100.0% |
@@ -1811,7 +1811,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `shgina.dll` | 0 | 0 | 0 | 0 | 1 | 2 | 3 | 0.0% | 33.3% |
 | `shimeng.dll` | 0 | 0 | 0 | 0 | 9 | 2 | 11 | 0.0% | 81.8% |
 | `shimgvw.dll` | 0 | 0 | 0 | 0 | 5 | 4 | 9 | 0.0% | 55.6% |
-| `shlwapi.dll` | 163 | 158 | 0 | 8 | 491 | 105 | 925 | 34.7% | 88.6% |
+| `shlwapi.dll` | 166 | 158 | 0 | 11 | 485 | 105 | 925 | 35.0% | 88.6% |
 | `shmig.dll` | 0 | 0 | 0 | 0 | 1 | 1 | 2 | 0.0% | 50.0% |
 | `shpafact.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
 | `shsetup.dll` | 0 | 0 | 0 | 0 | 5 | 1 | 6 | 0.0% | 83.3% |
@@ -2001,7 +2001,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `usbperf.dll` | 0 | 0 | 0 | 0 | 3 | 0 | 3 | 0.0% | 100.0% |
 | `usbport.sys` | 0 | 0 | 0 | 0 | 3 | 1 | 4 | 0.0% | 75.0% |
 | `usbui.dll` | 0 | 0 | 0 | 0 | 4 | 4 | 8 | 0.0% | 50.0% |
-| `user32.dll` | 350 | 1 | 0 | 6 | 476 | 13 | 846 | 41.5% | 98.5% |
+| `user32.dll` | 357 | 2 | 0 | 6 | 468 | 13 | 846 | 42.4% | 98.5% |
 | `useraccountcontrolsettings.dll` | 0 | 0 | 0 | 0 | 1 | 1 | 2 | 0.0% | 50.0% |
 | `usercpl.dll` | 0 | 0 | 0 | 0 | 1 | 3 | 4 | 0.0% | 25.0% |
 | `userenv.dll` | 0 | 0 | 0 | 0 | 45 | 15 | 60 | 0.0% | 75.0% |
@@ -2011,7 +2011,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `uxinit.dll` | 0 | 0 | 0 | 0 | 10 | 4 | 14 | 0.0% | 71.4% |
 | `uxlib.dll` | 0 | 0 | 0 | 0 | 292 | 74 | 366 | 0.0% | 79.8% |
 | `uxsms.dll` | 0 | 0 | 0 | 0 | 1 | 1 | 2 | 0.0% | 50.0% |
-| `uxtheme.dll` | 0 | 0 | 0 | 14 | 96 | 28 | 138 | 0.0% | 79.7% |
+| `uxtheme.dll` | 0 | 0 | 0 | 35 | 75 | 28 | 138 | 0.0% | 79.7% |
 | `van.dll` | 0 | 0 | 0 | 0 | 6 | 0 | 6 | 0.0% | 100.0% |
 | `vault.dll` | 0 | 0 | 0 | 0 | 1 | 1 | 2 | 0.0% | 50.0% |
 | `vaultcli.dll` | 0 | 0 | 0 | 0 | 27 | 0 | 27 | 0.0% | 100.0% |
@@ -2114,7 +2114,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `wininetplugin.dll` | 0 | 0 | 0 | 0 | 6 | 4 | 10 | 0.0% | 60.0% |
 | `winipsec.dll` | 0 | 0 | 0 | 0 | 71 | 2 | 73 | 0.0% | 97.3% |
 | `winlgdep.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
-| `winmm.dll` | 0 | 0 | 0 | 0 | 181 | 0 | 181 | 0.0% | 100.0% |
+| `winmm.dll` | 2 | 0 | 0 | 0 | 179 | 0 | 181 | 1.1% | 100.0% |
 | `winnsi.dll` | 0 | 0 | 0 | 0 | 15 | 0 | 15 | 0.0% | 100.0% |
 | `winprint.dll` | 0 | 0 | 0 | 0 | 6 | 1 | 7 | 0.0% | 85.7% |
 | `winrnr.dll` | 0 | 0 | 0 | 0 | 3 | 0 | 3 | 0.0% | 100.0% |

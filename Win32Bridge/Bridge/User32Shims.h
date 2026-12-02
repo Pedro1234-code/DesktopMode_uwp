@@ -16,6 +16,7 @@ namespace Bridge
     // Clears bridge-owned USER32 handle tables at an emulated process
     // boundary.  It intentionally does not invoke guest callbacks.
     void ResetGuestUser32State();
+    void ReleaseGuestWindowMenus(HWND window);
 
     // A read-only snapshot consumed by the guest compositor.  Menu handles
     // remain private to USER32; the window layer receives only presentation
@@ -36,6 +37,7 @@ namespace Bridge
     std::vector<GuestMenuVisualItem> GetGuestMenuItems(HMENU menu);
     std::vector<GuestMenuVisualItem> GetGuestMenuBarItems(HWND window);
     bool CopyGuestIconPixels(HICON icon, MiniGdi::Surface* destination);
+    BOOL DrawGuestIconPixels(HDC dc, int x, int y, const MiniGdi::Surface& source, bool imagePass);
     bool CopyGuestExecutableIconPixels(int size, MiniGdi::Surface* destination);
     HICON StoreGuestIconPixels(const MiniGdi::Surface& source);
     HICON CreateGuestShellIcon(bool directory, int size);
@@ -165,6 +167,7 @@ namespace Bridge
     // USER32 routing instead of the host thread currently executing the shim.
     LRESULT DispatchGuestHook(int hookType, int code, WPARAM wParam,
         LPARAM lParam, DWORD targetThreadId);
+    BOOL FilterGuestMessage(const GuestAbi::Message& message, int code);
     UINT WINAPI BridgeRegisterClipboardFormatW(LPCWSTR formatName);
     HMENU WINAPI BridgeCreateMenu();
     HMENU WINAPI BridgeCreatePopupMenu();

@@ -32,6 +32,7 @@
 #include <limits>
 #include <new>
 #include <numeric>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -2075,6 +2076,13 @@ namespace
         return (std::max)(0, (std::min)(value, maximum));
     }
 
+    int ConstrainWindowExtent(int value, LONG minimum, LONG maximum)
+    {
+        const int lower = SetWindowPosExtent(minimum);
+        const int upper = (std::max)(lower, SetWindowPosExtent(maximum));
+        return (std::max)(lower, (std::min)(upper, value));
+    }
+
     bool HasArea(const RECT& rect)
     {
         return rect.left < rect.right && rect.top < rect.bottom;
@@ -2970,6 +2978,7 @@ struct GuestWindowManager::WindowRecord final
     POINT minPosition{ -1, -1 };
     POINT maxPosition{ -1, -1 };
     bool restoreToMaximized = false;
+    bool hiddenByOwner = false;
     RECT clientArea = {};
     DWORD style = 0;
     DWORD extendedStyle = 0;
@@ -3132,6 +3141,7 @@ struct GuestWindowManager::WindowRecord final
     MiniGdi::GdiContext::ClipSelection paintPreviousApplicationClip;
     std::vector<MiniGdi::GdiContext::ClipSelection> commonDcClipStack;
     bool destroyed = false;
+    bool destroying = false;
     bool nonClientCreated = false;
     bool nonClientActive = false;
     HWND lastActivePopup = nullptr;
@@ -3151,8 +3161,12 @@ struct GuestWindowManager::SentMessageRecord final
     DWORD sendState = GuestIsmexSend;
     void (CALLBACK* callback)(HWND, UINT, ULONG_PTR, LRESULT) = nullptr;
     ULONG_PTR callbackData = 0;
+    HRESULT(CALLBACK* threadProcedure)(void*) = nullptr;
+    void* threadArgument = nullptr;
     bool autoRelease = false;
     bool hostResize = false;
+    std::optional<GuestAbi::WindowPlacement> placement;
+    std::optional<int> showCommand;
     std::mutex lock;
     std::condition_variable completedChanged;
     LRESULT result = 0;
@@ -3502,6 +3516,7 @@ void GuestWindowManager::Deactivate()
     {
         {
             std::lock_guard<std::mutex> guard(sent->lock);
+            if (sent->threadProcedure && sent->dispatching && !sent->completed) continue;
             sent->cancelled = true;
             sent->completed = true;
         }
@@ -3534,6 +3549,8 @@ void GuestWindowManager::Deactivate()
     }
     for (const auto& window : abandoned)
     {
+        ForgetGuestWindowSubclasses(window->handle);
+        ReleaseGuestWindowMenus(window->handle);
         MiniGdi::DcHandle dc = MiniGdi::InvalidDc;
         {
             std::lock_guard<std::mutex> guard(window->lock);
@@ -3886,7 +3903,8 @@ HWND GuestWindowManager::CreateGuestWindow(
     // z-order and activation, but is not clipped or laid out as a child.
     const HWND suppliedParent = parent;
     const bool childWindow = (style & GuestWsChild) != 0;
-    const HWND owner = childWindow ? nullptr : suppliedParent;
+    const HWND owner = childWindow || !suppliedParent ? nullptr :
+        GetGuestWindowAncestor(suppliedParent, 2 /* GA_ROOT */, nullptr);
     parent = childWindow ? suppliedParent : nullptr;
 
     auto window = std::make_shared<WindowRecord>();
@@ -3957,19 +3975,23 @@ HWND GuestWindowManager::CreateGuestWindow(
         overlapped ? (std::max)(1, m_viewportWidth.load()) : 0);
     const int initialWindowHeight = DefaultExtent(requestedHeight,
         overlapped ? (std::max)(1, m_viewportHeight.load()) : 0);
-    window->bounds.left = defaultTopLevelX && initialWindowWidth < m_viewportWidth.load()
+    const LONG left = defaultTopLevelX && initialWindowWidth < m_viewportWidth.load()
         ? (m_viewportWidth.load() - initialWindowWidth) / 2
         : DefaultCoordinate(x);
-    window->bounds.top = defaultTopLevelY && initialWindowHeight < m_viewportHeight.load()
+    const LONG top = defaultTopLevelY && initialWindowHeight < m_viewportHeight.load()
         ? (m_viewportHeight.load() - initialWindowHeight) / 2
         : DefaultCoordinate(y);
-    window->bounds.right = SaturatingAdd(window->bounds.left, initialWindowWidth);
-    window->bounds.bottom = SaturatingAdd(window->bounds.top, initialWindowHeight);
-    window->normalBounds = window->bounds;
-    if (!window->surface.Resize(window->bounds.right - window->bounds.left, window->bounds.bottom - window->bounds.top, MiniGdi::OpaqueWhite))
+    const RECT requestedBounds{left, top, SaturatingAdd(left, initialWindowWidth), SaturatingAdd(top, initialWindowHeight)};
+    const bool needsInitialLimits = overlapped || (style & GuestMetrics::WindowStyleThickFrame) != 0;
+    if (!needsInitialLimits)
     {
-        SetWin32Error(win32Error, ERROR_NOT_ENOUGH_MEMORY);
-        return nullptr;
+        window->bounds = window->normalBounds = requestedBounds;
+        if (!window->surface.Resize(requestedBounds.right - requestedBounds.left,
+            requestedBounds.bottom - requestedBounds.top, MiniGdi::OpaqueWhite))
+        {
+            SetWin32Error(win32Error, ERROR_NOT_ENOUGH_MEMORY);
+            return nullptr;
+        }
     }
     window->dc = m_gdi.CreateDc(&window->surface);
     if (window->dc == MiniGdi::InvalidDc)
@@ -4023,14 +4045,49 @@ HWND GuestWindowManager::CreateGuestWindow(
     create.hInstance = instance;
     create.hMenu = menu;
     create.hwndParent = suppliedParent;
-    create.cy = window->bounds.bottom - window->bounds.top;
-    create.cx = window->bounds.right - window->bounds.left;
-    create.y = window->bounds.top;
-    create.x = window->bounds.left;
+    create.cy = requestedBounds.bottom - requestedBounds.top;
+    create.cx = requestedBounds.right - requestedBounds.left;
+    create.y = requestedBounds.top;
+    create.x = requestedBounds.left;
     create.style = static_cast<LONG>(style);
     create.lpszName = windowName;
     create.lpszClass = className;
     create.dwExStyle = extendedStyle;
+
+    if (needsInitialLimits)
+    {
+        // The HWND exists during WM_GETMINMAXINFO, but its window rectangle is still empty.
+        // Keep CREATESTRUCT at the requested dimensions and publish the adjusted geometry
+        // before the first creation callback uses GetWindowRect.
+        GuestAbi::MinMaxInfo limits{};
+        const bool queried = QueryGuestMinMaxInfo(window, limits);
+        DWORD sizingError = ERROR_SUCCESS;
+        {
+            std::lock_guard<std::mutex> guard(window->lock);
+            if (window->destroyed || !queried)
+                sizingError = ERROR_INVALID_PARAMETER;
+            else
+            {
+                const int boundedWidth = ConstrainWindowExtent(create.cx, limits.minTrackSize.x, limits.maxTrackSize.x);
+                const int boundedHeight = ConstrainWindowExtent(create.cy, limits.minTrackSize.y, limits.maxTrackSize.y);
+                const RECT bounds{left, top, SaturatingAdd(left, boundedWidth), SaturatingAdd(top, boundedHeight)};
+                if (!window->surface.Resize(bounds.right - bounds.left, bounds.bottom - bounds.top, MiniGdi::OpaqueWhite))
+                    sizingError = ERROR_NOT_ENOUGH_MEMORY;
+                else
+                {
+                    window->bounds = window->normalBounds = bounds;
+                    window->clientArea = {0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top};
+                    m_gdi.ResetClip(window->dc);
+                }
+            }
+        }
+        if (sizingError != ERROR_SUCCESS)
+        {
+            DestroyGuestWindow(window->handle, nullptr);
+            SetWin32Error(win32Error, sizingError);
+            return nullptr;
+        }
+    }
 
     RECT initialClient = window->bounds;
     const bool ncCreated = CallWindowProcedure(window, GuestAbi::WmNcCreate, 0,
@@ -4038,6 +4095,11 @@ HWND GuestWindowManager::CreateGuestWindow(
     if (ncCreated)
     {
         std::lock_guard<std::mutex> guard(window->lock);
+        if (window->destroyed)
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
+            return nullptr;
+        }
         window->nonClientCreated = true;
     }
     if (ncCreated)
@@ -4046,6 +4108,11 @@ HWND GuestWindowManager::CreateGuestWindow(
     if (ncCreated)
     {
         std::lock_guard<std::mutex> guard(window->lock);
+        if (window->destroyed)
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
+            return nullptr;
+        }
         if (!window->parent && window->menuBar)
             initialClient.top = (std::min)(initialClient.bottom, (std::max)(initialClient.top,
                 static_cast<LONG>(SaturatingAdd(window->bounds.top, GuestMetrics::MenuHeight))));
@@ -4067,6 +4134,14 @@ HWND GuestWindowManager::CreateGuestWindow(
         return nullptr;
     }
 
+    {
+        std::lock_guard<std::mutex> guard(window->lock);
+        if (window->destroyed)
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
+            return nullptr;
+        }
+    }
     if (registered->builtinKind == BuiltinControlKind::ListView && (style & 3u) == ListViewStyleReport)
         EnsureListViewHeader(window);
 
@@ -4556,35 +4631,18 @@ void GuestWindowManager::ClearGuestFocusForSubtree(HWND window)
     }
 }
 
-bool GuestWindowManager::WouldCreateParentCycle(HWND window, HWND proposedParent) const
+bool GuestWindowManager::InvalidGuestRelationshipLocked(HWND window, HWND target) const
 {
-    std::unordered_set<ULONG_PTR> visited;
-    HWND current = proposedParent;
+    size_t remaining = m_windows.size();
+    HWND current = target;
     while (current)
     {
-        if (current == window)
-        {
-            return true;
-        }
-
-        const ULONG_PTR token = reinterpret_cast<ULONG_PTR>(current);
-        if (token == 0 || !visited.emplace(token).second)
-        {
-            return true;
-        }
-
-        const auto record = FindWindow(current);
-        if (!record)
-        {
-            return true;
-        }
-
+        const auto found = m_windows.find(reinterpret_cast<ULONG_PTR>(current));
+        if (!remaining-- || current == window || found == m_windows.end()) return true;
+        const auto& record = found->second;
         std::lock_guard<std::mutex> guard(record->lock);
-        if (record->destroyed)
-        {
-            return true;
-        }
-        current = record->parent;
+        if (record->destroyed || record->destroying) return true;
+        current = record->parent ? record->parent : record->owner;
     }
     return false;
 }
@@ -4931,53 +4989,61 @@ BOOL GuestWindowManager::DestroyGuestWindow(HWND window, DWORD* win32Error)
         return FALSE;
     }
 
-    HWND parent = nullptr;
-    HWND owner = nullptr;
-    {
-        std::lock_guard<std::mutex> guard(record->lock);
-        if (record->destroyed)
-        {
-            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
-            return FALSE;
-        }
-        parent = record->parent;
-        owner = record->owner;
-        record->destroyed = true;
-    }
-    DetachSwapChainPanel(m_presentation, window);
-
-    // USER32 tears down child HWNDs before their parent. Snapshot first so
-    // re-entrant guest destruction cannot invalidate the iteration, then use
-    // the ordinary path for each child (including its timer/DC cleanup).
-    std::vector<std::shared_ptr<WindowRecord>> candidates;
+    std::vector<std::shared_ptr<WindowRecord>> finalization;
     {
         std::lock_guard<std::mutex> guard(m_windowsLock);
-        candidates.reserve(m_windows.size());
-        for (const auto& item : m_windows)
-        {
-            if (item.second != record)
-            {
-                candidates.push_back(item.second);
-            }
-        }
+        finalization.reserve(m_windows.size());
     }
-    for (const auto& candidate : candidates)
+    if (!NotifyGuestWindowDestruction(record, finalization))
     {
-        HWND child = nullptr;
-        {
-            std::lock_guard<std::mutex> guard(candidate->lock);
-            if (!candidate->destroyed &&
-                (candidate->parent == window || candidate->owner == window))
-            {
-                child = candidate->handle;
-            }
-        }
-        if (child)
-        {
-            DWORD ignored = ERROR_SUCCESS;
-            DestroyGuestWindow(child, &ignored);
-        }
+        SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
     }
+    for (const auto& item : finalization) FinalizeGuestWindowDestruction(item);
+    SetWin32Error(win32Error, ERROR_SUCCESS);
+    return TRUE;
+}
+
+bool GuestWindowManager::NotifyGuestWindowDestruction(const std::shared_ptr<WindowRecord>& record,
+    std::vector<std::shared_ptr<WindowRecord>>& finalization)
+{
+    const HWND window = record->handle;
+    HWND parent = nullptr;
+    UINT_PTR controlId = 0;
+    {
+        std::lock_guard<std::mutex> guard(record->lock);
+        if (record->destroyed || record->destroying) return false;
+        record->destroying = true;
+        record->visible = false;
+        record->style &= ~GuestWsVisible;
+        if (!(record->extendedStyle & WS_EX_NOPARENTNOTIFY)) parent = record->parent;
+        controlId = record->controlId;
+    }
+    if (const auto parentRecord = FindWindow(parent))
+    {
+        bool notifyParent;
+        {
+            std::lock_guard<std::mutex> guard(parentRecord->lock);
+            notifyParent = !parentRecord->destroyed && !parentRecord->destroying;
+        }
+        if (notifyParent)
+            SendGuestMessage(parent, WM_PARENTNOTIFY,
+                GuestAbi::MakeCommandWParam(GuestAbi::WmDestroy, static_cast<WORD>(controlId)),
+                reinterpret_cast<LPARAM>(window), nullptr);
+    }
+    // Complete owned popup destruction before notifying the owner.
+    for (const HWND candidate : SnapshotGuestWindows(nullptr, false))
+    {
+        const auto popup = FindWindow(candidate);
+        if (!popup || popup == record) continue;
+        bool owned;
+        {
+            std::lock_guard<std::mutex> guard(popup->lock);
+            owned = popup->owner == window && !popup->destroying && !popup->destroyed;
+        }
+        if (owned) DestroyGuestWindow(candidate, nullptr);
+    }
+    DetachSwapChainPanel(m_presentation, window);
 
     // A callback that was already in flight is serialized by the timer-state
     // lock. Removing its entries before ClearForWindow below ensures it cannot
@@ -4992,7 +5058,35 @@ BOOL GuestWindowManager::DestroyGuestWindow(HWND window, DWORD* win32Error)
     ClearGuestForegroundForSubtree(window);
 
     CallWindowProcedure(record, GuestAbi::WmDestroy, 0, 0);
+    // Keep every child handle alive through WM_DESTROY, then finish children
+    // before their parents in the same sibling order.
+    for (const HWND child : SnapshotGuestWindows(window, false))
+    {
+        const auto childRecord = FindWindow(child);
+        if (!childRecord) continue;
+        bool stillChild;
+        {
+            std::lock_guard<std::mutex> guard(childRecord->lock);
+            stillChild = childRecord->parent == window;
+        }
+        if (stillChild) NotifyGuestWindowDestruction(childRecord, finalization);
+    }
+    finalization.push_back(record);
+    return true;
+}
+
+void GuestWindowManager::FinalizeGuestWindowDestruction(const std::shared_ptr<WindowRecord>& record)
+{
+    const HWND window = record->handle;
     CallWindowProcedure(record, GuestAbi::WmNcDestroy, 0, 0);
+    HWND parent, owner;
+    {
+        std::lock_guard<std::mutex> guard(record->lock);
+        parent = record->parent;
+        owner = record->owner;
+        record->destroyed = true;
+    }
+    ForgetGuestWindowTheme(window);
     if (const auto queue = MessageQueueForThread(record->threadId, false))
         queue->ClearForWindow(window);
     m_gdi.DestroyDc(record->dc);
@@ -5000,6 +5094,8 @@ BOOL GuestWindowManager::DestroyGuestWindow(HWND window, DWORD* win32Error)
         std::lock_guard<std::mutex> guard(m_windowsLock);
         m_windows.erase(reinterpret_cast<ULONG_PTR>(window));
     }
+    ForgetGuestWindowSubclasses(window);
+    ReleaseGuestWindowMenus(window);
     InvalidateGuestMessageWindowFilters();
     if (owner && IsGuestWindowVisibleInternal(owner) &&
         IsGuestWindowEnabledInternal(owner))
@@ -5018,8 +5114,33 @@ BOOL GuestWindowManager::DestroyGuestWindow(HWND window, DWORD* win32Error)
             Present(parentRecord);
         }
     }
-    SetWin32Error(win32Error, ERROR_SUCCESS);
-    return TRUE;
+}
+
+bool GuestWindowManager::QueryGuestMinMaxInfo(const std::shared_ptr<WindowRecord>& record, GuestAbi::MinMaxInfo& info)
+{
+    if (!record) return false;
+    HWND parent;
+    {
+        std::lock_guard<std::mutex> guard(record->lock);
+        if (record->destroyed) return false;
+        parent = record->parent;
+        const auto chrome = GuestMetrics::NonClientForEmbeddedWindow(record->style, record->extendedStyle,
+            parent != nullptr || record->owner != nullptr);
+        info = {};
+        info.reserved = {record->bounds.left, record->bounds.top};
+        info.minTrackSize = {chrome.left + chrome.right, chrome.top + chrome.bottom};
+        if (!parent && record->menuBar) info.minTrackSize.y += GuestMetrics::MenuHeight;
+        info.maxPosition = record->maxPosition;
+    }
+    RECT area = GetGuestViewportRect();
+    if (parent && !GetGuestClientRect(parent, &area, nullptr)) return false;
+    info.maxSize = {area.right - area.left, area.bottom - area.top};
+    if (info.maxPosition.x == -1 && info.maxPosition.y == -1)
+        info.maxPosition = {area.left, area.top};
+    const auto maxExtent = SetWindowPosExtent((std::numeric_limits<int>::max)());
+    info.maxTrackSize = {maxExtent, maxExtent};
+    CallWindowProcedure(record, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&info));
+    return true;
 }
 
 BOOL GuestWindowManager::ShowGuestWindow(HWND window, int command, DWORD* win32Error)
@@ -5079,14 +5200,26 @@ BOOL GuestWindowManager::ShowGuestWindow(HWND window, int command, DWORD* win32E
             (!wasVisible && command == SW_SHOWMAXIMIZED)))
         {
             const RECT normal = record->normalBounds;
-            const HWND parentWindow = record->parent;
             guard.unlock();
 
+            if (previousState == GuestAbi::SizeMinimized && state != GuestAbi::SizeMinimized &&
+                !CallWindowProcedure(record, WM_QUERYOPEN, 0, 0))
+            {
+                SetWin32Error(win32Error, ERROR_SUCCESS);
+                return wasVisible ? TRUE : FALSE;
+            }
             RECT target = normal;
             if (state == GuestAbi::SizeMaximized)
             {
-                target = GetGuestViewportRect();
-                if (parentWindow) GetGuestClientRect(parentWindow, &target, nullptr);
+                GuestAbi::MinMaxInfo limits{};
+                if (!QueryGuestMinMaxInfo(record, limits))
+                {
+                    SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+                    return FALSE;
+                }
+                target = {limits.maxPosition.x, limits.maxPosition.y,
+                    SaturatingAdd(limits.maxPosition.x, SetWindowPosExtent(limits.maxSize.x)),
+                    SaturatingAdd(limits.maxPosition.y, SetWindowPosExtent(limits.maxSize.y))};
             }
             UINT flags = GuestSwpNoZOrder | GuestSwpShowWindow;
             if (command == SW_SHOWNOACTIVATE) flags |= GuestSwpNoActivate;
@@ -5100,6 +5233,7 @@ BOOL GuestWindowManager::ShowGuestWindow(HWND window, int command, DWORD* win32E
         record->visible = show;
         if (show)
         {
+            record->hiddenByOwner = false;
             record->style |= GuestWsVisible;
         }
         else
@@ -5181,6 +5315,84 @@ BOOL GuestWindowManager::ShowGuestWindow(HWND window, int command, DWORD* win32E
     return wasVisible ? TRUE : FALSE;
 }
 
+BOOL GuestWindowManager::ShowGuestWindowAsync(HWND window, int command, DWORD* win32Error)
+{
+    if (command < SW_HIDE || command > SW_FORCEMINIMIZE)
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    try
+    {
+        return QueueAsynchronousSentMessage(window, 0, 0, 0, nullptr, 0, GuestIsmexNotify,
+            win32Error, false, nullptr, command);
+    }
+    catch (const std::bad_alloc&)
+    {
+        SetWin32Error(win32Error, ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+}
+
+BOOL GuestWindowManager::ShowGuestOwnedPopups(HWND owner, bool show, DWORD* win32Error) try
+{
+    constexpr LPARAM ParentClosing = 1;
+    constexpr LPARAM ParentOpening = 3;
+    constexpr UINT OwnerRelationship = 4;
+    if (!IsGuestWindow(owner))
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+        return FALSE;
+    }
+
+    const auto windows = SnapshotGuestWindows(nullptr, false);
+    for (const HWND candidate : windows)
+    {
+        if (candidate == owner) continue;
+        auto ancestor = GetGuestWindowRelationship(candidate, OwnerRelationship, nullptr);
+        for (size_t depth = 0; ancestor && ancestor != owner && depth < windows.size(); ++depth)
+            ancestor = GetGuestWindowRelationship(ancestor, OwnerRelationship, nullptr);
+        if (ancestor != owner) continue;
+
+        const auto popup = FindWindow(candidate);
+        if (!popup) continue;
+        {
+            std::lock_guard<std::mutex> guard(popup->lock);
+            if (popup->destroying || popup->destroyed ||
+                (show ? !popup->hiddenByOwner || popup->visible : !popup->visible || popup->hiddenByOwner))
+                continue;
+            popup->hiddenByOwner = !show;
+        }
+
+        SendGuestMessage(candidate, GuestAbi::WmShowWindow, show ? TRUE : FALSE,
+            show ? ParentOpening : ParentClosing, nullptr);
+        if (!show)
+        {
+            // A window procedure can consume the notification without hiding.
+            std::lock_guard<std::mutex> guard(popup->lock);
+            if (popup->visible) popup->hiddenByOwner = false;
+        }
+    }
+    SetWin32Error(win32Error, ERROR_SUCCESS);
+    return TRUE;
+}
+catch (const std::bad_alloc&)
+{
+    SetWin32Error(win32Error, ERROR_NOT_ENOUGH_MEMORY);
+    return FALSE;
+}
+
+void GuestWindowManager::ApplyOwnedPopupVisibility(
+    const std::shared_ptr<WindowRecord>& window, WPARAM show, LPARAM reason)
+{
+    if (!window || reason == 0) return;
+    {
+        std::lock_guard<std::mutex> guard(window->lock);
+        if (!window->owner || window->destroyed || window->visible == (show != 0)) return;
+    }
+    ShowGuestWindow(window->handle, show ? SW_SHOWNA : SW_HIDE, nullptr);
+}
+
 BOOL GuestWindowManager::GetGuestWindowPlacement(HWND window, GuestAbi::WindowPlacement* placement,
     DWORD* win32Error) const
 {
@@ -5214,7 +5426,7 @@ BOOL GuestWindowManager::SetGuestWindowPlacement(HWND window, const GuestAbi::Wi
         SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
         return FALSE;
     }
-    const RECT& normal = placement.normalPosition;
+    RECT normal = placement.normalPosition;
     const auto width = static_cast<long long>(normal.right) - normal.left;
     const auto height = static_cast<long long>(normal.bottom) - normal.top;
     if (placement.showCmd > SW_FORCEMINIMIZE || width < 0 || height < 0 ||
@@ -5225,6 +5437,59 @@ BOOL GuestWindowManager::SetGuestWindowPlacement(HWND window, const GuestAbi::Wi
     }
     constexpr UINT SetMinPosition = 0x0001;
     constexpr UINT RestoreToMaximized = 0x0002;
+    constexpr UINT AsyncPlacement = 0x0004;
+    DWORD ownerThread;
+    bool topLevel;
+    {
+        std::lock_guard<std::mutex> guard(record->lock);
+        if (record->destroyed)
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+            return FALSE;
+        }
+        ownerThread = record->threadId;
+        topLevel = !record->parent && !(record->style & GuestWsChild);
+    }
+    if ((placement.flags & AsyncPlacement) && ownerThread != BridgeGetCurrentThreadId())
+    {
+        auto request = placement;
+        request.flags &= ~AsyncPlacement;
+        try
+        {
+            return QueueAsynchronousSentMessage(window, 0, 0, 0, nullptr, 0,
+                GuestIsmexNotify, win32Error, false, &request);
+        }
+        catch (const std::bad_alloc&)
+        {
+            SetWin32Error(win32Error, ERROR_NOT_ENOUGH_MEMORY);
+            return FALSE;
+        }
+    }
+    if (topLevel)
+    {
+        const RECT work = GetGuestViewportRect();
+        // Preserve the requested size and any placement that already intersects the work area.
+        if (normal.right <= work.left)
+        {
+            normal.left = work.left;
+            normal.right = SaturatingAdd(work.left, static_cast<int>(width));
+        }
+        else if (normal.left >= work.right)
+        {
+            normal.left = SaturatingAdd(work.right, -static_cast<int>(width));
+            normal.right = work.right;
+        }
+        if (normal.bottom <= work.top)
+        {
+            normal.top = work.top;
+            normal.bottom = SaturatingAdd(work.top, static_cast<int>(height));
+        }
+        else if (normal.top >= work.bottom)
+        {
+            normal.top = SaturatingAdd(work.bottom, -static_cast<int>(height));
+            normal.bottom = work.bottom;
+        }
+    }
     bool currentlyNormal;
     {
         std::lock_guard<std::mutex> guard(record->lock);
@@ -5560,7 +5825,6 @@ BOOL GuestWindowManager::SetGuestForegroundWindow(
     }
 
     HWND active = window;
-    HWND owner = nullptr;
     for (;;)
     {
         const auto current = FindWindow(active);
@@ -5575,7 +5839,6 @@ BOOL GuestWindowManager::SetGuestForegroundWindow(
                 return FALSE;
             }
             parent = current->parent;
-            if (!parent) owner = current->owner;
         }
         if (!parent) break;
         active = parent;
@@ -5583,6 +5846,13 @@ BOOL GuestWindowManager::SetGuestForegroundWindow(
 
     const HWND previous = reinterpret_cast<HWND>(
         m_foregroundWindow.exchange(reinterpret_cast<ULONG_PTR>(active)));
+    const auto rootOwner = FindWindow(GetGuestWindowAncestor(active, 3 /* GA_ROOTOWNER */, nullptr));
+    if (rootOwner)
+    {
+        std::lock_guard<std::mutex> guard(rootOwner->lock);
+        if (!rootOwner->destroyed)
+            rootOwner->lastActivePopup = active == rootOwner->handle ? nullptr : active;
+    }
     if (previous != active)
     {
         const auto oldRecord = FindWindow(previous);
@@ -5609,15 +5879,6 @@ BOOL GuestWindowManager::SetGuestForegroundWindow(
                 reinterpret_cast<LPARAM>(previous));
         }
     }
-    if (owner)
-    {
-        const auto ownerRecord = FindWindow(owner);
-        if (ownerRecord)
-        {
-            std::lock_guard<std::mutex> guard(ownerRecord->lock);
-            if (!ownerRecord->destroyed) ownerRecord->lastActivePopup = active;
-        }
-    }
     ReorderGuestWindow(active, nullptr);
     // Activation callbacks (and WM_SHOWWINDOW) may already have chosen an
     // edit/button in this window. Do not replace that valid descendant focus
@@ -5640,15 +5901,54 @@ HWND GuestWindowManager::GetGuestLastActivePopup(HWND window, DWORD* win32Error)
     HWND popup = nullptr;
     {
         std::lock_guard<std::mutex> guard(record->lock);
-        popup = record->lastActivePopup;
+        if (!record->parent && !record->owner) popup = record->lastActivePopup;
     }
-    if (popup && IsGuestWindow(popup) && IsGuestWindowVisibleInternal(popup))
+    if (popup && GetGuestWindowAncestor(popup, 3 /* GA_ROOTOWNER */, nullptr) == window)
     {
         SetWin32Error(win32Error, ERROR_SUCCESS);
         return popup;
     }
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return window;
+}
+
+HWND GuestWindowManager::GetGuestWindowAncestor(HWND window, UINT flags, DWORD* win32Error) const
+{
+    constexpr UINT Parent = 1;
+    constexpr UINT Root = 2;
+    constexpr UINT RootOwner = 3;
+    if (flags < Parent || flags > RootOwner)
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
+        return nullptr;
+    }
+
+    size_t remaining;
+    {
+        std::lock_guard<std::mutex> guard(m_windowsLock);
+        remaining = m_windows.size();
+    }
+    HWND current = window;
+    while (remaining--)
+    {
+        const auto record = FindWindow(current);
+        if (!record) break;
+        HWND next;
+        {
+            std::lock_guard<std::mutex> guard(record->lock);
+            if (record->destroyed) break;
+            next = record->parent;
+            if (!next && flags == RootOwner) next = record->owner;
+        }
+        if (flags == Parent || !next)
+        {
+            SetWin32Error(win32Error, ERROR_SUCCESS);
+            return flags == Parent ? next : current;
+        }
+        current = next;
+    }
+    SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+    return nullptr;
 }
 
 void GuestWindowManager::DestroyGuestWindowsForProcess(
@@ -5687,6 +5987,8 @@ void GuestWindowManager::DestroyGuestWindowsForProcess(
 
     for (const auto& victim : victims)
     {
+        ForgetGuestWindowSubclasses(victim->handle);
+        ReleaseGuestWindowMenus(victim->handle);
         DetachSwapChainPanel(m_presentation, victim->handle);
         CancelGuestTimersForWindow(victim->handle);
         ClearTrackedPointer(victim->handle);
@@ -5934,20 +6236,38 @@ BOOL GuestWindowManager::GetGuestClientOrigin(HWND window, LPPOINT point, DWORD*
 
 BOOL GuestWindowManager::SetGuestWindowText(HWND window, LPCWSTR text, DWORD* win32Error)
 {
+    DWORD error = ERROR_SUCCESS;
+    SendGuestMessage(window, GuestAbi::WmSetText, 0, reinterpret_cast<LPARAM>(text), &error);
+    SetWin32Error(win32Error, error);
+    return error == ERROR_SUCCESS;
+}
+
+BOOL GuestWindowManager::SetGuestWindowCaption(HWND window, LPCWSTR text, DWORD* win32Error) try
+{
     const auto record = FindWindow(window);
-    if (!record || !text)
+    if (!record)
     {
-        SetWin32Error(win32Error, !text ? ERROR_INVALID_PARAMETER : ERROR_INVALID_WINDOW_HANDLE);
+        SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
         return FALSE;
     }
 
     {
         std::lock_guard<std::mutex> guard(record->lock);
-        record->title = text;
+        if (record->destroyed)
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+            return FALSE;
+        }
+        record->title = text ? text : L"";
     }
-    CallWindowProcedure(record, GuestAbi::WmSetText, 0, reinterpret_cast<LPARAM>(text));
+    InvalidateGuestRect(window, nullptr, FALSE, nullptr);
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return TRUE;
+}
+catch (const std::bad_alloc&)
+{
+    SetWin32Error(win32Error, ERROR_NOT_ENOUGH_MEMORY);
+    return FALSE;
 }
 
 int GuestWindowManager::GetGuestWindowText(HWND window, LPWSTR buffer, int count, DWORD* win32Error) const
@@ -5960,6 +6280,11 @@ int GuestWindowManager::GetGuestWindowText(HWND window, LPWSTR buffer, int count
     }
 
     std::lock_guard<std::mutex> guard(record->lock);
+    if (record->destroyed)
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+        return 0;
+    }
     const size_t copied = (std::min)(record->title.size(), static_cast<size_t>(count - 1));
     memcpy(buffer, record->title.data(), copied * sizeof(wchar_t));
     buffer[copied] = L'\0';
@@ -6145,24 +6470,73 @@ HWND GuestWindowManager::GetGuestWindowRelationship(HWND window, UINT command, D
 
 HWND GuestWindowManager::SetGuestParent(HWND window, HWND parent, DWORD* win32Error)
 {
-    const auto record = FindWindow(window);
-    if (!record || (parent && !FindWindow(parent)) || WouldCreateParentCycle(window, parent))
-    {
-        SetWin32Error(win32Error, !record ? ERROR_INVALID_WINDOW_HANDLE : ERROR_INVALID_PARAMETER);
-        return nullptr;
-    }
     HWND previous = nullptr;
     {
+        std::lock_guard<std::mutex> windowsGuard(m_windowsLock);
+        const auto found = m_windows.find(reinterpret_cast<ULONG_PTR>(window));
+        if (found == m_windows.end() || InvalidGuestRelationshipLocked(window, parent))
+        {
+            SetWin32Error(win32Error, found == m_windows.end() ? ERROR_INVALID_WINDOW_HANDLE : ERROR_INVALID_PARAMETER);
+            return nullptr;
+        }
+        const auto& record = found->second;
         std::lock_guard<std::mutex> guard(record->lock);
+        if (record->destroyed || record->destroying)
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+            return nullptr;
+        }
         previous = record->parent;
         record->parent = parent;
-        if (parent) record->style |= WS_CHILD;
+        if (parent)
+        {
+            record->style |= WS_CHILD;
+            record->owner = nullptr;
+            record->hiddenByOwner = false;
+        }
         else record->style &= ~WS_CHILD;
     }
     if (previous != parent) InvalidateGuestMessageWindowFilters();
     RECT bounds{};
     GetGuestWindowRect(window, &bounds, nullptr);
     InvalidateGuestRect(window, nullptr, TRUE, nullptr);
+    SetWin32Error(win32Error, ERROR_SUCCESS);
+    return previous;
+}
+
+HWND GuestWindowManager::SetGuestOwner(HWND window, HWND owner, DWORD* win32Error)
+{
+    std::shared_ptr<WindowRecord> record;
+    HWND previous;
+    {
+        std::lock_guard<std::mutex> windowsGuard(m_windowsLock);
+        const auto found = m_windows.find(reinterpret_cast<ULONG_PTR>(window));
+        if (found == m_windows.end())
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+            return nullptr;
+        }
+        record = found->second;
+        if (InvalidGuestRelationshipLocked(window, owner))
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
+            return nullptr;
+        }
+        std::lock_guard<std::mutex> guard(record->lock);
+        if (record->destroying || record->destroyed || record->parent)
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+            return nullptr;
+        }
+        previous = record->owner;
+        record->owner = owner;
+        if (previous != owner) record->hiddenByOwner = false;
+    }
+    if (previous != owner)
+    {
+        InvalidateGuestRect(window, nullptr, TRUE, nullptr);
+        if (IsGuestWindowVisibleInternal(window)) Present(record);
+    }
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return previous;
 }
@@ -7436,7 +7810,7 @@ HWND GuestWindowManager::GuestWindowFromPoint(POINT point, DWORD* win32Error) co
     return nullptr;
 }
 
-HWND GuestWindowManager::GetGuestDlgItem(HWND parent, int identifier, DWORD* win32Error) const
+HWND GuestWindowManager::GetGuestDlgItem(HWND parent, int identifier, DWORD* win32Error) const try
 {
     const auto parentRecord = FindWindow(parent);
     if (!parentRecord)
@@ -7453,41 +7827,25 @@ HWND GuestWindowManager::GetGuestDlgItem(HWND parent, int identifier, DWORD* win
         }
     }
 
-    // Snapshot the map before taking individual record locks. A guest
-    // WM_COMMAND handler can destroy a sibling while a caller is looking it
-    // up, and this avoids holding the global map lock across that re-entrant
-    // window lifecycle work.
-    std::vector<std::shared_ptr<WindowRecord>> records;
-    {
-        std::lock_guard<std::mutex> guard(m_windowsLock);
-        records.reserve(m_windows.size());
-        for (const auto& item : m_windows)
-        {
-            records.push_back(item.second);
-        }
-    }
-
     const UINT_PTR requestedId = static_cast<UINT_PTR>(identifier);
-    HWND result = nullptr;
-    for (const auto& record : records)
+    for (const HWND child : SnapshotGuestWindows(parent, false))
     {
+        const auto record = FindWindow(child);
+        if (!record) continue;
         std::lock_guard<std::mutex> guard(record->lock);
         if (!record->destroyed && record->parent == parent && record->controlId == requestedId)
         {
-            // Duplicate child IDs are legal even though they are usually a
-            // bug. Pick the oldest bridge HWND deterministically, mirroring
-            // the first matching child in the normal creation/z-order path.
-            if (!result || reinterpret_cast<ULONG_PTR>(record->handle) < reinterpret_cast<ULONG_PTR>(result))
-            {
-                result = record->handle;
-            }
+            SetWin32Error(win32Error, ERROR_SUCCESS);
+            return child;
         }
     }
-
-    // GetDlgItem conventionally returns null for a missing ID without making
-    // that absence look like an invalid parent window.
-    SetWin32Error(win32Error, ERROR_SUCCESS);
-    return result;
+    SetWin32Error(win32Error, ERROR_CONTROL_ID_NOT_FOUND);
+    return nullptr;
+}
+catch (const std::bad_alloc&)
+{
+    SetWin32Error(win32Error, ERROR_NOT_ENOUGH_MEMORY);
+    return nullptr;
 }
 
 LONG GuestWindowManager::GetGuestWindowLong(HWND window, int index, DWORD* win32Error) const
@@ -7803,7 +8161,7 @@ LONG_PTR GuestWindowManager::GetGuestWindowLongPtr(HWND window, int index, DWORD
         return reinterpret_cast<LONG_PTR>(record->instance);
     case GuestAbi::GwlpHwndParent:
         SetWin32Error(win32Error, ERROR_SUCCESS);
-        return reinterpret_cast<LONG_PTR>(record->parent);
+        return reinterpret_cast<LONG_PTR>(record->parent ? record->parent : record->owner);
     case GuestAbi::GwlpId:
         SetWin32Error(win32Error, ERROR_SUCCESS);
         return static_cast<LONG_PTR>(record->controlId);
@@ -7829,15 +8187,17 @@ LONG_PTR GuestWindowManager::SetGuestWindowLongPtr(HWND window, int index, LONG_
         return 0;
     }
 
-    HWND requestedParent = nullptr;
     if (index == GuestAbi::GwlpHwndParent)
     {
-        requestedParent = reinterpret_cast<HWND>(value);
-        if (requestedParent && (!IsGuestWindow(requestedParent) || WouldCreateParentCycle(window, requestedParent)))
+        bool child;
         {
-            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
-            return 0;
+            std::lock_guard<std::mutex> guard(record->lock);
+            child = record->parent != nullptr;
         }
+        const auto target = reinterpret_cast<HWND>(value);
+        return reinterpret_cast<LONG_PTR>(child
+            ? SetGuestParent(window, target, win32Error)
+            : SetGuestOwner(window, target, win32Error));
     }
     else if (index == GuestAbi::GwlpWndProc && value == 0)
     {
@@ -7903,10 +8263,6 @@ LONG_PTR GuestWindowManager::SetGuestWindowLongPtr(HWND window, int index, LONG_
                 previous = reinterpret_cast<LONG_PTR>(record->instance);
                 record->instance = reinterpret_cast<HINSTANCE>(value);
                 break;
-            case GuestAbi::GwlpHwndParent:
-                previous = reinterpret_cast<LONG_PTR>(record->parent);
-                record->parent = requestedParent;
-                break;
             case GuestAbi::GwlpId:
                 previous = static_cast<LONG_PTR>(record->controlId);
                 record->controlId = static_cast<UINT_PTR>(value);
@@ -7944,9 +8300,6 @@ LONG_PTR GuestWindowManager::SetGuestWindowLongPtr(HWND window, int index, LONG_
             }
         }
     }
-
-    if (index == GuestAbi::GwlpHwndParent && previous != value)
-        InvalidateGuestMessageWindowFilters();
 
     if (styleChanged)
     {
@@ -8033,6 +8386,7 @@ BOOL GuestWindowManager::SetGuestWindowPos(
     const bool hide = !show && (flags & GuestSwpHideWindow) != 0;
     bool changedSize = false;
     bool stateChanged = false;
+    std::optional<bool> showOwned;
     bool becameVisible = false;
     bool becameHidden = false;
     bool enabled = false;
@@ -8119,6 +8473,11 @@ BOOL GuestWindowManager::SetGuestWindowPos(
         if (showState != GuestAbi::SizeUnchanged && showState != previousState)
         {
             stateChanged = true;
+            if (!record->parent && (record->style & GuestWsChild) == 0)
+            {
+                if (showState == GuestAbi::SizeMinimized) showOwned = false;
+                else if (previousState == GuestAbi::SizeMinimized) showOwned = true;
+            }
             if (previousState == GuestAbi::SizeRestored)
                 record->normalBounds = record->bounds;
             if (showState == GuestAbi::SizeMinimized)
@@ -8141,6 +8500,7 @@ BOOL GuestWindowManager::SetGuestWindowPos(
         if (show)
         {
             record->visible = true;
+            record->hiddenByOwner = false;
             record->style |= GuestWsVisible;
         }
         else if (hide)
@@ -8163,6 +8523,17 @@ BOOL GuestWindowManager::SetGuestWindowPos(
         {
             comboBoxExCombo = record->comboBoxExCombo;
             comboBoxExEdit = record->comboBoxExEdit;
+        }
+    }
+
+    if (showOwned)
+    {
+        ShowGuestOwnedPopups(window, *showOwned, nullptr);
+        std::lock_guard<std::mutex> guard(record->lock);
+        if (record->destroyed || record->destroying)
+        {
+            SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+            return FALSE;
         }
     }
 
@@ -9146,6 +9517,12 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
     {
         return 0;
     }
+    if (message == WM_QUERYOPEN) return TRUE;
+    if (message == GuestAbi::WmShowWindow)
+    {
+        ApplyOwnedPopupVisibility(window, wParam, lParam);
+        return 0;
+    }
 
     // WM_GETDLGCODE is the contract used by IsDialogMessage to decide which
     // keys remain with a control and which participate in dialog navigation.
@@ -9406,11 +9783,11 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
         {
             if (!BridgeOpenClipboard(window->handle)) return 0;
             const auto memory = static_cast<HGLOBAL>(BridgeGetClipboardData(CF_UNICODETEXT));
-            const auto text = static_cast<const wchar_t*>(memory);
             const auto length = memory ? BridgeGlobalSize(memory) / sizeof(wchar_t) : 0;
+            const auto text = length ? static_cast<const wchar_t*>(BridgeGlobalLock(memory)) : nullptr;
             try
             {
-                if (length)
+                if (text)
                 {
                     const auto end = std::wmemchr(text, L'\0', length);
                     pasted.assign(text, end ? end : text + length);
@@ -9418,11 +9795,13 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             }
             catch (const std::bad_alloc&)
             {
+                if (text) BridgeGlobalUnlock(memory);
                 BridgeCloseClipboard();
                 return 0;
             }
+            if (text) BridgeGlobalUnlock(memory);
             BridgeCloseClipboard();
-            if (!length) return 0;
+            if (!text) return 0;
             if (!(style & GuestAbi::EsMultiline))
             {
                 const auto lineEnd = pasted.find_first_of(L"\r\n");
@@ -13746,7 +14125,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             text = window->title;
             style = window->style;
             enabled = window->enabled;
-            visualStyles = window->visualStyles;
+            visualStyles = window->visualStyles && !GuestWindowThemeDisabled(window->handle);
             pressed = window->buttonPressed || window->buttonKeyboardPressed;
             buttonCheck = window->buttonCheck;
             caret = window->editCaret;
@@ -17468,6 +17847,26 @@ LRESULT GuestWindowManager::DefaultGuestWindowProcedure(HWND window, UINT messag
 
     switch (message)
     {
+    case GuestAbi::WmShowWindow:
+        ApplyOwnedPopupVisibility(record, wParam, lParam);
+        return 0;
+    case WM_QUERYOPEN:
+        return TRUE;
+    case GuestAbi::WmWindowPosChanging:
+    {
+        GuestWindowPosition request{};
+        auto* destination = reinterpret_cast<GuestWindowPosition*>(lParam);
+        if (!TryReadGuestValue(destination, &request) || (request.flags & GuestSwpNoSize)) return 0;
+        const auto style = static_cast<DWORD>(GetGuestWindowLongPtr(window, GuestAbi::GwlStyle, nullptr));
+        if ((style & GuestMetrics::WindowStyleCaption) != GuestMetrics::WindowStyleCaption &&
+            !(style & GuestMetrics::WindowStyleThickFrame)) return 0;
+        GuestAbi::MinMaxInfo limits{};
+        if (!QueryGuestMinMaxInfo(record, limits)) return 0;
+        request.cx = ConstrainWindowExtent(request.cx, limits.minTrackSize.x, limits.maxTrackSize.x);
+        request.cy = ConstrainWindowExtent(request.cy, limits.minTrackSize.y, limits.maxTrackSize.y);
+        TryWriteGuestValue(destination, request);
+        return 0;
+    }
     case CommonControlNotifyFormat:
         return lParam == NotifyFormatQuery && record ?
             (IsGuestWindowUnicode(window) ? NotifyFormatUnicode : NotifyFormatAnsi) : 0;
@@ -17477,14 +17876,7 @@ LRESULT GuestWindowManager::DefaultGuestWindowProcedure(HWND window, UINT messag
         return GetGuestWindowText(window, reinterpret_cast<LPWSTR>(lParam),
             static_cast<int>((std::min)(wParam, static_cast<WPARAM>((std::numeric_limits<int>::max)()))), nullptr);
     case GuestAbi::WmSetText:
-    {
-        if (!record) return FALSE;
-        const auto text = reinterpret_cast<LPCWSTR>(lParam);
-        std::lock_guard<std::mutex> guard(record->lock);
-        if (record->destroyed) return FALSE;
-        record->title = text ? text : L"";
-        return TRUE;
-    }
+        return SetGuestWindowCaption(window, reinterpret_cast<LPCWSTR>(lParam), nullptr);
     case GuestAbi::WmNcCreate:
         return TRUE;
     case GuestAbi::WmNcCalcSize:
@@ -17576,6 +17968,15 @@ std::shared_ptr<GuestMessageQueue> GuestWindowManager::MessageQueueForThread(
     return queue;
 }
 
+namespace
+{
+    HRESULT CallSentThreadProcedure(HRESULT(CALLBACK* procedure)(void*), void* argument)
+    {
+        __try { return procedure(argument); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return RPC_E_SERVERFAULT; }
+    }
+}
+
 void GuestWindowManager::DispatchSentMessageToken(ULONG_PTR token)
 {
     std::shared_ptr<SentMessageRecord> sent;
@@ -17589,6 +17990,19 @@ void GuestWindowManager::DispatchSentMessageToken(ULONG_PTR token)
         std::lock_guard<std::mutex> guard(sent->lock);
         if (sent->completed || sent->cancelled) return;
         sent->dispatching = true;
+    }
+    if (sent->threadProcedure)
+    {
+        HRESULT result = RPC_E_SERVERFAULT;
+        try { result = CallSentThreadProcedure(sent->threadProcedure, sent->threadArgument); }
+        catch (...) { /* The sender still needs a completion result. */ }
+        {
+            std::lock_guard<std::mutex> guard(sent->lock);
+            sent->result = result;
+            sent->completed = true;
+        }
+        sent->completedChanged.notify_all();
+        return;
     }
     {
         std::lock_guard<std::mutex> guard(m_inSendStateLock);
@@ -17609,6 +18023,28 @@ void GuestWindowManager::DispatchSentMessageToken(ULONG_PTR token)
                 std::lock_guard<std::mutex> guard(target->lock);
                 target->clientLayoutFromHost = false;
                 RuntimeDiagnostics::Record(L"VIEWPORT: guest resize failed.");
+            }
+        }
+        else if (sent->placement)
+        {
+            try
+            {
+                SetGuestWindowPlacement(sent->window, *sent->placement, nullptr);
+            }
+            catch (...)
+            {
+                RuntimeDiagnostics::Record(L"WINDOW PLACEMENT: queued placement failed.");
+            }
+        }
+        else if (sent->showCommand)
+        {
+            try
+            {
+                ShowGuestWindow(sent->window, *sent->showCommand, nullptr);
+            }
+            catch (...)
+            {
+                RuntimeDiagnostics::Record(L"WINDOW VISIBILITY: queued show command failed.");
             }
         }
         else
@@ -18129,6 +18565,61 @@ LRESULT GuestWindowManager::SendGuestMessage(HWND window, UINT message, WPARAM w
     return result;
 }
 
+HRESULT GuestWindowManager::InvokeGuestThreadCallback(DWORD targetThread,
+    HRESULT(CALLBACK* procedure)(void*), void* argument) try
+{
+    const DWORD currentThread = BridgeGetCurrentThreadId();
+    if (targetThread == currentThread) return CallSentThreadProcedure(procedure, argument);
+    const auto queue = MessageQueueForThread(targetThread, false);
+    if (!queue) return RPC_E_DISCONNECTED;
+
+    auto sent = std::make_shared<SentMessageRecord>();
+    sent->targetThread = targetThread;
+    sent->senderThread = currentThread;
+    sent->threadProcedure = procedure;
+    sent->threadArgument = argument;
+    ULONG_PTR token = 0;
+    {
+        std::lock_guard<std::mutex> guard(m_sentMessagesLock);
+        do { ++m_nextSentMessage; }
+        while (!m_nextSentMessage || m_sentMessages.count(m_nextSentMessage));
+        token = m_nextSentMessage;
+        m_sentMessages.emplace(token, sent);
+    }
+    bool enqueued = false;
+    try { enqueued = queue->EnqueueSend({token, false}); }
+    catch (const std::bad_alloc&)
+    {
+        std::lock_guard<std::mutex> guard(m_sentMessagesLock);
+        m_sentMessages.erase(token);
+        return E_OUTOFMEMORY;
+    }
+    if (!enqueued)
+    {
+        std::lock_guard<std::mutex> guard(m_sentMessagesLock);
+        m_sentMessages.erase(token);
+        return RPC_E_DISCONNECTED;
+    }
+
+    std::unique_lock<std::mutex> wait(sent->lock);
+    while (!sent->completed)
+    {
+        sent->completedChanged.wait_for(wait, std::chrono::milliseconds(5));
+        if (sent->completed) break;
+        wait.unlock();
+        // The target STA can make a synchronous call back into this thread.
+        try { while (DispatchOneSentMessage(currentThread)) {} }
+        catch (...) { /* Keep the sender's data alive until the call completes. */ }
+        wait.lock();
+    }
+    const HRESULT result = sent->cancelled ? RPC_E_DISCONNECTED : static_cast<HRESULT>(sent->result);
+    wait.unlock();
+    std::lock_guard<std::mutex> guard(m_sentMessagesLock);
+    m_sentMessages.erase(token);
+    return result;
+}
+catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+
 BOOL GuestWindowManager::SendGuestMessageTimeout(HWND window, UINT message,
     WPARAM wParam, LPARAM lParam, UINT flags, UINT timeoutMilliseconds,
     DWORD_PTR* result, DWORD* win32Error)
@@ -18231,7 +18722,8 @@ BOOL GuestWindowManager::SendGuestMessageTimeout(HWND window, UINT message,
 BOOL GuestWindowManager::QueueAsynchronousSentMessage(HWND window, UINT message,
     WPARAM wParam, LPARAM lParam,
     void (CALLBACK* callback)(HWND, UINT, ULONG_PTR, LRESULT),
-    ULONG_PTR callbackData, DWORD sendState, DWORD* win32Error, bool hostResize)
+    ULONG_PTR callbackData, DWORD sendState, DWORD* win32Error, bool hostResize,
+    const GuestAbi::WindowPlacement* placement, std::optional<int> showCommand)
 {
     const auto record = FindWindow(window);
     if (!record)
@@ -18250,11 +18742,14 @@ BOOL GuestWindowManager::QueueAsynchronousSentMessage(HWND window, UINT message,
         targetThread = record->threadId;
     }
     const DWORD senderThread = BridgeGetCurrentThreadId();
-    if (targetThread == senderThread)
+    // ShowWindowAsync posts to the queue even when the caller owns the window.
+    if (targetThread == senderThread && !showCommand)
     {
         LRESULT value = 0;
         if (hostResize)
             ResizeGuestWindowToViewport(window);
+        else if (placement)
+            return SetGuestWindowPlacement(window, *placement, win32Error);
         else
             value = CallWindowProcedure(record, message, wParam, lParam);
         InvokeGuestSendAsyncProcedure(callback, window, message, callbackData, value);
@@ -18280,6 +18775,8 @@ BOOL GuestWindowManager::QueueAsynchronousSentMessage(HWND window, UINT message,
     sent->callbackData = callbackData;
     sent->autoRelease = true;
     sent->hostResize = hostResize;
+    if (placement) sent->placement = *placement;
+    sent->showCommand = showCommand;
     ULONG_PTR token = 0;
     {
         std::lock_guard<std::mutex> guard(m_sentMessagesLock);
@@ -18287,15 +18784,25 @@ BOOL GuestWindowManager::QueueAsynchronousSentMessage(HWND window, UINT message,
         if (!token) token = ++m_nextSentMessage;
         m_sentMessages[token] = sent;
     }
-    if (!targetQueue->EnqueueSend({token, false}))
+    DWORD enqueueError = ERROR_INVALID_WINDOW_HANDLE;
+    try
+    {
+        if (targetQueue->EnqueueSend({token, false}))
+        {
+            SetWin32Error(win32Error, ERROR_SUCCESS);
+            return TRUE;
+        }
+    }
+    catch (const std::bad_alloc&)
+    {
+        enqueueError = ERROR_NOT_ENOUGH_MEMORY;
+    }
     {
         std::lock_guard<std::mutex> guard(m_sentMessagesLock);
         m_sentMessages.erase(token);
-        SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
-        return FALSE;
     }
-    SetWin32Error(win32Error, ERROR_SUCCESS);
-    return TRUE;
+    SetWin32Error(win32Error, enqueueError);
+    return FALSE;
 }
 
 BOOL GuestWindowManager::SendGuestNotifyMessage(HWND window, UINT message,
@@ -18645,7 +19152,7 @@ bool GuestWindowManager::ChangeGuestCaretVisibility(HWND window, bool show, DWOR
     return true;
 }
 
-DWORD GuestWindowManager::GetGuestWindowThreadId(HWND window, DWORD* win32Error) const
+DWORD GuestWindowManager::GetGuestWindowThreadId(HWND window, DWORD* win32Error, DWORD* processId) const
 {
     const auto record = FindWindow(window);
     if (!record)
@@ -18660,6 +19167,7 @@ DWORD GuestWindowManager::GetGuestWindowThreadId(HWND window, DWORD* win32Error)
         return 0;
     }
     SetWin32Error(win32Error, ERROR_SUCCESS);
+    if (processId) *processId = record->processId;
     return record->threadId;
 }
 
@@ -21023,6 +21531,7 @@ void GuestWindowManager::ResizeGuestWindowToViewport(HWND window)
 
     bool bindWidth = false;
     bool bindHeight = false;
+    bool maximized = false;
     int width = 0;
     int height = 0;
     {
@@ -21037,7 +21546,7 @@ void GuestWindowManager::ResizeGuestWindowToViewport(HWND window)
         constexpr DWORD PopupWindow = 0x80000000u; // WS_POPUP
         const bool hostedApplication = (root->style & GuestMetrics::WindowStyleThickFrame) != 0 &&
             (root->style & PopupWindow) == 0;
-        const bool maximized = (root->style & GuestAbi::WindowStyleMaximized) != 0;
+        maximized = (root->style & GuestAbi::WindowStyleMaximized) != 0;
         bindWidth = root->viewportWidthBound || hostedApplication || maximized;
         bindHeight = root->viewportHeightBound || hostedApplication || maximized;
         if (!bindWidth) width = root->surface.Width();
@@ -21046,10 +21555,27 @@ void GuestWindowManager::ResizeGuestWindowToViewport(HWND window)
         if (!bindHeight) height = root->surface.Height();
         else height = static_cast<int>((std::max)(1LL, (std::min)(8192LL,
             static_cast<long long>(height) + origin.y - root->bounds.top)));
-        if (width == root->surface.Width() && height == root->surface.Height())
+        if (!maximized && width == root->surface.Width() && height == root->surface.Height())
             return;
     }
 
+    POINT position{};
+    UINT flags = GuestSwpNoZOrder | GuestSwpNoActivate | GuestSwpNoMove;
+    if (maximized)
+    {
+        GuestAbi::MinMaxInfo limits{};
+        if (!QueryGuestMinMaxInfo(root, limits)) return;
+        position = limits.maxPosition;
+        width = SetWindowPosExtent(limits.maxSize.x);
+        height = SetWindowPosExtent(limits.maxSize.y);
+        {
+            std::lock_guard<std::mutex> guard(root->lock);
+            if (root->destroyed || !(root->style & GuestAbi::WindowStyleMaximized)) return;
+            if (position.x == root->bounds.left && position.y == root->bounds.top &&
+                width == root->surface.Width() && height == root->surface.Height()) return;
+        }
+        flags &= ~GuestSwpNoMove;
+    }
     RECT previousClient{};
     GetGuestClientRect(window, &previousClient, nullptr);
     {
@@ -21057,8 +21583,8 @@ void GuestWindowManager::ResizeGuestWindowToViewport(HWND window)
         root->clientLayoutFromHost = true;
         root->clientSizeDispatched = false;
     }
-    const bool resized = SetGuestWindowPos(window, nullptr, 0, 0, width, height,
-        GuestSwpNoMove | GuestSwpNoZOrder | GuestSwpNoActivate, nullptr) != FALSE;
+    const bool resized = SetGuestWindowPos(window, nullptr, position.x, position.y,
+        width, height, flags, nullptr) != FALSE;
 
     bool sendClientSize = false;
     {

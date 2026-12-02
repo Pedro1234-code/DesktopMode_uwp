@@ -5,6 +5,7 @@
 #include "Bridge/ApiSet.h"
 #include "Bridge/ActivationContext.h"
 #include "Bridge/Advapi32Shims.h"
+#include "Bridge/OleShims.h"
 #include "Bridge/PeImage.h"
 #include "Bridge/PeMapper.h"
 #include "Bridge/GuestResources.h"
@@ -1746,6 +1747,11 @@ void GuestModuleLoader::ReleaseThreadTls()
 
 void GuestModuleLoader::ReleaseAll()
 {
+    const bool currentProcess = CurrentGuestModuleLoader() == this;
+    if (currentProcess) EndGuestComApartment();
+    if (currentProcess) ReleaseGuestComInitializeSpies();
+    ReleaseGuestComClassObjects(this);
+    if (currentProcess) RestoreGuestComErrorInfo();
     std::lock_guard<std::recursive_mutex> loaderGuard(m_loaderLock);
     std::vector<std::shared_ptr<Module>> modules;
     {
@@ -1776,6 +1782,8 @@ void GuestModuleLoader::ReleaseAll()
                     DLL_PROCESS_DETACH, reinterpret_cast<LPVOID>(1), &unused);
                 module->processAttached = false;
             }
+            if (currentProcess) RestoreGuestComErrorInfo();
+            if (currentProcess) ReleaseGuestComInitializeSpies();
             module->runtime.Release();
             if (module->activationContext)
             {
@@ -1803,17 +1811,29 @@ CrtThreadExceptionState* GuestModuleLoader::ExceptionThreadState(bool freshThrea
     return state.get();
 }
 GuestModuleScope::GuestModuleScope(GuestModuleLoader* loader, bool freshThread)
-    : m_previous(g_currentModuleLoader)
+    : m_previous(g_currentModuleLoader), m_ownsErrorScope(freshThread || loader != m_previous)
 {
     // Allocate before modifying either TLS scope, so a failed allocation
     // leaves the host's previous process/thread context intact.
     auto exceptions = loader ? loader->ExceptionThreadState(freshThread) : nullptr;
     m_previousExceptions = SetCrtThreadExceptionState(exceptions);
+    if (m_ownsErrorScope)
+    {
+        m_previousErrorInfo = TakeGuestComErrorInfo();
+        ResetGuestComLogicalThread();
+    }
     g_currentModuleLoader = loader;
 }
 
 GuestModuleScope::~GuestModuleScope()
 {
+    if (m_ownsErrorScope)
+    {
+        EndGuestComApartment();
+        ReleaseGuestComInitializeSpies();
+        RestoreGuestComErrorInfo(m_previousErrorInfo);
+        ResetGuestComLogicalThread();
+    }
     SetCrtThreadExceptionState(m_previousExceptions);
     g_currentModuleLoader = m_previous;
 }

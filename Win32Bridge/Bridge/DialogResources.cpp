@@ -603,26 +603,29 @@ namespace
         HWND dialog,
         HWND candidate)
     {
-        if (!manager || !dialog || !candidate) return false;
-        HWND current = candidate;
-        for (size_t depth = 0; depth < 128 && current; ++depth)
-        {
-            if (current == dialog) return true;
-            DWORD error = ERROR_SUCCESS;
-            current = manager->GetGuestParent(current, &error);
-            if (error != ERROR_SUCCESS) return false;
-        }
-        return false;
+        return manager && dialog && candidate && (dialog == candidate || manager->IsGuestChild(dialog, candidate));
     }
 
-    struct DialogTabItem
+    struct DialogNavigationItem
     {
         HWND window;
-        bool eligible;
+        DWORD style;
+        bool container;
+        size_t subtreeEnd;
+
+        bool CanFocus() const
+        {
+            return !container && (style & (WS_VISIBLE | WS_DISABLED)) == WS_VISIBLE;
+        }
+
+        bool StartsGroup() const
+        {
+            return !container && (style & WS_GROUP) != 0;
+        }
     };
 
-    void CollectDialogTabItems(GuestWindowManager* manager, HWND parent,
-        std::vector<DialogTabItem>* items, bool ancestorsEnabled = true, unsigned depth = 0)
+    void CollectDialogNavigationItems(GuestWindowManager* manager, HWND parent,
+        std::vector<DialogNavigationItem>& items, unsigned depth = 0)
     {
         if (depth >= 128) return;
         // Child Z order is also dialog tab order. Read current styles rather
@@ -632,94 +635,74 @@ namespace
             if (!manager->IsGuestWindow(child)) continue;
             const DWORD style = static_cast<DWORD>(manager->GetGuestWindowLongPtr(child, GWL_STYLE, nullptr));
             const DWORD extended = static_cast<DWORD>(manager->GetGuestWindowLongPtr(child, GWL_EXSTYLE, nullptr));
-            const bool enabled = ancestorsEnabled && (style & WS_VISIBLE) && !(style & WS_DISABLED);
             const bool container = (extended & WS_EX_CONTROLPARENT) != 0;
-            items->push_back({ child, enabled && !container && (style & WS_TABSTOP) != 0 });
-            if (container) CollectDialogTabItems(manager, child, items, enabled, depth + 1);
+            const size_t index = items.size();
+            items.push_back({child, style, container, index});
+            if (container && (style & (WS_VISIBLE | WS_DISABLED)) == WS_VISIBLE)
+                CollectDialogNavigationItems(manager, child, items, depth + 1);
+            items[index].subtreeEnd = items.size();
         }
+    }
+
+    size_t FindDialogNavigationAnchor(GuestWindowManager* manager, HWND dialog, HWND current,
+        const std::vector<DialogNavigationItem>& items)
+    {
+        for (HWND anchor = current; anchor && anchor != dialog; anchor = manager->GetGuestParent(anchor, nullptr))
+        {
+            const auto found = std::find_if(items.begin(), items.end(), [anchor](const DialogNavigationItem& item)
+            {
+                return item.window == anchor;
+            });
+            if (found != items.end()) return static_cast<size_t>(found - items.begin());
+        }
+        return items.size();
+    }
+
+    HWND ScanDialogNavigationItems(const std::vector<DialogNavigationItem>& items,
+        size_t index, bool previous, bool tabOnly)
+    {
+        for (size_t attempts = 0; attempts < items.size(); ++attempts)
+        {
+            index = previous ? (index + items.size() - 1) % items.size() : (index + 1) % items.size();
+            const auto& item = items[index];
+            if (item.CanFocus() && (!tabOnly || (item.style & WS_TABSTOP))) return item.window;
+        }
+        return nullptr;
     }
 
     HWND NextDialogTabItem(GuestWindowManager* manager, HWND dialog, HWND current, bool previous)
     {
         if (!manager || !manager->IsGuestWindow(dialog)) return nullptr;
-        if (current == dialog) current = nullptr;
-        if (current && !manager->IsGuestChild(dialog, current)) return nullptr;
-        // Native GetNextDlgTabItem(NULL, previous=TRUE) does not wrap.
+        if (current == dialog || (current && !manager->IsGuestChild(dialog, current))) current = nullptr;
         if (!current && previous) return nullptr;
-        std::vector<DialogTabItem> items;
-        CollectDialogTabItems(manager, dialog, &items);
+        std::vector<DialogNavigationItem> items;
+        CollectDialogNavigationItems(manager, dialog, items);
         if (items.empty()) return current;
-        auto found = items.end();
-        for (HWND anchor = current; anchor && anchor != dialog; anchor = manager->GetGuestParent(anchor, nullptr))
-        {
-            found = std::find_if(items.begin(), items.end(), [anchor](const DialogTabItem& item) { return item.window == anchor; });
-            if (found != items.end()) break;
-        }
-        size_t index = found == items.end() ? (previous ? 0 : items.size() - 1)
-            : static_cast<size_t>(found - items.begin());
-        for (size_t attempts = 0; attempts < items.size(); ++attempts)
-        {
-            index = previous ? (index + items.size() - 1) % items.size() : (index + 1) % items.size();
-            if (items[index].eligible) return items[index].window;
-        }
-        return current;
-    }
-
-    struct DialogGroupItem
-    {
-        HWND window;
-        DWORD style;
-    };
-
-    void CollectDialogGroupItems(GuestWindowManager* manager, HWND parent,
-        std::vector<DialogGroupItem>* items, unsigned depth = 0)
-    {
-        if (depth >= 128) return;
-        for (const HWND child : manager->SnapshotGuestWindows(parent, false))
-        {
-            if (!manager->IsGuestWindow(child)) continue;
-            const DWORD style = static_cast<DWORD>(manager->GetGuestWindowLongPtr(child, GWL_STYLE, nullptr));
-            const DWORD extended = static_cast<DWORD>(manager->GetGuestWindowLongPtr(child, GWL_EXSTYLE, nullptr));
-            if ((extended & WS_EX_CONTROLPARENT) && (style & (WS_VISIBLE | WS_DISABLED)) == WS_VISIBLE)
-            {
-                const size_t before = items->size();
-                CollectDialogGroupItems(manager, child, items, depth + 1);
-                if (items->size() != before) continue;
-            }
-            items->push_back({ child, style });
-        }
+        size_t index = FindDialogNavigationAnchor(manager, dialog, current, items);
+        if (index == items.size()) index = items.size() - 1;
+        else if (items[index].container)
+            index = previous ? 0 : items[index].subtreeEnd - 1;
+        const HWND next = ScanDialogNavigationItems(items, index, previous, true);
+        return next ? next : current;
     }
 
     HWND NextDialogGroupItem(GuestWindowManager* manager, HWND dialog, HWND current, bool previous)
     {
         if (!manager || !manager->IsGuestWindow(dialog)) return nullptr;
-        if (current == dialog) current = nullptr;
+        if (current == dialog || (current && !manager->IsGuestChild(dialog, current))) current = nullptr;
         if (!current && previous) return nullptr;
-        if (current && !manager->IsGuestChild(dialog, current)) return nullptr;
-        if (!current)
-        {
-            const auto children = manager->SnapshotGuestWindows(dialog, false);
-            if (children.empty()) return nullptr;
-            current = children.front();
-            const DWORD style = static_cast<DWORD>(manager->GetGuestWindowLongPtr(current, GWL_STYLE, nullptr));
-            if ((style & (WS_VISIBLE | WS_DISABLED)) == WS_VISIBLE) return current;
-        }
-        std::vector<DialogGroupItem> items;
-        CollectDialogGroupItems(manager, dialog, &items);
+        std::vector<DialogNavigationItem> items;
+        CollectDialogNavigationItems(manager, dialog, items);
         if (items.empty()) return current;
-        size_t index = items.size();
-        for (HWND anchor = current; anchor && anchor != dialog; anchor = manager->GetGuestParent(anchor, nullptr))
-        {
-            for (size_t candidate = 0; candidate < items.size(); ++candidate)
-                if (items[candidate].window == anchor) { index = candidate; break; }
-            if (index != items.size()) break;
-        }
-        // A control-parent can be a caller's anchor even though traversal
-        // substitutes its children. Its next sibling follows that subtree.
+        const size_t index = FindDialogNavigationAnchor(manager, dialog, current, items);
         if (index == items.size())
-            for (size_t candidate = 0; candidate < items.size(); ++candidate)
-                if (manager->IsGuestChild(current, items[candidate].window)) index = candidate;
-        if (index == items.size()) return current;
+            return ScanDialogNavigationItems(items, items.size() - 1, false, false);
+        if (items[index].container)
+        {
+            const HWND next = ScanDialogNavigationItems(items,
+                previous ? 0 : items[index].subtreeEnd - 1, previous, false);
+            return next ? next : current;
+        }
 
         const size_t count = items.size();
         size_t begin = 0;
@@ -727,18 +710,18 @@ namespace
         for (size_t distance = 0; distance < count; ++distance)
         {
             const size_t candidate = (index + count - distance) % count;
-            if (items[candidate].style & WS_GROUP) { begin = candidate; marked = true; break; }
+            if (items[candidate].StartsGroup()) { begin = candidate; marked = true; break; }
         }
         size_t length = count;
         if (marked)
             for (size_t distance = 1; distance < count; ++distance)
-                if (items[(begin + distance) % count].style & WS_GROUP) { length = distance; break; }
+                if (items[(begin + distance) % count].StartsGroup()) { length = distance; break; }
         const size_t offset = (index + count - begin) % count;
         for (size_t distance = 1; distance <= length; ++distance)
         {
             const size_t next = previous ? (offset + length - distance) % length : (offset + distance) % length;
             const auto& candidate = items[(begin + next) % count];
-            if ((candidate.style & (WS_VISIBLE | WS_DISABLED)) == WS_VISIBLE) return candidate.window;
+            if (candidate.CanFocus()) return candidate.window;
         }
         return current;
     }
@@ -1018,7 +1001,7 @@ namespace
         case WM_NEXTDLGCTL:
             if (state)
             {
-                if (lParam)
+                if (LOWORD(lParam))
                 {
                     const HWND requested = reinterpret_cast<HWND>(wParam);
                     DWORD ignored = ERROR_SUCCESS;
@@ -1474,6 +1457,7 @@ namespace
                 modal.result = -1;
                 break;
             }
+            if (FilterGuestMessage(message, MSGF_DIALOGBOX)) continue;
             const bool belongsToDialog =
                 IsDialogDescendant(manager, root, message.hwnd);
             const bool inputMessage =
@@ -3897,7 +3881,12 @@ BOOL Win32Bridge::Bridge::HandleGuestDialogMessage(HWND dialog, const MSG* messa
 {
     if (!dialog || !message) return FALSE;
     GuestWindowManager* manager = CurrentGuestWindowManager();
-    if (!manager || !manager->IsGuestWindow(dialog) || !IsDialogDescendant(manager, dialog, message->hwnd)) return FALSE;
+    if (!manager || !manager->IsGuestWindow(dialog)) return FALSE;
+
+    const GuestAbi::Message translated{
+        message->hwnd, message->message, message->wParam, message->lParam, message->time, message->pt};
+    if (FilterGuestMessage(translated, MSGF_DIALOGBOX)) return TRUE;
+    if (!IsDialogDescendant(manager, dialog, message->hwnd)) return FALSE;
     // DS_CONTROL pages delegate navigation to the containing dialog, while
     // ordinary modeless custom window classes also support IsDialogMessage.
     HWND destination = dialog;
@@ -3916,13 +3905,6 @@ BOOL Win32Bridge::Bridge::HandleGuestDialogMessage(HWND dialog, const MSG* messa
         const LRESULT result = manager->SendGuestMessage(destination, DialogGetDefaultId, 0, 0, nullptr);
         state->defaultButton = (result & 0xffff0000u) == DialogDefaultIdMarker ? LOWORD(result) : 0;
     }
-    GuestAbi::Message translated{};
-    translated.hwnd = message->hwnd;
-    translated.message = message->message;
-    translated.wParam = message->wParam;
-    translated.lParam = message->lParam;
-    translated.time = message->time;
-    translated.pt = message->pt;
     if (IsDialogControlMessage(state, translated)) return TRUE;
     manager->TranslateGuestMessage(&translated);
     manager->DispatchGuestMessage(&translated, nullptr);

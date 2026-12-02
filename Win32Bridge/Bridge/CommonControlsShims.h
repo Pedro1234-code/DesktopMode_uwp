@@ -30,6 +30,10 @@ namespace Bridge
     // this at the emulated process boundary so callbacks and HWND keys from a
     // previous PE cannot be observed by the next one.
     void ResetGuestCommonControlState();
+    void ForgetGuestWindowSubclasses(HWND window);
+    bool GuestWindowThemeDisabled(HWND window);
+    void ForgetGuestWindowTheme(HWND window);
+    void ReleaseGuestProcessThemeHandles(DWORD processId);
     void WINAPI BridgeInitCommonControls();
     BOOL WINAPI BridgeInitCommonControlsEx(const GuestInitCommonControlsEx* controls);
     GuestImageList WINAPI BridgeImageListCreate(int width, int height, UINT flags, int initial, int grow);

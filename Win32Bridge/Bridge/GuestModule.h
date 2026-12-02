@@ -20,6 +20,8 @@
 #include <agile.h>
 #include <windows.storage.h>
 
+struct IErrorInfo;
+
 namespace Win32Bridge
 {
 namespace Bridge
@@ -191,6 +193,8 @@ namespace Bridge
     private:
         GuestModuleLoader* m_previous;
         CrtThreadExceptionState* m_previousExceptions = nullptr;
+        IErrorInfo* m_previousErrorInfo = nullptr;
+        bool m_ownsErrorScope = false;
     };
 }
 }

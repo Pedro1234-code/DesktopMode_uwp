@@ -19,6 +19,7 @@
 #include "Bridge/VersionShims.h"
 #include "Bridge/ExportAliases.h"
 #include "Bridge/MemoryStreams.h"
+#include "Bridge/FileStreams.h"
 #include "Bridge/WindowsCodecs.h"
 #include "Bridge/DirectX/GraphicsShims.h"
 #if defined(WIN32BRIDGE_DIAGNOSTIC_STUBS) && defined(_M_X64)
@@ -940,10 +941,35 @@ BOOL WINAPI BridgeInternetCrackUrlW(
     return ok ? TRUE : FALSE;
 }
 
+DWORD WINAPI BridgeTimeGetTime()
+{
+    return BridgeGetTickCount();
+}
+
+UINT WINAPI BridgeTimeGetSystemTime(void* output, UINT size)
+{
+    // MMTIME contains a tag and an eight-byte union, even when only u.ms is used.
+    constexpr UINT timeMs = 1, mmTimeSize = 12, cannotComplete = 129;
+    if (!output || size < mmTimeSize) return cannotComplete;
+    __try
+    {
+        const auto fields = static_cast<DWORD*>(output);
+        fields[0] = timeMs;
+        fields[1] = BridgeTimeGetTime();
+        return 0;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return cannotComplete; }
+}
+
 ImportResolution ResolveAuxiliaryImport(const ImportedSymbol& symbol)
 {
     ImportResolution resolution = CompatibilityCatalog::Resolve(symbol);
-    if (_wcsicmp(symbol.library.c_str(), L"winspool.drv") == 0)
+    if (_wcsicmp(symbol.library.c_str(), L"winmm.dll") == 0)
+    {
+        if (symbol.name == L"timeGetTime") resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeTimeGetTime);
+        else if (symbol.name == L"timeGetSystemTime") resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeTimeGetSystemTime);
+    }
+    else if (_wcsicmp(symbol.library.c_str(), L"winspool.drv") == 0)
     {
         if (_wcsicmp(symbol.name.c_str(), L"openprinterw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeOpenPrinterW);
         else if (_wcsicmp(symbol.name.c_str(), L"getprinterdriverw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetPrinterDriverW);
@@ -1226,6 +1252,8 @@ static ImportResolution ResolveRuntimeImportDirect(const ImportedSymbol& symbol)
     if (commonDialogResolution.targetAddress != 0) return commonDialogResolution;
     const auto streamResolution = ResolveMemoryStreamImport(canonical);
     if (streamResolution.targetAddress != 0) return streamResolution;
+    const auto fileStreamResolution = ResolveFileStreamImport(canonical);
+    if (fileStreamResolution.targetAddress != 0) return fileStreamResolution;
     const auto codecsResolution = ResolveWindowsCodecsImport(canonical);
     if (codecsResolution.targetAddress != 0) return codecsResolution;
     const auto graphicsResolution = ResolveGraphicsImport(canonical);

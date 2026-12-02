@@ -387,6 +387,7 @@ bool GuestRegistryContext::Initialize(DWORD* error) { std::lock_guard<std::mutex
 bool GuestRegistryContext::OpenKey(HKEY parent, LPCWSTR subKey, REGSAM access,
     HKEY* result, DWORD* error, bool allocatePredefined)
 {
+    if (access & SYNCHRONIZE) { SetError(error, ERROR_ACCESS_DENIED); return false; }
     std::lock_guard<std::mutex> guard(m_shared->lock);
     if (!result || !EnsureInitializedLocked(error)) return false;
     std::wstring path; REGSAM parentAccess = 0;
@@ -413,12 +414,14 @@ bool GuestRegistryContext::OpenKey(HKEY parent, LPCWSTR subKey, REGSAM access,
 }
 
 template<typename Matches>
-void GuestRegistryContext::SignalNotificationsLocked(Matches matches)
+void GuestRegistryContext::SignalNotificationsLocked(Matches matches, NotificationResult result)
 {
     m_shared->notifications.erase(std::remove_if(m_shared->notifications.begin(), m_shared->notifications.end(),
         [&](const Notification& item)
         {
             if (!matches(item)) return false;
+            if (result != NotificationResult::OwnerExiting && item.completion)
+                item.completion(result);
             item.event.Set(true);
             return true;
         }), m_shared->notifications.end());
@@ -427,7 +430,8 @@ void GuestRegistryContext::SignalNotificationsLocked(Matches matches)
 GuestRegistryContext::~GuestRegistryContext()
 {
     std::lock_guard<std::mutex> guard(m_shared->lock);
-    SignalNotificationsLocked([&](const Notification& item) { return item.owner == this; });
+    SignalNotificationsLocked([&](const Notification& item) { return item.owner == this; },
+        NotificationResult::OwnerExiting);
     for (auto it = m_shared->handles.begin(); it != m_shared->handles.end();)
     {
         if (it->second.owner == this) it = m_shared->handles.erase(it);
@@ -437,17 +441,35 @@ GuestRegistryContext::~GuestRegistryContext()
 
 void GuestRegistryContext::PublishNotificationLocked(std::wstring_view path, DWORD filter, bool keyRemoved)
 {
+    const auto matchesChange = [&](std::wstring_view watched, DWORD mask, bool subtree)
+    {
+        return ((mask & filter) && (watched == path || (subtree && IsPathOrChild(path, watched)))) ||
+            (keyRemoved && IsPathOrChild(watched, path));
+    };
+    if (!keyRemoved)
+    {
+        for (auto& entry : m_shared->handles)
+        {
+            auto& handle = entry.second;
+            if (handle.notificationConfigured && !handle.deleted &&
+                matchesChange(handle.path, handle.notificationFilter, handle.notificationSubtree))
+                handle.notificationPending = true;
+        }
+    }
     SignalNotificationsLocked([&](const Notification& item)
     {
-        return (keyRemoved && IsPathOrChild(item.path, path)) ||
-            ((item.filter & filter) && (std::wstring_view(item.path) == path ||
-                (item.subtree && IsPathOrChild(path, item.path))));
-    });
+        if (!matchesChange(item.path, item.filter, item.subtree) &&
+            (item.secondaryPath.empty() || !matchesChange(item.secondaryPath, item.filter, item.subtree)))
+            return false;
+        const auto handle = m_shared->handles.find(reinterpret_cast<ULONG_PTR>(item.key));
+        if (handle != m_shared->handles.end()) handle->second.notificationPending = false;
+        return true;
+    }, keyRemoved ? NotificationResult::Cleanup : NotificationResult::Changed);
 }
 
 bool GuestRegistryContext::NotifyChange(HKEY key, bool subtree, DWORD filter,
     const GuestKernelContext::IoEvent& event, DWORD process, DWORD thread,
-    ULONGLONG& registration, DWORD* error)
+    ULONGLONG& registration, DWORD* error, NotificationCompletion completion, HKEY secondaryKey)
 {
     std::lock_guard<std::mutex> guard(m_shared->lock);
     if (!EnsureInitializedLocked(error)) return false;
@@ -456,21 +478,41 @@ bool GuestRegistryContext::NotifyChange(HKEY key, bool subtree, DWORD filter,
     if (!ResolveLocked(key, &path, &access, error)) return false;
     if (!HasAccess(access, KEY_NOTIFY)) { SetError(error, ERROR_ACCESS_DENIED); return false; }
     if (!m_shared->keys.count(path)) { SetError(error, ERROR_FILE_NOT_FOUND); return false; }
+    std::wstring secondaryPath;
+    if (secondaryKey)
+    {
+        if (!ResolveLocked(secondaryKey, &secondaryPath, &access, error)) return false;
+        if (!HasAccess(access, KEY_NOTIFY)) { SetError(error, ERROR_ACCESS_DENIED); return false; }
+        if (!m_shared->keys.count(secondaryPath)) { SetError(error, ERROR_FILE_NOT_FOUND); return false; }
+    }
 
     const auto opened = m_shared->handles.find(reinterpret_cast<ULONG_PTR>(key));
-    if (opened != m_shared->handles.end() && opened->second.notificationFilter)
+    if (opened != m_shared->handles.end() && opened->second.notificationConfigured)
     {
         filter = opened->second.notificationFilter;
         subtree = opened->second.notificationSubtree;
+        if (opened->second.notificationPending)
+        {
+            opened->second.notificationPending = false;
+            registration = 0;
+            if (completion) completion(NotificationResult::Changed);
+            event.Set(true);
+            SetError(error, ERROR_SUCCESS);
+            return true;
+        }
     }
     registration = m_shared->nextNotification++;
-    m_shared->notifications.push_back({this, key, process, thread, std::move(path), filter, subtree, registration, event});
+    m_shared->notifications.push_back({this, key, process, thread, std::move(path), filter, subtree,
+        registration, event, std::move(completion), std::move(secondaryPath)});
     if (opened != m_shared->handles.end())
     {
         opened->second.notificationFilter = filter;
         opened->second.notificationSubtree = subtree;
+        opened->second.notificationConfigured = true;
     }
     event.Set(false);
+    if (const auto& onCompletion = m_shared->notifications.back().completion)
+        onCompletion(NotificationResult::Pending);
     SetError(error, ERROR_SUCCESS);
     return true;
 }
@@ -486,18 +528,21 @@ void GuestRegistryContext::CancelNotification(ULONGLONG registration)
 void GuestRegistryContext::EndNotificationThread(DWORD thread)
 {
     std::lock_guard<std::mutex> guard(m_shared->lock);
-    SignalNotificationsLocked([&](const Notification& item) { return item.owner == this && item.thread == thread; });
+    SignalNotificationsLocked([&](const Notification& item) { return item.owner == this && item.thread == thread; },
+        NotificationResult::OwnerExiting);
 }
 
 void GuestRegistryContext::EndNotificationProcess(DWORD process)
 {
     std::lock_guard<std::mutex> guard(m_shared->lock);
-    SignalNotificationsLocked([&](const Notification& item) { return item.owner == this && item.process == process; });
+    SignalNotificationsLocked([&](const Notification& item) { return item.owner == this && item.process == process; },
+        NotificationResult::OwnerExiting);
 }
 
 bool GuestRegistryContext::CreateKey(HKEY parent, LPCWSTR subKey, REGSAM access, HKEY* result,
     DWORD* disposition, DWORD* error, bool requireExistingParent)
 {
+    if (access & SYNCHRONIZE) { SetError(error, ERROR_ACCESS_DENIED); return false; }
     std::lock_guard<std::mutex> guard(m_shared->lock);
     if (!result || !EnsureInitializedLocked(error)) return false;
     std::wstring path, display; REGSAM parentAccess = 0;
@@ -625,6 +670,7 @@ bool GuestRegistryContext::SetValue(HKEY handle, LPCWSTR name, DWORD type, const
     if (hadPrevious) previousValue = previous->second;
     Value value; value.name = name ? name : L""; value.type = type;
     if (bytes) value.data.assign(data, data + bytes);
+    const bool changed = !hadPrevious || previousValue.type != value.type || previousValue.data != value.data;
     key->second.values[normalizedName] = std::move(value);
     if (!SavePathLocked(path, error))
     {
@@ -632,7 +678,7 @@ bool GuestRegistryContext::SetValue(HKEY handle, LPCWSTR name, DWORD type, const
         else key->second.values.erase(normalizedName);
         return false;
     }
-    PublishNotificationLocked(path, REG_NOTIFY_CHANGE_LAST_SET);
+    if (changed) PublishNotificationLocked(path, REG_NOTIFY_CHANGE_LAST_SET);
     SetError(error, 0); return true;
 }
 
@@ -749,7 +795,10 @@ bool GuestRegistryContext::DeleteTree(HKEY parent, LPCWSTR subKey, DWORD* error)
     }
     else
     {
-        SignalNotificationsLocked([&](const Notification& item) { return removed.count(item.path) != 0; });
+        SignalNotificationsLocked([&](const Notification& item)
+        {
+            return removed.count(item.path) != 0 || removed.count(item.secondaryPath) != 0;
+        }, NotificationResult::Cleanup);
         const DWORD changes = (removed.empty() ? 0 : REG_NOTIFY_CHANGE_NAME) |
             (previousValues.empty() ? 0 : REG_NOTIFY_CHANGE_LAST_SET);
         if (changes) PublishNotificationLocked(path, changes);
@@ -1083,13 +1132,21 @@ bool GuestRegistryContext::FlushKey(HKEY handle, DWORD* error)
     return SavePathLocked(path, error);
 }
 
+bool GuestRegistryContext::HasOpenHandle(HKEY key) const
+{
+    std::lock_guard<std::mutex> guard(m_shared->lock);
+    const auto found = m_shared->handles.find(reinterpret_cast<ULONG_PTR>(key));
+    return found != m_shared->handles.end() && found->second.owner == this;
+}
+
 bool GuestRegistryContext::CloseKey(HKEY handle, DWORD* error)
 {
     std::lock_guard<std::mutex> guard(m_shared->lock); const auto found = m_shared->handles.find(reinterpret_cast<ULONG_PTR>(handle));
     if (found == m_shared->handles.end() || found->second.owner != this)
     { SetError(error, ERROR_INVALID_HANDLE); return false; }
     m_shared->handles.erase(found);
-    SignalNotificationsLocked([&](const Notification& item) { return item.owner == this && item.key == handle; });
+    SignalNotificationsLocked([&](const Notification& item) { return item.owner == this && item.key == handle; },
+        NotificationResult::Cleanup);
     SetError(error, 0); return true;
 }
 

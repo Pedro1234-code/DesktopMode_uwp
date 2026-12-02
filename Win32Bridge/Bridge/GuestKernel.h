@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <chrono>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <mutex>
@@ -94,6 +95,11 @@ namespace Bridge
         explicit GuestKernelContext(const GuestKernelContext* parent = nullptr);
         GuestConsoleContext& Console() { return m_console; }
         GuestPipeContext& Pipes() { return m_pipes; }
+        DWORD ProcessErrorMode() const { return m_processErrorMode.load(); }
+        DWORD SetProcessErrorMode(DWORD mode, bool keepAlignmentFlag);
+        DWORD* CurrentThreadHardErrorMode() const;
+        bool FileApisUseAnsi() const { return m_fileApisUseAnsi.load(); }
+        void SetFileApisUseAnsi(bool useAnsi) { m_fileApisUseAnsi.store(useAnsi); }
         ~GuestKernelContext();
         HANDLE CreatePrivateHeap(DWORD flags, SIZE_T initialSize, SIZE_T maximumSize, DWORD* error);
         std::shared_ptr<void> RetainPrivateHeap(HANDLE heap) const;
@@ -214,6 +220,7 @@ namespace Bridge
         bool GetCompletionTimes(HANDLE handle, bool process, CompletionTimes& times, DWORD* win32Error) const;
         bool ThreadPriority(HANDLE thread, int& priority, bool set, DWORD* error) const;
         bool ThreadPriorityBoost(HANDLE thread, BOOL& disabled, bool set, DWORD* error) const;
+        bool ThreadDescription(HANDLE thread, std::wstring& description, bool set, DWORD* error) const;
         bool Owns(HANDLE guestHandle) const { return Lookup(guestHandle) != nullptr; }
         bool HandleFlags(HANDLE guestHandle, DWORD* flags, DWORD mask, bool set, DWORD* win32Error);
         bool DescribeHandle(HANDLE guestHandle, LPCWSTR& type, DWORD& access, DWORD& count) const;
@@ -258,6 +265,8 @@ namespace Bridge
         std::mutex m_traceLock;
         std::unordered_map<ULONGLONG,TraceProvider> m_traceProviders;
         std::atomic<bool> m_stopping{false};
+        std::atomic<DWORD> m_processErrorMode{0};
+        std::atomic<bool> m_fileApisUseAnsi{true};
         std::mutex m_stopLock;
         std::condition_variable m_stopChanged;
         GuestConsoleContext m_console;
@@ -347,6 +356,7 @@ namespace Bridge
             HANDLE hostThread = nullptr;
             int threadPriority = THREAD_PRIORITY_NORMAL;
             BOOL priorityBoostDisabled = FALSE;
+            std::wstring threadDescription;
             bool priorityPending = false;
             bool priorityBoostPending = false;
             ULONGLONG hostKernelBaseline = 0;
@@ -503,6 +513,7 @@ namespace Bridge
         void CancelOwnedTimerApcs();
         GuestKernelContext* m_previous;
         GuestKernelScope* m_previousScope;
+        DWORD m_threadHardErrorMode = 0;
         std::vector<std::weak_ptr<GuestKernelContext::ObjectRecord>> m_ownedMutexes;
         struct TimerRegistration
         {

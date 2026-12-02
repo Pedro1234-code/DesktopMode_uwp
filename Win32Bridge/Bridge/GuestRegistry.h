@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "Bridge/GuestKernel.h"
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -64,8 +65,12 @@ namespace Win32Bridge { namespace Bridge {
         bool Flush(DWORD* error);
         bool FlushKey(HKEY key, DWORD* error);
         bool CloseKey(HKEY key, DWORD* error);
+        bool HasOpenHandle(HKEY key) const;
+        enum class NotificationResult { Pending, Changed, Cleanup, OwnerExiting };
+        using NotificationCompletion = std::function<void(NotificationResult)>;
         bool NotifyChange(HKEY key, bool subtree, DWORD filter, const GuestKernelContext::IoEvent& event,
-            DWORD process, DWORD thread, ULONGLONG& registration, DWORD* error);
+            DWORD process, DWORD thread, ULONGLONG& registration, DWORD* error,
+            NotificationCompletion completion = {}, HKEY secondaryKey = nullptr);
         void CancelNotification(ULONGLONG registration);
         void EndNotificationThread(DWORD thread);
         void EndNotificationProcess(DWORD process);
@@ -82,6 +87,8 @@ namespace Win32Bridge { namespace Bridge {
             bool deleted = false;
             DWORD notificationFilter = 0;
             bool notificationSubtree = false;
+            bool notificationConfigured = false;
+            bool notificationPending = false;
         };
         struct Notification
         {
@@ -94,6 +101,8 @@ namespace Win32Bridge { namespace Bridge {
             bool subtree;
             ULONGLONG registration;
             GuestKernelContext::IoEvent event;
+            NotificationCompletion completion;
+            std::wstring secondaryPath;
         };
 
         bool EnsureInitializedLocked(DWORD* error);
@@ -107,7 +116,8 @@ namespace Win32Bridge { namespace Bridge {
         std::vector<std::pair<std::wstring, const Key*>> SubKeysLocked(const std::wstring& path) const;
         void FillKeyStatisticsLocked(const Key& key, KeyInfo& info) const;
         void PublishNotificationLocked(std::wstring_view path, DWORD filter, bool keyRemoved = false);
-        template<typename Matches> void SignalNotificationsLocked(Matches matches);
+        template<typename Matches>
+        void SignalNotificationsLocked(Matches matches, NotificationResult result = NotificationResult::Changed);
         bool ComposePathLocked(HKEY parent, LPCWSTR subKey, std::wstring* path,
             std::wstring* displayPath, REGSAM* parentAccess, DWORD* error) const;
         bool LoadHiveLocked(const Hive& hive, bool* existed, DWORD* error);

@@ -205,7 +205,7 @@ LSTATUS WINAPI Win32Bridge::Bridge::BridgeRegNotifyChangeKeyValue(
     constexpr DWORD ThreadAgnostic = 0x10000000u;
     constexpr DWORD Changes = REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_ATTRIBUTES |
         REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_SECURITY;
-    if (!(flags & Changes) || (flags & ~(Changes | ThreadAgnostic)) ||
+    if ((flags & ~(Changes | ThreadAgnostic)) ||
         ((flags & ThreadAgnostic) && !asynchronous) || (asynchronous && !event))
         return ERROR_INVALID_PARAMETER;
     const auto registry = Registry();
@@ -1152,6 +1152,8 @@ ImportResolution Win32Bridge::Bridge::ResolveAdvapi32Import(const ImportedSymbol
         else if (_wcsicmp(symbol.name.c_str(), L"lsaclose") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeLsaClose);
         else if (_wcsicmp(symbol.name.c_str(), L"systemfunction036") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSystemFunction036);
         else if (_wcsicmp(symbol.name.c_str(), L"istextunicode") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsTextUnicode);
+        else if (_wcsicmp(symbol.name.c_str(), L"enumdynamictimezoneinformation") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEnumDynamicTimeZoneInformation);
+        else if (_wcsicmp(symbol.name.c_str(), L"getdynamictimezoneinformationeffectiveyears") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetDynamicTimeZoneInformationEffectiveYears);
         else if (_wcsicmp(symbol.name.c_str(), L"allocateandinitializesid") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeAllocateAndInitializeSid);
         else if (_wcsicmp(symbol.name.c_str(), L"freesid") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFreeSid);
         else if (_wcsicmp(symbol.name.c_str(), L"getsidsubauthoritycount") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetSidSubAuthorityCount);

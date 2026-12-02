@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <climits>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -31,22 +33,115 @@ namespace
 {
     constexpr DWORD GuestExitException = 0xE0424242u;
 
-    HANDLE WINAPI BridgeOpenThemeData(HWND window, LPCWSTR)
+    struct ThemeWindowState
     {
-        if (!CurrentGuestUsesVisualStyles()) return nullptr;
-        const ULONG_PTR value = reinterpret_cast<ULONG_PTR>(window);
-        return reinterpret_cast<HANDLE>((value ? value : 1) | static_cast<ULONG_PTR>(1));
+        HANDLE latest = nullptr;
+        bool disabled = false;
+    };
+
+    struct GuestThemeHandle
+    {
+        HWND window;
+        DWORD processId;
+    };
+
+    std::mutex g_guestThemesLock;
+    std::unordered_map<HWND, ThemeWindowState> g_themeWindows;
+    std::unordered_map<HANDLE, GuestThemeHandle> g_guestThemes;
+    ULONG_PTR g_nextGuestTheme = static_cast<ULONG_PTR>(0x5742544875440001ull);
+
+    bool ValidGuestTheme(HANDLE theme)
+    {
+        const auto processId = BridgeGetCurrentProcessId();
+        std::lock_guard<std::mutex> lock(g_guestThemesLock);
+        const auto entry = g_guestThemes.find(theme);
+        return entry != g_guestThemes.end() && entry->second.processId == processId;
     }
 
-    HRESULT WINAPI BridgeCloseThemeData(HANDLE theme) { return theme ? S_OK : E_HANDLE; }
+    HANDLE WINAPI BridgeOpenThemeData(HWND window, LPCWSTR classes)
+    {
+        if (!classes || !*classes)
+        {
+            BridgeSetLastError(ERROR_INVALID_PARAMETER);
+            return nullptr;
+        }
+        const auto manager = CurrentGuestWindowManager();
+        if (window && (!manager || !manager->IsGuestWindow(window)))
+        {
+            BridgeSetLastError(ERROR_INVALID_WINDOW_HANDLE);
+            return nullptr;
+        }
+        if (!CurrentGuestUsesVisualStyles()) return nullptr;
+        const auto processId = BridgeGetCurrentProcessId();
+        try
+        {
+            std::lock_guard<std::mutex> lock(g_guestThemesLock);
+            auto* state = window ? &g_themeWindows[window] : nullptr;
+            if (state && state->disabled) return nullptr;
+            const auto handle = reinterpret_cast<HANDLE>(g_nextGuestTheme++);
+            g_guestThemes.emplace(handle, GuestThemeHandle{window, processId});
+            if (state) state->latest = handle;
+            return handle;
+        }
+        catch (const std::bad_alloc&) { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+    }
+
+    HANDLE WINAPI BridgeOpenThemeDataEx(HWND window, LPCWSTR classes, DWORD flags)
+    {
+        if (flags)
+        {
+            BridgeSetLastError(ERROR_NOT_SUPPORTED);
+            return nullptr;
+        }
+        return BridgeOpenThemeData(window, classes);
+    }
+
+    HRESULT WINAPI BridgeCloseThemeData(HANDLE theme)
+    {
+        const auto processId = BridgeGetCurrentProcessId();
+        std::lock_guard<std::mutex> lock(g_guestThemesLock);
+        const auto found = g_guestThemes.find(theme);
+        if (found == g_guestThemes.end() || found->second.processId != processId) return E_HANDLE;
+        const auto window = g_themeWindows.find(found->second.window);
+        if (window != g_themeWindows.end() && window->second.latest == theme)
+            window->second.latest = nullptr;
+        g_guestThemes.erase(found);
+        return S_OK;
+    }
+
+    HANDLE WINAPI BridgeGetWindowTheme(HWND window)
+    {
+        const auto processId = BridgeGetCurrentProcessId();
+        std::lock_guard<std::mutex> lock(g_guestThemesLock);
+        const auto state = g_themeWindows.find(window);
+        if (state == g_themeWindows.end() || state->second.disabled) return nullptr;
+        const auto theme = g_guestThemes.find(state->second.latest);
+        return theme != g_guestThemes.end() && theme->second.processId == processId ? theme->first : nullptr;
+    }
+
     BOOL WINAPI BridgeIsThemeActive() { return CurrentGuestUsesVisualStyles() ? TRUE : FALSE; }
     BOOL WINAPI BridgeIsAppThemed() { return BridgeIsThemeActive(); }
-    HRESULT WINAPI BridgeSetWindowTheme(HWND, LPCWSTR, LPCWSTR) { return S_OK; }
+    HRESULT WINAPI BridgeSetWindowTheme(HWND window, LPCWSTR subApp, LPCWSTR subIds)
+    {
+        const auto manager = CurrentGuestWindowManager();
+        if (!manager || !manager->IsGuestWindow(window)) return E_HANDLE;
+        try
+        {
+            std::lock_guard<std::mutex> lock(g_guestThemesLock);
+            auto& state = g_themeWindows[window];
+            state.disabled = (subApp && !*subApp) || (subIds && !*subIds);
+            state.latest = nullptr;
+        }
+        catch (const std::bad_alloc&) { return E_OUTOFMEMORY; }
+        BridgeSendMessageW(window, 0x031a /* WM_THEMECHANGED */, 0, 0);
+        BridgeInvalidateRect(window, nullptr, TRUE);
+        return S_OK;
+    }
 
     HRESULT WINAPI BridgeDrawThemeBackground(
         HANDLE theme, HDC dc, int part, int state, const RECT* bounds, const RECT* clip)
     {
-        if (!theme || !CurrentGuestUsesVisualStyles()) return E_HANDLE;
+        if (!ValidGuestTheme(theme)) return E_HANDLE;
         if (!dc || !bounds) return E_INVALIDARG;
         // Custom/subclassed controls also call this API on memory DCs. Their
         // buffer is later blitted into the HWND, so the retained control
@@ -77,9 +172,30 @@ namespace
 
     HRESULT WINAPI BridgeGetThemeColor(HANDLE theme, int, int, int property, COLORREF* color)
     {
-        if (!theme || !color || !CurrentGuestUsesVisualStyles()) return E_HANDLE;
+        if (!ValidGuestTheme(theme)) return E_HANDLE;
+        if (!color) return E_POINTER;
         *color = property == 3803 /* TMT_TEXTCOLOR */ ? RGB(0, 0, 0) : RGB(240, 240, 240);
         return S_OK;
+    }
+
+    COLORREF WINAPI BridgeGetThemeSysColor(HANDLE, int color) { return BridgeGetSysColor(color); }
+    HBRUSH WINAPI BridgeGetThemeSysColorBrush(HANDLE, int color) { return BridgeGetSysColorBrush(color); }
+
+    struct GuestThemeBackgroundOptions
+    {
+        DWORD size;
+        DWORD flags;
+        RECT clip;
+    };
+
+    HRESULT WINAPI BridgeDrawThemeBackgroundEx(
+        HANDLE theme, HDC dc, int part, int state, const RECT* bounds, const GuestThemeBackgroundOptions* options)
+    {
+        constexpr DWORD clipRect = 0x1;
+        if (options && options->size != sizeof(*options)) return E_INVALIDARG;
+        if (options && (options->flags & ~clipRect)) return E_NOTIMPL;
+        return BridgeDrawThemeBackground(theme, dc, part, state, bounds,
+            options && (options->flags & clipRect) ? &options->clip : nullptr);
     }
 
     HANDLE WINAPI BridgeBeginBufferedAnimation(
@@ -105,8 +221,31 @@ namespace
         HANDLE theme, HDC dc, int, int, LPCWSTR text, int count,
         DWORD flags, LPRECT rect, const void*)
     {
-        if (!theme || !dc || !text || !rect) return E_INVALIDARG;
-        return BridgeDrawTextW(dc, const_cast<LPWSTR>(text), count, rect, flags) ? S_OK : E_FAIL;
+        if (!ValidGuestTheme(theme)) return E_HANDLE;
+        if (!dc || !text || !rect) return E_INVALIDARG;
+        return BridgeDrawTextW(dc, const_cast<LPWSTR>(text), count, rect, flags & ~DT_MODIFYSTRING) ? S_OK : E_FAIL;
+    }
+    HRESULT WINAPI BridgeDrawThemeText(HANDLE theme, HDC dc, int part, int state, LPCWSTR text,
+        int count, DWORD flags, DWORD extraFlags, const RECT* bounds)
+    {
+        if (!bounds) return E_INVALIDARG;
+        if (extraFlags) return E_NOTIMPL;
+        RECT output = *bounds;
+        return BridgeDrawThemeTextEx(theme, dc, part, state, text, count, flags, &output, nullptr);
+    }
+    HRESULT WINAPI BridgeGetThemeTextExtent(HANDLE theme, HDC dc, int part, int state, LPCWSTR text,
+        int count, DWORD flags, const RECT* bounds, RECT* output)
+    {
+        if (!output) return E_INVALIDARG;
+        RECT measured = bounds ? *bounds : RECT{0, 0, 0xffff, 0xffff};
+        const bool acquired = !dc;
+        if (acquired) dc = BridgeGetDC(nullptr);
+        if (!dc) return E_FAIL;
+        const HRESULT result = BridgeDrawThemeTextEx(theme, dc, part, state, text, count,
+            flags | DT_CALCRECT, &measured, nullptr);
+        if (acquired) BridgeReleaseDC(nullptr, dc);
+        if (SUCCEEDED(result)) *output = measured;
+        return result;
     }
     HRESULT WINAPI BridgeEnableThemeDialogTexture(HWND window, DWORD)
     {
@@ -115,14 +254,16 @@ namespace
     HRESULT WINAPI BridgeGetThemeBackgroundContentRect(
         HANDLE theme, HDC, int, int, const RECT* bounding, RECT* content)
     {
-        if (!theme || !bounding || !content) return E_INVALIDARG;
+        if (!ValidGuestTheme(theme)) return E_HANDLE;
+        if (!bounding || !content) return E_INVALIDARG;
         *content = *bounding;
         return S_OK;
     }
     HRESULT WINAPI BridgeGetThemeFont(
         HANDLE theme, HDC, int, int, int, LOGFONTW* font)
     {
-        if (!theme || !font) return E_INVALIDARG;
+        if (!ValidGuestTheme(theme)) return E_HANDLE;
+        if (!font) return E_INVALIDARG;
         ZeroMemory(font, sizeof(*font));
         font->lfHeight = -12;
         font->lfWeight = FW_NORMAL;
@@ -132,7 +273,8 @@ namespace
     HRESULT WINAPI BridgeGetThemePartSize(
         HANDLE theme, HDC, int, int, const RECT* bounds, int, SIZE* size)
     {
-        if (!theme || !size) return E_INVALIDARG;
+        if (!ValidGuestTheme(theme)) return E_HANDLE;
+        if (!size) return E_INVALIDARG;
         size->cx = bounds ? (std::max)(0L, bounds->right - bounds->left) : 16;
         size->cy = bounds ? (std::max)(0L, bounds->bottom - bounds->top) : 16;
         return S_OK;
@@ -140,7 +282,8 @@ namespace
     HRESULT WINAPI BridgeGetThemeTransitionDuration(
         HANDLE theme, int, int, int, int, DWORD* duration)
     {
-        if (!theme || !duration) return E_INVALIDARG;
+        if (!ValidGuestTheme(theme)) return E_HANDLE;
+        if (!duration) return E_INVALIDARG;
         *duration = 0;
         return S_OK;
     }
@@ -402,11 +545,17 @@ namespace
         __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
     }
     constexpr COLORREF NoMaskColor = 0xffffffffu; // CLR_NONE without desktop commctrl headers.
+    constexpr COLORREF DefaultImageListColor = 0xff000000u; // CLR_DEFAULT
     struct ImageListRecord
     {
         int width = 16;
         int height = 16;
+        UINT flags = 0;
+        COLORREF background = NoMaskColor;
+        std::array<int, 15> overlays;
         std::vector<MiniGdi::Surface> images;
+
+        ImageListRecord() { overlays.fill(-1); }
     };
     std::mutex g_imageListsLock;
     std::unordered_map<ULONG_PTR, ImageListRecord> g_imageLists;
@@ -448,6 +597,7 @@ namespace
         GuestAbi::WndProc original = nullptr;
         SubclassEntry* first = nullptr;
         unsigned int running = 0;
+        bool retired = false;
         SubclassWindow* next = nullptr;
     };
     // Keep the subclass registry independent from the C++ runtime's heap-backed
@@ -515,6 +665,13 @@ namespace
         delete state;
     }
 
+    void RetireSubclassWindowUnlocked(SubclassWindow* state) noexcept
+    {
+        state->retired = true;
+        for (SubclassEntry* entry = state->first; entry; entry = entry->next)
+            entry->removed = true;
+    }
+
     bool TryWriteSubclassReference(DWORD_PTR* destination, DWORD_PTR value) noexcept
     {
         if (!destination) return true;
@@ -545,10 +702,7 @@ namespace
     };
     thread_local SubclassFrame* g_subclassFrame = nullptr;
     thread_local unsigned int g_subclassDispatchDepth = 0;
-    // This is a last-resort ceiling.  GuestWindow and CallWindowProc also
-    // detect repeated procedure/message edges, while this limit protects
-    // chains made entirely from distinct subclass callbacks.  Keep enough
-    // stack in reserve to report the fault and unwind safely.
+    // Reserve stack space for fault reporting during recursive dispatch.
     constexpr unsigned int MaximumSubclassDispatchDepth = 32;
 
     LRESULT InvokeSubclassEntry(
@@ -557,31 +711,85 @@ namespace
         UINT_PTR identifier,
         DWORD_PTR referenceData)
     {
+        g_subclassFrame = frame;
         __try
         {
-            LRESULT result = 0;
-            InvokeCrtFunction(&result, procedure, frame->window, frame->message,
-                frame->wParam, frame->lParam, identifier, referenceData);
-            return result;
+            __try
+            {
+                LRESULT result = 0;
+                InvokeCrtFunction(&result, procedure, frame->window, frame->message,
+                    frame->wParam, frame->lParam, identifier, referenceData);
+                return result;
+            }
+            __except (GetExceptionCode() == GuestExitException
+                ? EXCEPTION_CONTINUE_SEARCH : EXCEPTION_EXECUTE_HANDLER)
+            {
+                return 0;
+            }
         }
-        __except (GetExceptionCode() == GuestExitException
-            ? EXCEPTION_CONTINUE_SEARCH : EXCEPTION_EXECUTE_HANDLER)
+        __finally
         {
-            return 0;
+            g_subclassFrame = frame->previous;
         }
     }
 
     LRESULT WINAPI BridgeDefSubclassProc(
         HWND window, UINT message, WPARAM wParam, LPARAM lParam);
 
+    LRESULT CALLBACK SubclassDispatcher(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
+
+    void FinishSubclassDispatch(HWND window, bool destroying)
+    {
+        GuestAbi::WndProc restore = nullptr;
+        bool restoreProcedure = false;
+        {
+            SubclassRegistryLock guard;
+            SubclassWindow** stateLink = FindSubclassWindowLinkUnlocked(window);
+            SubclassWindow* state = *stateLink;
+            if (state)
+            {
+                if (state->running != 0)
+                    --state->running;
+                if (destroying)
+                    RetireSubclassWindowUnlocked(state);
+
+                PurgeRemovedSubclassEntriesUnlocked(state);
+                if (!state->first && state->running == 0)
+                {
+                    restore = state->original;
+                    restoreProcedure = !state->retired;
+                    *stateLink = state->next;
+                    DeleteSubclassWindowUnlocked(state);
+                }
+            }
+        }
+        if (restoreProcedure &&
+            reinterpret_cast<GuestAbi::WndProc>(BridgeGetWindowLongPtrW(window, -4)) ==
+                &SubclassDispatcher)
+        {
+            BridgeSetWindowLongPtrW(window, -4, reinterpret_cast<LONG_PTR>(restore));
+        }
+    }
+
+    LRESULT RunSubclassDispatch(SubclassFrame* frame)
+    {
+        g_subclassFrame = frame;
+        ++g_subclassDispatchDepth;
+        __try
+        {
+            return BridgeDefSubclassProc(frame->window, frame->message, frame->wParam, frame->lParam);
+        }
+        __finally
+        {
+            --g_subclassDispatchDepth;
+            g_subclassFrame = frame->previous;
+            FinishSubclassDispatch(frame->window, frame->message == 0x0082); // WM_NCDESTROY
+        }
+    }
+
     LRESULT CALLBACK SubclassDispatcher(
         HWND window, UINT message, WPARAM wParam, LPARAM lParam)
     {
-        // A malformed subclass chain must not be allowed to consume the host
-        // thread's stack.  Windows keeps the subclass chain separately from
-        // GWLP_WNDPROC and ultimately calls the saved original procedure.  A
-        // guest that accidentally installs the dispatcher as that original
-        // procedure would otherwise recurse until ntdll faults while unwinding.
         if (g_subclassDispatchDepth >= MaximumSubclassDispatchDepth)
         {
             RuntimeDiagnostics::Record(
@@ -595,56 +803,20 @@ namespace
         frame.message = message;
         frame.wParam = wParam;
         frame.lParam = lParam;
+        frame.previous = g_subclassFrame;
+        bool dispatch = false;
         {
             SubclassRegistryLock guard;
             SubclassWindow* state = FindSubclassWindowUnlocked(window);
-            if (!state)
-                return BridgeDefWindowProcW(window, message, wParam, lParam);
-            frame.original = state->original;
-            frame.next = state->first;
-            ++state->running;
-        }
-        frame.previous = g_subclassFrame;
-        g_subclassFrame = &frame;
-        ++g_subclassDispatchDepth;
-        const LRESULT result = BridgeDefSubclassProc(window, message, wParam, lParam);
-        --g_subclassDispatchDepth;
-        g_subclassFrame = frame.previous;
-
-        GuestAbi::WndProc restore = nullptr;
-        bool restoreProcedure = false;
-        {
-            SubclassRegistryLock guard;
-            const bool destroying = message == 0x0082; // WM_NCDESTROY
-            SubclassWindow** stateLink = FindSubclassWindowLinkUnlocked(window);
-            SubclassWindow* state = *stateLink;
-            if (state)
+            if (state && !state->retired)
             {
-                if (state->running != 0)
-                    --state->running;
-                if (destroying)
-                {
-                    for (SubclassEntry* entry = state->first; entry; entry = entry->next)
-                        entry->removed = true;
-                }
-
-                PurgeRemovedSubclassEntriesUnlocked(state);
-                if (!state->first && state->running == 0)
-                {
-                    restore = state->original;
-                    restoreProcedure = !destroying;
-                    *stateLink = state->next;
-                    DeleteSubclassWindowUnlocked(state);
-                }
+                frame.original = state->original;
+                frame.next = state->first;
+                ++state->running;
+                dispatch = true;
             }
         }
-        if (restoreProcedure &&
-            reinterpret_cast<GuestAbi::WndProc>(BridgeGetWindowLongPtrW(window, -4)) ==
-                &SubclassDispatcher)
-        {
-            BridgeSetWindowLongPtrW(window, -4, reinterpret_cast<LONG_PTR>(restore));
-        }
-        return result;
+        return dispatch ? RunSubclassDispatch(&frame) : BridgeDefWindowProcW(window, message, wParam, lParam);
     }
 
     BOOL WINAPI BridgeSetWindowSubclass(
@@ -658,6 +830,7 @@ namespace
         {
             SubclassRegistryLock guard;
             SubclassWindow* state = FindSubclassWindowUnlocked(window);
+            if (state && state->retired) return FALSE;
             if (!state)
             {
                 state = new (std::nothrow) SubclassWindow();
@@ -806,28 +979,30 @@ namespace
         SubclassFrame* frame = g_subclassFrame;
         if (!frame || frame->window != window)
             return BridgeDefWindowProcW(window, message, wParam, lParam);
-        frame->message = message;
-        frame->wParam = wParam;
-        frame->lParam = lParam;
+        SubclassFrame invocation = *frame;
+        invocation.message = message;
+        invocation.wParam = wParam;
+        invocation.lParam = lParam;
+        invocation.previous = frame;
 
         GuestSubclassProc procedure = nullptr;
         UINT_PTR identifier = 0;
         DWORD_PTR referenceData = 0;
         {
             SubclassRegistryLock guard;
-            while (frame->next && frame->next->removed)
-                frame->next = frame->next->next;
-            if (frame->next)
+            while (invocation.next && invocation.next->removed)
+                invocation.next = invocation.next->next;
+            if (invocation.next)
             {
-                const SubclassEntry* entry = frame->next;
-                frame->next = entry->next;
+                const SubclassEntry* entry = invocation.next;
+                invocation.next = entry->next;
                 procedure = entry->procedure;
                 identifier = entry->identifier;
                 referenceData = entry->referenceData;
             }
         }
         if (procedure)
-            return InvokeSubclassEntry(frame, procedure, identifier, referenceData);
+            return InvokeSubclassEntry(&invocation, procedure, identifier, referenceData);
 
         const GuestAbi::WndProc original = frame->original;
         return original && original != &SubclassDispatcher
@@ -946,6 +1121,20 @@ namespace
     }
 }
 
+void Win32Bridge::Bridge::ForgetGuestWindowSubclasses(HWND window)
+{
+    SubclassRegistryLock guard;
+    SubclassWindow** stateLink = FindSubclassWindowLinkUnlocked(window);
+    SubclassWindow* state = *stateLink;
+    if (!state) return;
+    RetireSubclassWindowUnlocked(state);
+    if (state->running == 0)
+    {
+        *stateLink = state->next;
+        DeleteSubclassWindowUnlocked(state);
+    }
+}
+
 void Win32Bridge::Bridge::ResetGuestCommonControlState()
 {
     // No guest callback is made here.  A failed PE may have already unloaded
@@ -968,12 +1157,40 @@ void Win32Bridge::Bridge::ResetGuestCommonControlState()
         g_nextImageList = 0x60000000;
         g_dragState = ImageListDragState{};
     }
+    {
+        std::lock_guard<std::mutex> lock(g_guestThemesLock);
+        g_guestThemes.clear();
+        g_themeWindows.clear();
+    }
     g_subclassFrame = nullptr;
     g_subclassDispatchDepth = 0;
 }
 
+bool Win32Bridge::Bridge::GuestWindowThemeDisabled(HWND window)
+{
+    std::lock_guard<std::mutex> lock(g_guestThemesLock);
+    const auto found = g_themeWindows.find(window);
+    return found != g_themeWindows.end() && found->second.disabled;
+}
+
+void Win32Bridge::Bridge::ForgetGuestWindowTheme(HWND window)
+{
+    std::lock_guard<std::mutex> lock(g_guestThemesLock);
+    g_themeWindows.erase(window);
+}
+
+void Win32Bridge::Bridge::ReleaseGuestProcessThemeHandles(DWORD processId)
+{
+    std::lock_guard<std::mutex> lock(g_guestThemesLock);
+    for (auto entry = g_guestThemes.begin(); entry != g_guestThemes.end();)
+    {
+        if (entry->second.processId == processId) entry = g_guestThemes.erase(entry);
+        else ++entry;
+    }
+}
+
 BOOL WINAPI Win32Bridge::Bridge::BridgeInitCommonControlsEx(const GuestInitCommonControlsEx*) { return TRUE; }
-Win32Bridge::Bridge::GuestImageList WINAPI Win32Bridge::Bridge::BridgeImageListCreate(int width, int height, UINT, int, int)
+Win32Bridge::Bridge::GuestImageList WINAPI Win32Bridge::Bridge::BridgeImageListCreate(int width, int height, UINT flags, int, int)
 {
     if (width <= 0 || height <= 0 || width > 256 || height > 256) return nullptr;
     std::lock_guard<std::mutex> guard(g_imageListsLock);
@@ -981,6 +1198,7 @@ Win32Bridge::Bridge::GuestImageList WINAPI Win32Bridge::Bridge::BridgeImageListC
     ImageListRecord record;
     record.width = width;
     record.height = height;
+    record.flags = flags;
     g_imageLists.emplace(token, std::move(record));
     RuntimeDiagnostics::Record(
         L"IMAGELIST: created " + std::to_wstring(width) + L"x" +
@@ -992,39 +1210,226 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeImageListDestroy(GuestImageList imageList
     std::lock_guard<std::mutex> guard(g_imageListsLock);
     return g_imageLists.erase(reinterpret_cast<ULONG_PTR>(imageList)) ? TRUE : FALSE;
 }
-int WINAPI Win32Bridge::Bridge::BridgeImageListAddMasked(GuestImageList imageList, HBITMAP bitmap, COLORREF mask)
+namespace
 {
-    std::lock_guard<std::mutex> guard(g_imageListsLock);
-    const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(imageList));
-    if (found == g_imageLists.end()) return -1;
-    GuestWindowManager* manager = CurrentGuestWindowManager();
-    const MiniGdi::ObjectHandle handle = static_cast<MiniGdi::ObjectHandle>(reinterpret_cast<ULONG_PTR>(bitmap));
-    const MiniGdi::Surface* source = manager ? manager->Gdi().GetBitmapSurface(handle) : nullptr;
-    if (!source || source->Empty()) return -1;
-    ImageListRecord& list = found->second;
-    const int imageCount = source->Width() / list.width;
-    if (imageCount <= 0 || source->Height() < list.height) return -1;
-    const int first = static_cast<int>(list.images.size());
-    const MiniGdi::Color maskColor = MiniGdi::MakeColor(
-        static_cast<std::uint8_t>(mask & 0xff),
-        static_cast<std::uint8_t>((mask >> 8) & 0xff),
-        static_cast<std::uint8_t>((mask >> 16) & 0xff));
-    for (int imageIndex = 0; imageIndex < imageCount; ++imageIndex)
+    constexpr UINT ImageListMask = 0x1; // ILC_MASK
+
+    void ApplyImageListMask(MiniGdi::Surface& image, const MiniGdi::Surface& mask, int left)
     {
-        MiniGdi::Surface tile(list.width, list.height, MiniGdi::Transparent);
-        MiniGdi::CopyRect(tile, MiniGdi::Point{ 0, 0 }, *source,
-            MiniGdi::Rect{ imageIndex * list.width, 0, (imageIndex + 1) * list.width, list.height });
-        if (mask != NoMaskColor)
+        for (int y = 0; y < image.Height(); ++y)
         {
-            for (MiniGdi::Color& pixel : tile.Pixels())
+            for (int x = 0; x < image.Width(); ++x)
             {
-                if ((pixel & 0x00ffffffu) == (maskColor & 0x00ffffffu)) pixel = MiniGdi::Transparent;
+                const auto* value = mask.PixelAt(left + x, y);
+                if (value && (*value & 0x00ffffffu)) *image.PixelAt(x, y) = MiniGdi::Transparent;
             }
         }
-        list.images.push_back(std::move(tile));
     }
-    RuntimeDiagnostics::Record(L"IMAGELIST: imported " + std::to_wstring(imageCount) + L" bitmap image(s).");
-    return first;
+
+    int AppendImageListStrip(ImageListRecord& list, const MiniGdi::Surface& source,
+        const MiniGdi::Surface& mask, COLORREF colorKey)
+    {
+        if (source.Empty()) return -1;
+        const int count = source.Width() / list.width;
+        const size_t limit = (std::min)(static_cast<size_t>(INT_MAX), list.images.max_size());
+        if (!count || static_cast<size_t>(count) > limit - list.images.size()) return -1;
+
+        const auto key = colorKey == DefaultImageListColor ? (*source.PixelAt(0, 0) & 0x00ffffffu)
+            : (MiniGdi::MakeColor(GetRValue(colorKey), GetGValue(colorKey), GetBValue(colorKey)) & 0x00ffffffu);
+        const auto first = static_cast<int>(list.images.size());
+        try
+        {
+            std::vector<MiniGdi::Surface> tiles;
+            tiles.reserve(count);
+            for (int index = 0; index < count; ++index)
+            {
+                MiniGdi::Surface tile(list.width, list.height, MiniGdi::Transparent);
+                if (tile.Empty()) return -1;
+                const int left = index * list.width;
+                if (!MiniGdi::CopyRect(tile, {0, 0}, source,
+                    {left, 0, left + list.width, (std::min)(source.Height(), list.height)})) return -1;
+                if (!mask.Empty()) ApplyImageListMask(tile, mask, left);
+                if (colorKey != NoMaskColor)
+                    for (auto& pixel : tile.Pixels())
+                        if ((pixel & 0x00ffffffu) == key) pixel = MiniGdi::Transparent;
+                tiles.push_back(std::move(tile));
+            }
+            list.images.reserve(list.images.size() + tiles.size());
+            for (auto& tile : tiles) list.images.push_back(std::move(tile));
+        }
+        catch (const std::bad_alloc&) { return -1; }
+        return first;
+    }
+
+    int AddImageListStrip(GuestImageList imageList, HBITMAP bitmap, HBITMAP maskBitmap, COLORREF colorKey)
+    {
+        MiniGdi::Surface source;
+        if (!CopyGuestBitmapPixels(bitmap, &source) || source.Empty()) return -1;
+        std::lock_guard<std::mutex> guard(g_imageListsLock);
+        const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(imageList));
+        if (found == g_imageLists.end()) return -1;
+        auto& list = found->second;
+        MiniGdi::Surface mask;
+        if (maskBitmap && (list.flags & ImageListMask) &&
+            (!CopyGuestBitmapPixels(maskBitmap, &mask) || mask.Empty())) return -1;
+        return AppendImageListStrip(list, source, mask, colorKey);
+    }
+
+    GuestImageList CreateImageListFromLoadedBitmap(HANDLE loaded, int width, COLORREF colorKey, UINT flags)
+    {
+        if (!loaded) return nullptr;
+        const auto bitmap = reinterpret_cast<HBITMAP>(loaded);
+        MiniGdi::Surface source;
+        const bool copied = CopyGuestBitmapPixels(bitmap, &source);
+        BridgeDeleteObject(reinterpret_cast<HGDIOBJ>(bitmap));
+        if (!copied || source.Empty())
+        {
+            BridgeSetLastError(ERROR_INVALID_DATA);
+            return nullptr;
+        }
+        if (!width)
+            width = (flags & LR_DEFAULTSIZE) ? BridgeGetSystemMetrics(11 /* SM_CXICON */) : source.Height();
+        if (width <= 0 || width > 256 || width > source.Width() || source.Height() > 256)
+        {
+            BridgeSetLastError(ERROR_INVALID_PARAMETER);
+            return nullptr;
+        }
+        ImageListRecord list;
+        list.width = width;
+        list.height = source.Height();
+        list.flags = 0x20 | (colorKey == NoMaskColor ? 0 : ImageListMask); // ILC_COLOR32
+        if (AppendImageListStrip(list, source, {}, colorKey) < 0)
+        {
+            BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return nullptr;
+        }
+        try
+        {
+            std::lock_guard<std::mutex> guard(g_imageListsLock);
+            const auto token = g_nextImageList++;
+            g_imageLists.emplace(token, std::move(list));
+            BridgeSetLastError(ERROR_SUCCESS);
+            return reinterpret_cast<GuestImageList>(token);
+        }
+        catch (const std::bad_alloc&) { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+    }
+
+    bool ValidateImageListLoad(ULONG_PTR name, int width, UINT type, UINT flags)
+    {
+        if (type != IMAGE_BITMAP)
+        {
+            BridgeSetLastError(ERROR_NOT_SUPPORTED);
+            return false;
+        }
+        if (!name || width < 0 || ((flags & LR_LOADFROMFILE) && name <= 0xffff))
+        {
+            BridgeSetLastError(ERROR_INVALID_PARAMETER);
+            return false;
+        }
+        return true;
+    }
+
+    GuestImageList WINAPI BridgeImageListLoadImageW(HINSTANCE instance, LPCWSTR name, int width,
+        int, COLORREF colorKey, UINT type, UINT flags)
+    {
+        if (!ValidateImageListLoad(reinterpret_cast<ULONG_PTR>(name), width, type, flags)) return nullptr;
+        // Load the full strip at its original dimensions. Width applies to each tile.
+        return CreateImageListFromLoadedBitmap(
+            BridgeLoadImageW(instance, name, type, 0, 0, flags & ~LR_SHARED), width, colorKey, flags);
+    }
+
+    GuestImageList WINAPI BridgeImageListLoadImageA(HINSTANCE instance, LPCSTR name, int width,
+        int, COLORREF colorKey, UINT type, UINT flags)
+    {
+        if (!ValidateImageListLoad(reinterpret_cast<ULONG_PTR>(name), width, type, flags)) return nullptr;
+        return CreateImageListFromLoadedBitmap(
+            BridgeLoadImageA(instance, name, type, 0, 0, flags & ~LR_SHARED), width, colorKey, flags);
+    }
+
+    int WINAPI BridgeImageListAdd(GuestImageList imageList, HBITMAP bitmap, HBITMAP mask)
+    {
+        return AddImageListStrip(imageList, bitmap, mask, NoMaskColor);
+    }
+
+    BOOL WINAPI BridgeImageListReplace(GuestImageList imageList, int index, HBITMAP bitmap, HBITMAP maskBitmap)
+    {
+        if (index < 0) return FALSE;
+        MiniGdi::Surface source;
+        if (!CopyGuestBitmapPixels(bitmap, &source) || source.Empty()) return FALSE;
+        std::lock_guard<std::mutex> guard(g_imageListsLock);
+        const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(imageList));
+        if (found == g_imageLists.end() || static_cast<size_t>(index) >= found->second.images.size()) return FALSE;
+        auto& list = found->second;
+        auto tile = ScaleImage(source, list.width, list.height);
+        if (tile.Empty()) return FALSE;
+        if (maskBitmap && (list.flags & ImageListMask))
+        {
+            MiniGdi::Surface mask;
+            if (!CopyGuestBitmapPixels(maskBitmap, &mask) || mask.Empty()) return FALSE;
+            auto scaled = ScaleImage(mask, list.width, list.height);
+            if (scaled.Empty()) return FALSE;
+            ApplyImageListMask(tile, scaled, 0);
+        }
+        list.images[index] = std::move(tile);
+        return TRUE;
+    }
+
+    BOOL WINAPI BridgeImageListSetImageCount(GuestImageList imageList, UINT count)
+    {
+        std::lock_guard<std::mutex> guard(g_imageListsLock);
+        const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(imageList));
+        if (found == g_imageLists.end() || count > INT_MAX || count > found->second.images.max_size()) return FALSE;
+        try { found->second.images.resize(count); }
+        catch (const std::bad_alloc&) { return FALSE; }
+        for (auto& overlay : found->second.overlays)
+            if (overlay >= 0 && static_cast<UINT>(overlay) >= count) overlay = -1;
+        return TRUE;
+    }
+
+    GuestImageList WINAPI BridgeImageListDuplicate(GuestImageList imageList)
+    {
+        std::lock_guard<std::mutex> guard(g_imageListsLock);
+        const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(imageList));
+        if (found == g_imageLists.end()) return nullptr;
+        try
+        {
+            const auto token = g_nextImageList++;
+            g_imageLists.emplace(token, found->second);
+            return reinterpret_cast<GuestImageList>(token);
+        }
+        catch (const std::bad_alloc&) { return nullptr; }
+    }
+
+    BOOL WINAPI BridgeImageListCopy(GuestImageList destination, int destinationIndex,
+        GuestImageList source, int sourceIndex, UINT flags)
+    {
+        constexpr UINT swapImages = 1; // ILCF_SWAP
+        if (destinationIndex < 0 || sourceIndex < 0 || flags > swapImages) return FALSE;
+        std::lock_guard<std::mutex> guard(g_imageListsLock);
+        const auto outgoing = g_imageLists.find(reinterpret_cast<ULONG_PTR>(source));
+        const auto incoming = g_imageLists.find(reinterpret_cast<ULONG_PTR>(destination));
+        if (outgoing == g_imageLists.end() || incoming == g_imageLists.end() ||
+            static_cast<size_t>(sourceIndex) >= outgoing->second.images.size() ||
+            static_cast<size_t>(destinationIndex) >= incoming->second.images.size()) return FALSE;
+        auto& sourceTile = outgoing->second.images[sourceIndex];
+        auto& destinationTile = incoming->second.images[destinationIndex];
+        if (&sourceTile == &destinationTile) return TRUE;
+        auto newDestination = ScaleImage(sourceTile, incoming->second.width, incoming->second.height);
+        if (newDestination.Empty()) return FALSE;
+        if (flags == swapImages)
+        {
+            auto newSource = ScaleImage(destinationTile, outgoing->second.width, outgoing->second.height);
+            if (newSource.Empty()) return FALSE;
+            sourceTile = std::move(newSource);
+        }
+        destinationTile = std::move(newDestination);
+        return TRUE;
+    }
+}
+
+int WINAPI Win32Bridge::Bridge::BridgeImageListAddMasked(GuestImageList imageList, HBITMAP bitmap, COLORREF mask)
+{
+    return AddImageListStrip(imageList, bitmap, nullptr, mask);
 }
 int WINAPI Win32Bridge::Bridge::BridgeImageListGetImageCount(GuestImageList imageList)
 {
@@ -1034,6 +1439,7 @@ int WINAPI Win32Bridge::Bridge::BridgeImageListGetImageCount(GuestImageList imag
 }
 int WINAPI Win32Bridge::Bridge::BridgeImageListReplaceIcon(GuestImageList imageList, int index, HICON icon)
 {
+    if (index < -1) return -1;
     std::lock_guard<std::mutex> guard(g_imageListsLock);
     const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(imageList));
     if (found == g_imageLists.end()) return -1;
@@ -1047,9 +1453,12 @@ int WINAPI Win32Bridge::Bridge::BridgeImageListReplaceIcon(GuestImageList imageL
     }
     ImageListRecord& list = found->second;
     MiniGdi::Surface tile = ScaleImage(source, list.width, list.height);
+    if (tile.Empty()) return -1;
     if (index < 0)
     {
-        list.images.push_back(std::move(tile));
+        if (list.images.size() >= INT_MAX) return -1;
+        try { list.images.push_back(std::move(tile)); }
+        catch (const std::bad_alloc&) { return -1; }
         RuntimeDiagnostics::Record(L"IMAGELIST: appended a decoded icon resource.");
         return static_cast<int>(list.images.size()) - 1;
     }
@@ -1059,14 +1468,22 @@ int WINAPI Win32Bridge::Bridge::BridgeImageListReplaceIcon(GuestImageList imageL
     return index;
 }
 
+static int WINAPI BridgeImageListAddIcon(GuestImageList imageList, HICON icon)
+{
+    return BridgeImageListReplaceIcon(imageList, -1, icon);
+}
+
 bool Win32Bridge::Bridge::CopyGuestImageListImage(GuestImageList imageList, int index, MiniGdi::Surface* destination)
 {
     if (!destination || index < 0) return false;
     std::lock_guard<std::mutex> guard(g_imageListsLock);
     const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(imageList));
     if (found == g_imageLists.end() || static_cast<size_t>(index) >= found->second.images.size()) return false;
-    *destination = found->second.images[static_cast<size_t>(index)];
-    return true;
+    const auto& list = found->second;
+    const auto& image = list.images[static_cast<size_t>(index)];
+    if (image.Empty()) return destination->Resize(list.width, list.height, MiniGdi::Transparent);
+    try { *destination = image; return true; }
+    catch (const std::bad_alloc&) { return false; }
 }
 HWND WINAPI Win32Bridge::Bridge::BridgeCreateToolbarEx(
     HWND parent,
@@ -1164,14 +1581,21 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeImageListRemove(GuestImageList imageList,
     std::lock_guard<std::mutex> guard(g_imageListsLock);
     const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(imageList));
     if (found == g_imageLists.end()) return FALSE;
-    auto& images = found->second.images;
+    auto& list = found->second;
+    auto& images = list.images;
     if (index == -1)
     {
         images.clear();
+        list.overlays.fill(-1);
         return TRUE;
     }
     if (index < 0 || static_cast<size_t>(index) >= images.size()) return FALSE;
     images.erase(images.begin() + index);
+    for (auto& overlay : list.overlays)
+    {
+        if (overlay == index) overlay = -1;
+        else if (overlay > index) --overlay;
+    }
     return TRUE;
 }
 
@@ -1186,6 +1610,7 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeImageListSetIconSize(
     found->second.height = height;
     // Native ImageList_SetIconSize removes existing images.
     found->second.images.clear();
+    found->second.overlays.fill(-1);
     return TRUE;
 }
 
@@ -1201,6 +1626,16 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeImageListGetIconSize(
     return TRUE;
 }
 
+static BOOL WINAPI BridgeImageListGetImageRect(GuestImageList imageList, int index, RECT* output)
+{
+    if (!output || index < 0) return FALSE;
+    std::lock_guard<std::mutex> guard(g_imageListsLock);
+    const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(imageList));
+    if (found == g_imageLists.end() || static_cast<size_t>(index) >= found->second.images.size()) return FALSE;
+    *output = RECT{0, 0, found->second.width, found->second.height};
+    return TRUE;
+}
+
 HICON WINAPI Win32Bridge::Bridge::BridgeImageListGetIcon(
     GuestImageList imageList, int index, UINT)
 {
@@ -1209,17 +1644,168 @@ HICON WINAPI Win32Bridge::Bridge::BridgeImageListGetIcon(
         ? StoreGuestIconPixels(image) : nullptr;
 }
 
-BOOL WINAPI Win32Bridge::Bridge::BridgeImageListDraw(
-    GuestImageList imageList, int index, HDC dc, int x, int y, UINT)
+namespace
 {
-    MiniGdi::Surface image;
-    if (!CopyGuestImageListImage(imageList, index, &image)) return FALSE;
-    GuestWindowManager* manager = CurrentGuestWindowManager();
-    MiniGdi::Surface* destination = manager ? manager->Gdi().GetSurface(
-        static_cast<MiniGdi::DcHandle>(reinterpret_cast<ULONG_PTR>(dc))) : nullptr;
-    if (!destination) return FALSE;
-    return MiniGdi::CopyRect(*destination, MiniGdi::Point{ x, y }, image,
-        MiniGdi::Rect{ 0, 0, image.Width(), image.Height() }) ? TRUE : FALSE;
+    COLORREF WINAPI BridgeImageListGetBkColor(GuestImageList imageList)
+    {
+        std::lock_guard<std::mutex> guard(g_imageListsLock);
+        const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(imageList));
+        return found == g_imageLists.end() ? NoMaskColor : found->second.background;
+    }
+
+    COLORREF WINAPI BridgeImageListSetBkColor(GuestImageList imageList, COLORREF color)
+    {
+        std::lock_guard<std::mutex> guard(g_imageListsLock);
+        const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(imageList));
+        if (found == g_imageLists.end()) return NoMaskColor;
+        const auto previous = found->second.background;
+        found->second.background = color;
+        return previous;
+    }
+
+    BOOL WINAPI BridgeImageListSetOverlayImage(GuestImageList imageList, int index, int slot)
+    {
+        std::lock_guard<std::mutex> guard(g_imageListsLock);
+        const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(imageList));
+        if (found == g_imageLists.end()) return FALSE;
+        auto& list = found->second;
+        if (slot < 1 || static_cast<size_t>(slot) > list.overlays.size() ||
+            index < -1 || (index >= 0 && static_cast<size_t>(index) >= list.images.size())) return FALSE;
+        list.overlays[slot - 1] = index;
+        return TRUE;
+    }
+
+    struct GuestImageListDraw
+    {
+        DWORD size;
+        GuestImageList imageList;
+        int image;
+        HDC dc;
+        int x, y, width, height;
+        int sourceX, sourceY;
+        COLORREF background, foreground;
+        UINT style;
+        DWORD rasterOp;
+        DWORD state, frame;
+        COLORREF effect;
+    };
+#if defined(_WIN64)
+    static_assert(sizeof(GuestImageListDraw) == 88 && offsetof(GuestImageListDraw, state) == 72,
+        "IMAGELISTDRAWPARAMS x64 ABI");
+#endif
+
+    bool ReadImageListDraw(const GuestImageListDraw* input, GuestImageListDraw* draw)
+    {
+        if (!input) return false;
+        __try
+        {
+            const auto bytes = input->size;
+            constexpr size_t legacySize = offsetof(GuestImageListDraw, state);
+            if (bytes < legacySize) return false;
+            memcpy(draw, input, bytes >= sizeof(*draw) ? sizeof(*draw) : legacySize);
+            return true;
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    }
+
+    BOOL DrawImageList(const GuestImageListDraw& draw)
+    {
+        constexpr UINT transparent = 0x1, blend25 = 0x2, blend50 = 0x4, mask = 0x10;
+        constexpr UINT rasterOperation = 0x40, overlayMask = 0xf00, scale = 0x2000, dpiScale = 0x4000;
+        constexpr DWORD stateAlpha = 0x8;
+        if (draw.image < 0 || draw.width < 0 || draw.height < 0 || draw.sourceX < 0 || draw.sourceY < 0 ||
+            (draw.state & ~stateAlpha) || (draw.style & (rasterOperation | scale | dpiScale))) return FALSE;
+
+        MiniGdi::Surface image, overlay;
+        COLORREF listBackground = NoMaskColor;
+        UINT listFlags = 0;
+        try
+        {
+            std::lock_guard<std::mutex> guard(g_imageListsLock);
+            const auto found = g_imageLists.find(reinterpret_cast<ULONG_PTR>(draw.imageList));
+            if (found == g_imageLists.end() || static_cast<size_t>(draw.image) >= found->second.images.size()) return FALSE;
+            const auto& list = found->second;
+            listBackground = list.background;
+            listFlags = list.flags;
+            image = list.images[draw.image];
+            if (image.Empty() && !image.Resize(list.width, list.height, MiniGdi::Transparent)) return FALSE;
+            const auto slot = (draw.style & overlayMask) >> 8;
+            if (slot && list.overlays[slot - 1] >= 0) overlay = list.images[list.overlays[slot - 1]];
+        }
+        catch (const std::bad_alloc&) { return FALSE; }
+
+        const int availableWidth = image.Width() - draw.sourceX;
+        const int availableHeight = image.Height() - draw.sourceY;
+        const int width = draw.width ? (std::min)(draw.width, availableWidth) : availableWidth;
+        const int height = draw.height ? (std::min)(draw.height, availableHeight) : availableHeight;
+        if (width <= 0 || height <= 0) return FALSE;
+
+        const bool imagePass = !(draw.style & mask);
+        auto background = draw.background == DefaultImageListColor ? listBackground : draw.background;
+        if (!imagePass || (draw.style & transparent)) background = NoMaskColor;
+        const int tintPercent = !imagePass || !(listFlags & ImageListMask) ? 0
+            : (draw.style & blend50) ? 50 : (draw.style & blend25) ? 25 : 0;
+        const auto opacity = (draw.state & stateAlpha) ? (std::min<DWORD>)(draw.frame, 255) : 255u;
+        if (!draw.sourceX && !draw.sourceY && width == image.Width() && height == image.Height() &&
+            overlay.Empty() && background == NoMaskColor && !tintPercent && opacity == 255)
+            return DrawGuestIconPixels(draw.dc, draw.x, draw.y, image, imagePass);
+
+        MiniGdi::Surface output(width, height, MiniGdi::Transparent);
+        if (output.Empty()) return FALSE;
+        const auto asColor = [](COLORREF value)
+        {
+            return MiniGdi::MakeColor(GetRValue(value), GetGValue(value), GetBValue(value));
+        };
+        const auto backdrop = background == NoMaskColor ? MiniGdi::Transparent : asColor(background);
+        const auto tint = draw.foreground == DefaultImageListColor ? BridgeGetSysColor(13 /* COLOR_HIGHLIGHT */)
+            : draw.foreground;
+        const auto mix = [tintPercent](std::uint8_t value, std::uint8_t color)
+        {
+            return static_cast<std::uint8_t>((value * (100 - tintPercent) + color * tintPercent + 50) / 100);
+        };
+        for (int row = 0; row < height; ++row)
+        {
+            for (int col = 0; col < width; ++col)
+            {
+                const int sourceX = draw.sourceX + col;
+                const int sourceY = draw.sourceY + row;
+                auto pixel = *image.PixelAt(sourceX, sourceY);
+                if (const auto* extra = overlay.PixelAt(sourceX, sourceY))
+                    pixel = MiniGdi::BlendSourceOver(*extra, pixel);
+                auto alpha = static_cast<std::uint8_t>((MiniGdi::Alpha(pixel) * opacity + 127) / 255);
+                if (tintPercent && tint != NoMaskColor)
+                    pixel = MiniGdi::MakeColor(mix(MiniGdi::Red(pixel), GetRValue(tint)),
+                        mix(MiniGdi::Green(pixel), GetGValue(tint)), mix(MiniGdi::Blue(pixel), GetBValue(tint)), alpha);
+                else
+                {
+                    if (tintPercent) alpha = mix(alpha, 0);
+                    pixel = (pixel & 0x00ffffffu) | (static_cast<MiniGdi::Color>(alpha) << 24);
+                }
+                *output.PixelAt(col, row) = MiniGdi::BlendSourceOver(pixel, backdrop);
+            }
+        }
+        return DrawGuestIconPixels(draw.dc, draw.x, draw.y, output, imagePass);
+    }
+
+    BOOL WINAPI BridgeImageListDrawIndirect(const GuestImageListDraw* input)
+    {
+        GuestImageListDraw draw{};
+        return ReadImageListDraw(input, &draw) && DrawImageList(draw);
+    }
+
+    BOOL WINAPI BridgeImageListDrawEx(GuestImageList imageList, int index, HDC dc, int x, int y,
+        int width, int height, COLORREF background, COLORREF foreground, UINT style)
+    {
+        return DrawImageList({sizeof(GuestImageListDraw), imageList, index, dc, x, y, width, height,
+            0, 0, background, foreground, style, 0, 0, 0, 0});
+    }
+}
+
+BOOL WINAPI Win32Bridge::Bridge::BridgeImageListDraw(
+    GuestImageList imageList, int index, HDC dc, int x, int y, UINT style)
+{
+    return BridgeImageListDrawEx(imageList, index, dc, x, y, 0, 0,
+        DefaultImageListColor, DefaultImageListColor, style);
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeImageListGetImageInfo(
@@ -1460,18 +2046,25 @@ Win32Bridge::Bridge::ImportResolution Win32Bridge::Bridge::ResolveCommonControls
     else if (_wcsicmp(symbol.library.c_str(), L"uxtheme.dll") == 0 && !symbol.importedByOrdinal)
     {
         if (_wcsicmp(symbol.name.c_str(), L"openthemedata") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeOpenThemeData);
+        else if (_wcsicmp(symbol.name.c_str(), L"openthemedataex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeOpenThemeDataEx);
         else if (_wcsicmp(symbol.name.c_str(), L"closethemedata") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCloseThemeData);
+        else if (_wcsicmp(symbol.name.c_str(), L"getwindowtheme") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowTheme);
         else if (_wcsicmp(symbol.name.c_str(), L"isthemeactive") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsThemeActive);
         else if (_wcsicmp(symbol.name.c_str(), L"isappthemed") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsAppThemed);
         else if (_wcsicmp(symbol.name.c_str(), L"setwindowtheme") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetWindowTheme);
         else if (_wcsicmp(symbol.name.c_str(), L"drawthemebackground") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDrawThemeBackground);
+        else if (_wcsicmp(symbol.name.c_str(), L"drawthemebackgroundex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDrawThemeBackgroundEx);
         else if (_wcsicmp(symbol.name.c_str(), L"getthemecolor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetThemeColor);
+        else if (_wcsicmp(symbol.name.c_str(), L"getthemesyscolor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetThemeSysColor);
+        else if (_wcsicmp(symbol.name.c_str(), L"getthemesyscolorbrush") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetThemeSysColorBrush);
         else if (_wcsicmp(symbol.name.c_str(), L"beginbufferedanimation") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeBeginBufferedAnimation);
         else if (_wcsicmp(symbol.name.c_str(), L"endbufferedanimation") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEndBufferedAnimation);
         else if (_wcsicmp(symbol.name.c_str(), L"bufferedpaintrenderanimation") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeBufferedPaintRenderAnimation);
         else if (_wcsicmp(symbol.name.c_str(), L"bufferedpaintstopallanimations") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeBufferedPaintStopAllAnimations);
         else if (_wcsicmp(symbol.name.c_str(), L"drawthemeparentbackground") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDrawThemeParentBackground);
         else if (_wcsicmp(symbol.name.c_str(), L"drawthemetextex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDrawThemeTextEx);
+        else if (_wcsicmp(symbol.name.c_str(), L"drawthemetext") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDrawThemeText);
+        else if (_wcsicmp(symbol.name.c_str(), L"getthemetextextent") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetThemeTextExtent);
         else if (_wcsicmp(symbol.name.c_str(), L"enablethemedialogtexture") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEnableThemeDialogTexture);
         else if (_wcsicmp(symbol.name.c_str(), L"getthemebackgroundcontentrect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetThemeBackgroundContentRect);
         else if (_wcsicmp(symbol.name.c_str(), L"getthemefont") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetThemeFont);
@@ -1489,6 +2082,21 @@ Win32Bridge::Bridge::ImportResolution Win32Bridge::Bridge::ResolveCommonControls
         else if (_wcsicmp(symbol.name.c_str(), L"imagelist_create") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListCreate);
         else if (_wcsicmp(symbol.name.c_str(), L"imagelist_destroy") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListDestroy);
         else if (_wcsicmp(symbol.name.c_str(), L"imagelist_addmasked") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListAddMasked);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_add") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListAdd);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_addicon") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListAddIcon);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_replace") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListReplace);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_copy") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListCopy);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_duplicate") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListDuplicate);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_setimagecount") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListSetImageCount);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_getimagerect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListGetImageRect);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_loadimage") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListLoadImageA);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_loadimagea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListLoadImageA);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_loadimagew") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListLoadImageW);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_getbkcolor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListGetBkColor);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_setbkcolor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListSetBkColor);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_setoverlayimage") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListSetOverlayImage);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_drawex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListDrawEx);
+        else if (_wcsicmp(symbol.name.c_str(), L"imagelist_drawindirect") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListDrawIndirect);
         else if (_wcsicmp(symbol.name.c_str(), L"imagelist_getimagecount") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListGetImageCount);
         else if (_wcsicmp(symbol.name.c_str(), L"imagelist_replaceicon") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListReplaceIcon);
         else if (_wcsicmp(symbol.name.c_str(), L"imagelist_remove") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeImageListRemove);

@@ -168,6 +168,223 @@ namespace
         return !name || wcscmp(name, LOCALE_NAME_SYSTEM_DEFAULT) == 0 ? L"en-US" : name;
     }
 
+    BOOL WINAPI BridgeEnumSystemLocalesA(LOCALE_ENUMPROCA callback, DWORD flags)
+    {
+        return GuestNlsResult(::EnumSystemLocalesA(callback, flags));
+    }
+
+    BOOL WINAPI BridgeEnumSystemLocalesW(LOCALE_ENUMPROCW callback, DWORD flags)
+    {
+        return GuestNlsResult(::EnumSystemLocalesW(callback, flags));
+    }
+
+    BOOL WINAPI BridgeEnumSystemLocalesEx(LOCALE_ENUMPROCEX callback, DWORD flags, LPARAM data, LPVOID reserved)
+    {
+        return GuestNlsResult(::EnumSystemLocalesEx(callback, flags, data, reserved));
+    }
+
+    BOOL WINAPI BridgeEnumSystemCodePagesW(CODEPAGE_ENUMPROCW callback, DWORD flags)
+    {
+        return GuestNlsResult(::EnumSystemCodePagesW(callback, flags));
+    }
+
+    BOOL WINAPI BridgeEnumDateFormatsExEx(DATEFMT_ENUMPROCEXEX callback, LPCWSTR locale, DWORD flags, LPARAM data)
+    {
+        return GuestNlsResult(::EnumDateFormatsExEx(callback, GuestNlsLocaleName(locale), flags, data));
+    }
+
+    BOOL WINAPI BridgeEnumTimeFormatsEx(TIMEFMT_ENUMPROCEX callback, LPCWSTR locale, DWORD flags, LPARAM data)
+    {
+        return GuestNlsResult(::EnumTimeFormatsEx(callback, GuestNlsLocaleName(locale), flags, data));
+    }
+
+    BOOL WINAPI BridgeEnumCalendarInfoExEx(CALINFO_ENUMPROCEXEX callback, LPCWSTR locale,
+        CALID calendar, LPCWSTR reserved, CALTYPE type, LPARAM data)
+    {
+        return GuestNlsResult(::EnumCalendarInfoExEx(callback, GuestNlsLocaleName(locale), calendar,
+            reserved, type, data));
+    }
+
+    int WINAPI BridgeGetCalendarInfoEx(LPCWSTR locale, CALID calendar, LPCWSTR reserved,
+        CALTYPE type, LPWSTR output, int count, LPDWORD value)
+    {
+        return GuestNlsResult(::GetCalendarInfoEx(GuestNlsLocaleName(locale), calendar, reserved,
+            type, output, count, value));
+    }
+
+    template<typename Callback>
+    struct LegacyNlsEnumeration
+    {
+        static constexpr bool Ansi =
+            std::is_invocable_v<Callback, LPSTR> || std::is_invocable_v<Callback, LPSTR, CALID>;
+
+        Callback callback;
+        UINT codePage;
+        DWORD conversionError = ERROR_SUCCESS;
+
+        template<typename Char>
+        BOOL Notify(Char* text, CALID calendar) const
+        {
+            if constexpr (std::is_invocable_v<Callback, Char*, CALID>)
+                return callback(text, calendar);
+            else
+                return callback(text);
+        }
+
+        BOOL NotifyWide(LPWSTR text, CALID calendar)
+        {
+            if constexpr (Ansi)
+            {
+                const int size = ::WideCharToMultiByte(codePage, 0, text, -1, nullptr, 0, nullptr, nullptr);
+                if (size)
+                {
+                    std::string result;
+                    try
+                    {
+                        result.resize(size);
+                    }
+                    catch (const std::bad_alloc&)
+                    {
+                        conversionError = ERROR_NOT_ENOUGH_MEMORY;
+                        return FALSE;
+                    }
+                    if (::WideCharToMultiByte(codePage, 0, text, -1, &result[0], size, nullptr, nullptr))
+                        return Notify(&result[0], calendar);
+                }
+                conversionError = ::GetLastError();
+                return FALSE;
+            }
+            else
+            {
+                return Notify(text, calendar);
+            }
+        }
+
+        static BOOL CALLBACK Date(LPWSTR text, CALID calendar, LPARAM context)
+        {
+            return reinterpret_cast<LegacyNlsEnumeration*>(context)->NotifyWide(text, calendar);
+        }
+
+        static BOOL CALLBACK Time(LPWSTR text, LPARAM context)
+        {
+            return Date(text, 0, context);
+        }
+
+        static BOOL CALLBACK Calendar(LPWSTR text, CALID calendar, LPWSTR, LPARAM context)
+        {
+            return Date(text, calendar, context);
+        }
+    };
+
+    template<typename Callback, typename Enumerate>
+    BOOL EnumerateLegacyNls(Callback callback, LCID locale, DWORD codePageFlags, Enumerate enumerate)
+    {
+        if (!callback)
+        {
+            SetGuestLastError(ERROR_INVALID_PARAMETER);
+            return FALSE;
+        }
+        wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+        if (!ReadGuestLocaleName(locale, name)) return FALSE;
+
+        LegacyNlsEnumeration<Callback> state{callback, 0};
+        if constexpr (LegacyNlsEnumeration<Callback>::Ansi)
+            state.codePage = GuestLocaleCodePage(name, codePageFlags);
+        const BOOL result = enumerate(name, state, reinterpret_cast<LPARAM>(&state));
+        if (state.conversionError != ERROR_SUCCESS)
+        {
+            SetGuestLastError(state.conversionError);
+            return FALSE;
+        }
+        return GuestNlsResult(result);
+    }
+
+    template<typename Callback>
+    BOOL EnumLegacyDateFormats(Callback callback, LCID locale, DWORD flags)
+    {
+        return EnumerateLegacyNls(callback, locale, flags,
+            [&](LPCWSTR name, const auto& state, LPARAM context)
+            {
+                return ::EnumDateFormatsExEx(state.Date, name, flags, context);
+            });
+    }
+
+    template<typename Callback>
+    BOOL EnumLegacyTimeFormats(Callback callback, LCID locale, DWORD flags)
+    {
+        return EnumerateLegacyNls(callback, locale, flags,
+            [&](LPCWSTR name, const auto& state, LPARAM context)
+            {
+                return ::EnumTimeFormatsEx(state.Time, name, flags, context);
+            });
+    }
+
+    template<typename Callback>
+    BOOL EnumLegacyCalendarInfo(Callback callback, LCID locale, CALID calendar, CALTYPE type)
+    {
+        const DWORD codePageFlags = (type & CAL_USE_CP_ACP) ? LOCALE_USE_CP_ACP : 0;
+        return EnumerateLegacyNls(callback, locale, codePageFlags,
+            [&](LPCWSTR name, const auto& state, LPARAM context)
+            {
+                return ::EnumCalendarInfoExEx(state.Calendar, name, calendar, nullptr, type, context);
+            });
+    }
+
+    BOOL WINAPI BridgeEnumDateFormatsA(DATEFMT_ENUMPROCA callback, LCID locale, DWORD flags)
+    {
+        return EnumLegacyDateFormats(callback, locale, flags);
+    }
+
+    BOOL WINAPI BridgeEnumDateFormatsW(DATEFMT_ENUMPROCW callback, LCID locale, DWORD flags)
+    {
+        return EnumLegacyDateFormats(callback, locale, flags);
+    }
+
+    BOOL WINAPI BridgeEnumDateFormatsExA(DATEFMT_ENUMPROCEXA callback, LCID locale, DWORD flags)
+    {
+        return EnumLegacyDateFormats(callback, locale, flags);
+    }
+
+    BOOL WINAPI BridgeEnumDateFormatsExW(DATEFMT_ENUMPROCEXW callback, LCID locale, DWORD flags)
+    {
+        return EnumLegacyDateFormats(callback, locale, flags);
+    }
+
+    BOOL WINAPI BridgeEnumTimeFormatsA(TIMEFMT_ENUMPROCA callback, LCID locale, DWORD flags)
+    {
+        if (flags & ~LOCALE_USE_CP_ACP)
+        {
+            SetGuestLastError(ERROR_INVALID_FLAGS);
+            return FALSE;
+        }
+        return EnumLegacyTimeFormats(callback, locale, flags);
+    }
+
+    BOOL WINAPI BridgeEnumTimeFormatsW(TIMEFMT_ENUMPROCW callback, LCID locale, DWORD flags)
+    {
+        return EnumLegacyTimeFormats(callback, locale, flags);
+    }
+
+    BOOL WINAPI BridgeEnumCalendarInfoA(CALINFO_ENUMPROCA callback, LCID locale, CALID calendar, CALTYPE type)
+    {
+        return EnumLegacyCalendarInfo(callback, locale, calendar, type);
+    }
+
+    BOOL WINAPI BridgeEnumCalendarInfoW(CALINFO_ENUMPROCW callback, LCID locale, CALID calendar, CALTYPE type)
+    {
+        return EnumLegacyCalendarInfo(callback, locale, calendar, type);
+    }
+
+    BOOL WINAPI BridgeEnumCalendarInfoExA(CALINFO_ENUMPROCEXA callback, LCID locale, CALID calendar, CALTYPE type)
+    {
+        return EnumLegacyCalendarInfo(callback, locale, calendar, type);
+    }
+
+    BOOL WINAPI BridgeEnumCalendarInfoExW(CALINFO_ENUMPROCEXW callback, LCID locale, CALID calendar, CALTYPE type)
+    {
+        return EnumLegacyCalendarInfo(callback, locale, calendar, type);
+    }
+
     LCID WINAPI BridgeLocaleNameToLCID(LPCWSTR name, DWORD flags)
     {
         return GuestNlsResult(::LocaleNameToLCID(GuestNlsLocaleName(name), flags));
@@ -506,10 +723,7 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeIsWow64Process(HANDLE, PBOOL wow64Process
 HLOCAL WINAPI Win32Bridge::Bridge::BridgeLocalReAlloc(HLOCAL memory, SIZE_T bytes, UINT flags)
 {
     if (!memory) return BridgeLocalAlloc(flags, bytes);
-    const DWORD heapFlags = (flags & LMEM_ZEROINIT) != 0 ? HEAP_ZERO_MEMORY : 0;
-    HLOCAL result = static_cast<HLOCAL>(::HeapReAlloc(::GetProcessHeap(), heapFlags, memory, bytes));
-    SetGuestLastError(result ? ERROR_SUCCESS : ERROR_NOT_ENOUGH_MEMORY);
-    return result;
+    return reinterpret_cast<HLOCAL>(BridgeGlobalReAlloc(reinterpret_cast<HGLOBAL>(memory), bytes, flags));
 }
 
 SIZE_T WINAPI Win32Bridge::Bridge::BridgeLocalSize(HLOCAL memory)
@@ -638,13 +852,14 @@ namespace
     {
         std::wstring decoded, full;
         size_t partOffset = std::wstring::npos;
+        const UINT codePage = GuestFileApiCodePage();
         if (filePart) *filePart = nullptr;
-        if (!DecodeGuestAnsiPath(fileName, decoded) ||
+        if (!DecodeGuestAnsiPath(fileName, decoded, codePage) ||
             !BuildGuestFullPath(fileName ? decoded.c_str() : nullptr, full, partOffset)) return 0;
-        const DWORD length = CopyGuestAnsiString(full.c_str(), buffer ? capacity : 0, buffer);
+        const DWORD length = CopyGuestAnsiString(full.c_str(), buffer ? capacity : 0, buffer, codePage);
         if (filePart && buffer && length && length < capacity && partOffset != std::wstring::npos)
         {
-            const int prefix = partOffset ? BridgeWideCharToMultiByte(CP_ACP, 0, full.c_str(),
+            const int prefix = partOffset ? BridgeWideCharToMultiByte(codePage, 0, full.c_str(),
                 static_cast<int>(partOffset), nullptr, 0, nullptr, nullptr) : 0;
             if (partOffset && !prefix) return 0;
             *filePart = buffer + prefix;
@@ -702,12 +917,76 @@ int WINAPI Win32Bridge::Bridge::BridgeGetLocaleInfoW(
 }
 UINT WINAPI Win32Bridge::Bridge::BridgeSetErrorMode(UINT mode)
 {
-    static std::atomic<UINT> current{ 0 };
-    return current.exchange(mode);
+    const auto kernel = CurrentGuestKernelContext();
+    return kernel ? kernel->SetProcessErrorMode(mode, true) : 0;
 }
 
 namespace
 {
+UINT WINAPI BridgeGetErrorMode()
+{
+    const auto kernel = CurrentGuestKernelContext();
+    return kernel ? kernel->ProcessErrorMode() : 0;
+}
+
+DWORD* CurrentThreadHardErrorMode()
+{
+    const auto kernel = CurrentGuestKernelContext();
+    return kernel ? kernel->CurrentThreadHardErrorMode() : nullptr;
+}
+
+constexpr DWORD ThreadFailCritical = 0x1;
+constexpr DWORD ThreadNoFaultBox = 0x2;
+constexpr DWORD ThreadNoOpenFileBox = 0x8000;
+constexpr DWORD NativeThreadFailCritical = 0x10;
+constexpr DWORD NativeThreadNoFaultBox = 0x20;
+constexpr DWORD NativeThreadNoOpenFileBox = 0x40;
+
+DWORD NativeToWin32ThreadErrorMode(DWORD mode)
+{
+    return ((mode & NativeThreadFailCritical) ? ThreadFailCritical : 0) |
+        ((mode & NativeThreadNoFaultBox) ? ThreadNoFaultBox : 0) |
+        ((mode & NativeThreadNoOpenFileBox) ? ThreadNoOpenFileBox : 0);
+}
+
+DWORD NTAPI GuestRtlGetThreadErrorMode()
+{
+    const auto mode = CurrentThreadHardErrorMode();
+    return mode ? *mode : 0;
+}
+
+LONG NTAPI GuestRtlSetThreadErrorMode(DWORD mode, DWORD* oldMode)
+{
+    constexpr DWORD supported = NativeThreadFailCritical | NativeThreadNoFaultBox | NativeThreadNoOpenFileBox;
+    if (mode & ~supported) return static_cast<LONG>(0xc00000efu); // STATUS_INVALID_PARAMETER_1
+    const auto current = CurrentThreadHardErrorMode();
+    if (!current) return static_cast<LONG>(0xc0000008u); // STATUS_INVALID_HANDLE
+    if (oldMode && !CopyConsoleBytes(oldMode, current, sizeof(*current)))
+        return static_cast<LONG>(0xc0000005u); // STATUS_ACCESS_VIOLATION
+    *current = mode;
+    return 0;
+}
+
+DWORD WINAPI BridgeGetThreadErrorMode()
+{
+    return NativeToWin32ThreadErrorMode(GuestRtlGetThreadErrorMode());
+}
+
+BOOL WINAPI BridgeSetThreadErrorMode(DWORD mode, DWORD* oldMode)
+{
+    constexpr DWORD supported = ThreadFailCritical | ThreadNoFaultBox | ThreadNoOpenFileBox;
+    if (mode & ~supported) { SetGuestLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    const auto current = CurrentThreadHardErrorMode();
+    if (!current) { SetGuestLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    const DWORD previous = NativeToWin32ThreadErrorMode(*current);
+    if (oldMode && !CopyConsoleBytes(oldMode, &previous, sizeof(previous)))
+    { SetGuestLastError(ERROR_NOACCESS); return FALSE; }
+    *current = ((mode & ThreadFailCritical) ? NativeThreadFailCritical : 0) |
+        ((mode & ThreadNoFaultBox) ? NativeThreadNoFaultBox : 0) |
+        ((mode & ThreadNoOpenFileBox) ? NativeThreadNoOpenFileBox : 0);
+    return TRUE;
+}
+
 struct GuestUnicodeString
 {
     USHORT Length;

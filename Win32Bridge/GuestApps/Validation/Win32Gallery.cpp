@@ -1,6 +1,7 @@
 #include "Panel.h"
 #include <commctrl.h>
 #include <commdlg.h>
+#include <algorithm>
 #include <cstring>
 #include <cwchar>
 #include <initializer_list>
@@ -671,6 +672,222 @@ namespace
         return failure;
     }
 
+    struct WindowTextNotifications
+    {
+        unsigned reads = 0;
+        unsigned lengths = 0;
+        unsigned writes = 0;
+    };
+
+    LRESULT CALLBACK WindowTextSubclass(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
+        UINT_PTR, DWORD_PTR data)
+    {
+        auto& notifications = *reinterpret_cast<WindowTextNotifications*>(data);
+        if (message == WM_GETTEXTLENGTH)
+        {
+            ++notifications.lengths;
+            return 7;
+        }
+        if (message == WM_GETTEXT)
+        {
+            ++notifications.reads;
+            if (!lParam || !wParam) return 0;
+            auto* output = reinterpret_cast<LPWSTR>(lParam);
+            const size_t count = (std::min)(static_cast<size_t>(wParam - 1), size_t{7});
+            std::wmemcpy(output, L"dynamic", count);
+            output[count] = L'\0';
+            return static_cast<LRESULT>(count);
+        }
+        if (message == WM_SETTEXT)
+        {
+            ++notifications.writes;
+            return FALSE;
+        }
+        return DefSubclassProc(window, message, wParam, lParam);
+    }
+
+    int WindowTextMessageContracts(HWND parent)
+    {
+        constexpr int id = 0x7a9;
+        WindowTextNotifications notifications;
+        const HWND child = CreateWindowExW(0, L"STATIC", L"cached", WS_CHILD, 0, 0, 80, 20,
+            parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
+        struct Control
+        {
+            HWND handle;
+            ~Control() { if (handle) DestroyWindow(handle); }
+        } control{child};
+        if (!child || !SetWindowSubclass(child, WindowTextSubclass, 1,
+            reinterpret_cast<DWORD_PTR>(&notifications))) return __LINE__;
+
+        wchar_t wide[16]{};
+        char ansi[16]{};
+        if (GetWindowTextLengthW(child) != 7 || GetWindowTextLengthA(child) < 7 ||
+            GetWindowTextW(child, wide, 4) != 3 || wcscmp(wide, L"dyn") ||
+            GetWindowTextA(child, ansi, ARRAYSIZE(ansi)) != 7 || strcmp(ansi, "dynamic") ||
+            GetDlgItemTextW(parent, id, wide, ARRAYSIZE(wide)) != 7 || wcscmp(wide, L"dynamic") ||
+            GetDlgItemTextA(parent, id, ansi, ARRAYSIZE(ansi)) != 7 || strcmp(ansi, "dynamic"))
+            return __LINE__;
+        if (notifications.reads != 5 || notifications.lengths != 2 ||
+            !SetWindowTextW(child, L"rejected") || !SetDlgItemTextA(parent, id, "rejected") ||
+            notifications.writes != 2) return __LINE__;
+        return InternalGetWindowText(child, wide, ARRAYSIZE(wide)) == 6 && !wcscmp(wide, L"cached") &&
+            notifications.reads == 5 ? 0 : __LINE__;
+    }
+
+    int DialogIntegerContracts(HWND parent)
+    {
+        constexpr int id = 0x7aa;
+        struct Controls
+        {
+            HWND first = nullptr;
+            HWND second = nullptr;
+            ~Controls()
+            {
+                if (second) DestroyWindow(second);
+                if (first) DestroyWindow(first);
+            }
+        } controls;
+        const auto create = [parent](LPCWSTR text)
+        {
+            return CreateWindowExW(0, L"EDIT", text, WS_CHILD, 0, 0, 80, 20,
+                parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
+        };
+        controls.first = create(L"7");
+        controls.second = create(L"8");
+        if (!controls.first || !controls.second || GetDlgItem(parent, id) != controls.first ||
+            !SetWindowPos(controls.second, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) ||
+            GetDlgItem(parent, id) != controls.second) return __LINE__;
+
+        struct Item
+        {
+            LPCWSTR text;
+            BOOL signedValue;
+            UINT expected;
+            BOOL translated;
+        };
+        const Item cases[] = {
+            {L"0", FALSE, 0, TRUE},
+            {L"  42ms", FALSE, 42, FALSE},
+            {L"+42", TRUE, 0, FALSE},
+            {L"-42", FALSE, 0, FALSE},
+            {L"\u2212\uff14\uff12", TRUE, static_cast<UINT>(-42), TRUE},
+            {L"\t42", TRUE, 0, FALSE},
+            {L"2147483647", TRUE, 2147483647u, TRUE},
+            {L"2147483648", TRUE, 0, FALSE},
+            {L"-2147483648", TRUE, 2147483648u, FALSE},
+            {L"-2147483648x", TRUE, 0, FALSE},
+            {L"4294967295", FALSE, 4294967295u, TRUE},
+            {L"4294967296", FALSE, 0, FALSE},
+        };
+        for (const auto& item : cases)
+        {
+            if (!SetDlgItemTextW(parent, id, item.text)) return __LINE__;
+            BOOL translated = !item.translated;
+            SetLastError(ERROR_ACCESS_DENIED);
+            if (GetDlgItemInt(parent, id, &translated, item.signedValue) != item.expected ||
+                translated != item.translated || GetLastError() != ERROR_SUCCESS) return __LINE__;
+        }
+        if (!SetDlgItemInt(parent, id, static_cast<UINT>(-25), TRUE) ||
+            GetDlgItemInt(parent, id, nullptr, TRUE) != static_cast<UINT>(-25)) return __LINE__;
+        wchar_t missing[] = L"sentinel";
+        BOOL translated = TRUE;
+        return GetDlgItemTextW(parent, id + 1, missing, ARRAYSIZE(missing)) == 0 && !missing[0] &&
+            GetLastError() == ERROR_CONTROL_ID_NOT_FOUND &&
+            GetDlgItemInt(parent, id + 1, &translated, TRUE) == 0 && !translated &&
+            GetLastError() == ERROR_CONTROL_ID_NOT_FOUND ? 0 : __LINE__;
+    }
+
+    int DialogNavigationContracts(HWND)
+    {
+        struct TestWindow
+        {
+            HWND handle = CreateWindowExW(0, L"STATIC", L"", WS_POPUP,
+                20, 30, 180, 90, nullptr, nullptr, instance, nullptr);
+            ~TestWindow() { if (handle) DestroyWindow(handle); }
+        } root;
+        if (!root.handle) return __LINE__;
+        const auto control = [](HWND parent, DWORD extended = 0, DWORD extra = 0)
+        {
+            return CreateWindowExW(extended, L"STATIC", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | extra,
+                0, 0, 20, 20, parent, nullptr, instance, nullptr);
+        };
+        const HWND dialog = root.handle;
+        const HWND first = control(dialog, WS_EX_CONTROLPARENT);
+        const HWND nested = first ? control(first) : nullptr;
+        const HWND empty = control(dialog, WS_EX_CONTROLPARENT);
+        const HWND next = control(dialog);
+        const HWND disabled = control(dialog, WS_EX_CONTROLPARENT, WS_DISABLED);
+        const HWND inaccessible = disabled ? control(disabled) : nullptr;
+        const HWND last = control(dialog);
+        const HWND popup = CreateWindowExW(0, L"STATIC", L"", WS_POPUP,
+            20, 30, 180, 90, dialog, nullptr, instance, nullptr);
+        if (!first || !nested || !empty || !next || !disabled || !inaccessible || !last || !popup)
+            return __LINE__;
+
+        for (const auto navigate : {&GetNextDlgTabItem, &GetNextDlgGroupItem})
+        {
+            if (navigate(dialog, nullptr, FALSE) != nested || navigate(dialog, nullptr, TRUE) ||
+                navigate(dialog, nested, FALSE) != next || navigate(dialog, next, TRUE) != nested ||
+                navigate(dialog, first, FALSE) != next || navigate(dialog, first, TRUE) != last ||
+                navigate(dialog, empty, FALSE) != next || navigate(dialog, inaccessible, FALSE) != last ||
+                navigate(dialog, last, FALSE) != nested ||
+                navigate(dialog, popup, FALSE) != nested || navigate(dialog, popup, TRUE))
+                return __LINE__;
+            SetLastError(ERROR_SUCCESS);
+            if (navigate(nullptr, nullptr, FALSE) || GetLastError() != ERROR_INVALID_WINDOW_HANDLE)
+                return __LINE__;
+        }
+        EnableWindow(disabled, TRUE);
+        return GetNextDlgTabItem(dialog, next, FALSE) == inaccessible &&
+            GetNextDlgGroupItem(dialog, next, FALSE) == inaccessible ? 0 : __LINE__;
+    }
+
+    constexpr UINT DialogFilterProbe = WM_APP + 75;
+    constexpr int CustomFilterCode = MSGF_USER + 19;
+
+    struct DialogFilterState
+    {
+        unsigned calls = 0;
+        int code = -1;
+        bool consume = false;
+    };
+
+    LRESULT CALLBACK DialogFilterHook(int code, WPARAM wParam, LPARAM lParam)
+    {
+        if (code < 0 || !lParam) return CallNextHookEx(nullptr, code, wParam, lParam);
+        auto* message = reinterpret_cast<MSG*>(lParam);
+        if (message->message != DialogFilterProbe) return CallNextHookEx(nullptr, code, wParam, lParam);
+        auto& state = *reinterpret_cast<DialogFilterState*>(message->lParam);
+        ++state.calls;
+        state.code = code;
+        message->wParam = 0;
+        return state.consume ? TRUE : CallNextHookEx(nullptr, code, wParam, lParam);
+    }
+
+    int DialogFilterContracts(HWND dialog)
+    {
+        struct Hook
+        {
+            HHOOK handle = SetWindowsHookExW(WH_MSGFILTER, DialogFilterHook, nullptr, GetCurrentThreadId());
+            ~Hook() { if (handle) UnhookWindowsHookEx(handle); }
+        } hook;
+        if (!hook.handle) return __LINE__;
+        DialogFilterState state{};
+        MSG message{};
+        message.message = DialogFilterProbe;
+        message.wParam = 99;
+        message.lParam = reinterpret_cast<LPARAM>(&state);
+        if (CallMsgFilterW(&message, CustomFilterCode) || state.calls != 1 ||
+            state.code != CustomFilterCode || message.wParam != 99) return __LINE__;
+        state.consume = true;
+        if (!CallMsgFilterA(&message, CustomFilterCode) || state.calls != 2 ||
+            state.code != CustomFilterCode || message.wParam != 99) return __LINE__;
+        // The hook is offered a message even when its destination is outside this dialog.
+        return IsDialogMessageW(dialog, &message) && state.calls == 3 &&
+            state.code == MSGF_DIALOGBOX && message.wParam == 99 ? 0 : __LINE__;
+    }
+
     int AnsiWindowContracts(HWND)
     {
         const HWND window = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPED,
@@ -915,7 +1132,478 @@ namespace
         return passed ? 0 : __LINE__;
     }
 
+    constexpr UINT SubclassChainMessage = WM_APP + 49;
+
+    LRESULT CALLBACK SubclassChainLower(
+        HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR data)
+    {
+        if (message != SubclassChainMessage)
+            return DefSubclassProc(window, message, wParam, lParam);
+        ++*reinterpret_cast<unsigned int*>(data);
+        return static_cast<LRESULT>(wParam) + lParam;
+    }
+
+    LRESULT CALLBACK SubclassChainUpper(
+        HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR)
+    {
+        if (message != SubclassChainMessage)
+            return DefSubclassProc(window, message, wParam, lParam);
+        const LRESULT first = DefSubclassProc(window, message, 11, 21);
+        const LRESULT second = DefSubclassProc(window, message, 12, 22);
+        return first * 100 + second;
+    }
+
+    int SubclassChainContracts(HWND owner)
+    {
+        unsigned int calls = 0;
+        const HWND child = CreateWindowExW(0, L"STATIC", L"", WS_CHILD, 0, 0, 100, 25,
+            owner, nullptr, instance, nullptr);
+        if (!child) return __LINE__;
+        const bool passed = SetWindowSubclass(child, SubclassChainLower, 1,
+                reinterpret_cast<DWORD_PTR>(&calls)) &&
+            SetWindowSubclass(child, SubclassChainUpper, 2, 0) &&
+            SendMessageW(child, SubclassChainMessage, 0, 0) == 3234 && calls == 2;
+        DestroyWindow(child);
+        return passed ? 0 : __LINE__;
+    }
+
     constexpr UINT PostedQueueMarker = WM_APP + 40;
+
+    struct OwnedPopupNotifications
+    {
+        unsigned hidden = 0;
+        unsigned shown = 0;
+        bool consumeHide = false;
+    };
+
+    LRESULT CALLBACK OwnedPopupSubclass(HWND window, UINT message, WPARAM wParam, LPARAM lParam,
+        UINT_PTR, DWORD_PTR data)
+    {
+        auto& notifications = *reinterpret_cast<OwnedPopupNotifications*>(data);
+        if (message == WM_SHOWWINDOW)
+        {
+            if (!wParam && lParam == SW_PARENTCLOSING)
+            {
+                ++notifications.hidden;
+                if (notifications.consumeHide) return 0;
+            }
+            if (wParam && lParam == SW_PARENTOPENING) ++notifications.shown;
+        }
+        return DefSubclassProc(window, message, wParam, lParam);
+    }
+
+    int OwnedPopupVisibilityContracts(HWND gallery)
+    {
+        OwnedPopupNotifications notifications;
+        struct TestOwner
+        {
+            HWND handle = CreateWindowExW(0, L"STATIC", L"", WS_POPUP,
+                20, 30, 120, 40, nullptr, nullptr, instance, nullptr);
+            ~TestOwner() { if (handle) DestroyWindow(handle); }
+        } owner;
+        if (!owner.handle) return __LINE__;
+        const auto makePopup = [](HWND parent)
+        {
+            return CreateWindowExW(0, L"STATIC", L"", WS_POPUP,
+                40, 50, 120, 40, parent, nullptr, instance, nullptr);
+        };
+        const HWND popup = makePopup(owner.handle);
+        const HWND nested = popup ? makePopup(popup) : nullptr;
+        const HWND hidden = makePopup(owner.handle);
+        if (!popup || !nested || !hidden || !SetWindowSubclass(popup, OwnedPopupSubclass, 1,
+            reinterpret_cast<DWORD_PTR>(&notifications))) return __LINE__;
+        ShowWindow(owner.handle, SW_SHOWNA);
+        ShowWindow(popup, SW_SHOWNA);
+        ShowWindow(nested, SW_SHOWNA);
+        if (GetAncestor(nested, GA_ROOT) != nested || GetAncestor(nested, GA_ROOTOWNER) != owner.handle)
+            return __LINE__;
+        SetActiveWindow(nested);
+        if (GetLastActivePopup(owner.handle) != nested || GetLastActivePopup(popup) != popup)
+            return __LINE__;
+        SetActiveWindow(gallery);
+        ShowWindow(nested, SW_HIDE);
+        if (GetLastActivePopup(owner.handle) != nested) return __LINE__;
+        ShowWindow(nested, SW_SHOWNA);
+        SetActiveWindow(owner.handle);
+        if (GetLastActivePopup(owner.handle) != owner.handle) return __LINE__;
+        if (!ShowOwnedPopups(owner.handle, FALSE) || !ShowOwnedPopups(owner.handle, FALSE) ||
+            IsWindowVisible(popup) || IsWindowVisible(nested) || notifications.hidden != 1)
+            return __LINE__;
+        if (!ShowOwnedPopups(owner.handle, TRUE) || !IsWindowVisible(popup) ||
+            !IsWindowVisible(nested) || IsWindowVisible(hidden) || notifications.shown != 1)
+            return __LINE__;
+
+        notifications.consumeHide = true;
+        if (!ShowOwnedPopups(owner.handle, FALSE) || !IsWindowVisible(popup) ||
+            !ShowOwnedPopups(owner.handle, TRUE) || notifications.shown != 1) return __LINE__;
+        notifications.consumeHide = false;
+
+        ShowWindow(owner.handle, SW_HIDE);
+        if (!IsWindowVisible(popup) || !IsWindowVisible(nested)) return __LINE__;
+        ShowWindow(owner.handle, SW_SHOWNA);
+        ShowWindow(owner.handle, SW_SHOWMINNOACTIVE);
+        if (IsWindowVisible(popup) || IsWindowVisible(nested)) return __LINE__;
+        ShowWindow(owner.handle, SW_SHOWNOACTIVATE);
+        return IsWindowVisible(popup) && IsWindowVisible(nested) && !IsWindowVisible(hidden) ? 0 : __LINE__;
+    }
+
+    DWORD WINAPI HideWindowFromWorker(void* parameter)
+    {
+        return ShowWindowAsync(static_cast<HWND>(parameter), SW_HIDE) ? 0 : 1;
+    }
+
+    int WindowOwnerChangeContracts(HWND)
+    {
+        struct TestWindows
+        {
+            HWND first = nullptr, second = nullptr, child = nullptr, popup = nullptr, nested = nullptr;
+            ~TestWindows()
+            {
+                for (HWND window : {nested, popup, child, second, first})
+                    if (IsWindow(window)) DestroyWindow(window);
+            }
+        } windows;
+        const auto create = [](DWORD style, HWND parent)
+        {
+            return CreateWindowExW(0, L"STATIC", L"", style, 20, 30, 120, 40,
+                parent, nullptr, instance, nullptr);
+        };
+        windows.first = create(WS_POPUP, nullptr);
+        windows.second = create(WS_POPUP, nullptr);
+        if (!windows.first || !windows.second) return __LINE__;
+        windows.child = create(WS_CHILD, windows.first);
+        if (!windows.child) return __LINE__;
+        windows.popup = create(WS_POPUP, windows.child);
+        if (!windows.popup || GetWindow(windows.popup, GW_OWNER) != windows.first ||
+            GetAncestor(windows.popup, GA_ROOT) != windows.popup) return __LINE__;
+        windows.nested = create(WS_POPUP, windows.popup);
+        if (!windows.nested) return __LINE__;
+        DWORD creatorProcess = 0;
+        if (GetWindowThreadProcessId(windows.popup, &creatorProcess) != GetCurrentThreadId() ||
+            creatorProcess != GetCurrentProcessId()) return __LINE__;
+
+        RECT before{}, after{};
+        if (!GetWindowRect(windows.popup, &before) ||
+            SetWindowLongPtrW(windows.popup, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(windows.second)) !=
+                reinterpret_cast<LONG_PTR>(windows.first) ||
+            GetWindowLongPtrW(windows.popup, GWLP_HWNDPARENT) != reinterpret_cast<LONG_PTR>(windows.second) ||
+            GetWindow(windows.popup, GW_OWNER) != windows.second ||
+            GetAncestor(windows.nested, GA_ROOTOWNER) != windows.second ||
+            IsChild(windows.second, windows.popup) ||
+            !GetWindowRect(windows.popup, &after) || !EqualRect(&before, &after)) return __LINE__;
+
+        SetLastError(ERROR_SUCCESS);
+        if (SetWindowLongPtrW(windows.popup, GWLP_HWNDPARENT, reinterpret_cast<LONG_PTR>(windows.nested)) ||
+            GetLastError() != ERROR_INVALID_PARAMETER || GetWindow(windows.popup, GW_OWNER) != windows.second)
+            return __LINE__;
+        if (!DestroyWindow(windows.first) || !IsWindow(windows.popup) || !DestroyWindow(windows.second) ||
+            IsWindow(windows.popup) || IsWindow(windows.nested)) return __LINE__;
+        if (GetWindowThreadProcessId(windows.popup, &creatorProcess) || creatorProcess != GetCurrentProcessId())
+            return __LINE__;
+        return 0;
+    }
+
+    int WindowShowAsyncContracts(HWND)
+    {
+        struct TestWindow
+        {
+            HWND handle = CreateWindowExW(0, L"STATIC", L"", WS_POPUP,
+                20, 30, 120, 40, nullptr, nullptr, instance, nullptr);
+            ~TestWindow() { if (handle) DestroyWindow(handle); }
+        } window;
+        if (!window.handle) return __LINE__;
+
+        SetLastError(ERROR_SUCCESS);
+        if (ShowWindowAsync(window.handle, -1) || GetLastError() != ERROR_INVALID_PARAMETER)
+            return __LINE__;
+        SetLastError(ERROR_ACCESS_DENIED);
+        if (!ShowWindowAsync(window.handle, SW_SHOWNOACTIVATE) ||
+            GetLastError() != ERROR_ACCESS_DENIED || IsWindowVisible(window.handle)) return __LINE__;
+
+        MSG message{};
+        PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
+        if (!IsWindowVisible(window.handle)) return __LINE__;
+
+        const HANDLE worker = CreateThread(nullptr, 0, HideWindowFromWorker, window.handle, 0, nullptr);
+        if (!worker) return __LINE__;
+        DWORD outcome = 1;
+        const bool queued = WaitForSingleObject(worker, 2000) == WAIT_OBJECT_0 &&
+            GetExitCodeThread(worker, &outcome) && outcome == 0;
+        CloseHandle(worker);
+        if (!queued || !IsWindowVisible(window.handle)) return __LINE__;
+
+        PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
+        return IsWindowVisible(window.handle) ? __LINE__ : 0;
+    }
+
+    DWORD WINAPI RestoreWindowFromWorker(void* parameter)
+    {
+        const auto window = static_cast<HWND>(parameter);
+        WINDOWPLACEMENT placement{};
+        placement.length = sizeof(placement);
+        placement.flags = WPF_ASYNCWINDOWPLACEMENT;
+        placement.showCmd = SW_HIDE;
+        placement.ptMinPosition = {-1, -1};
+        placement.ptMaxPosition = {-1, -1};
+        placement.rcNormalPosition = {90000, 90000, 90240, 90120};
+        return SetWindowPlacement(window, &placement) &&
+            PostMessageW(window, PostedQueueMarker, 0, 0) ? 0 : 1;
+    }
+
+    int WindowPlacementContracts(HWND owner)
+    {
+        struct TestWindows
+        {
+            HWND top = nullptr;
+            HWND child = nullptr;
+            ~TestWindows()
+            {
+                if (child) DestroyWindow(child);
+                if (top) DestroyWindow(top);
+            }
+        } windows;
+        windows.top = CreateWindowExW(0, L"STATIC", L"", WS_POPUP,
+            20, 30, 120, 40, nullptr, nullptr, instance, nullptr);
+        windows.child = CreateWindowExW(0, L"STATIC", L"", WS_CHILD,
+            5, 7, 80, 20, owner, nullptr, instance, nullptr);
+        if (!windows.top || !windows.child) return __LINE__;
+        WINDOWPLACEMENT before{}, current{};
+        before.length = current.length = sizeof(before);
+        if (!GetWindowPlacement(windows.top, &before)) return __LINE__;
+        const HANDLE worker = CreateThread(nullptr, 0, RestoreWindowFromWorker, windows.top, 0, nullptr);
+        if (!worker) return __LINE__;
+        DWORD outcome = 1;
+        const bool posted = WaitForSingleObject(worker, 2000) == WAIT_OBJECT_0 &&
+            GetExitCodeThread(worker, &outcome) && outcome == 0;
+        CloseHandle(worker);
+        if (!posted || !GetWindowPlacement(windows.top, &current) ||
+            !EqualRect(&current.rcNormalPosition, &before.rcNormalPosition)) return __LINE__;
+
+        MSG message{};
+        PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
+        if (!PeekMessageW(&message, windows.top, PostedQueueMarker, PostedQueueMarker, PM_REMOVE) ||
+            !GetWindowPlacement(windows.top, &current)) return __LINE__;
+        const auto& restored = current.rcNormalPosition;
+        if (restored.left >= 90000 || restored.top >= 90000 ||
+            restored.right - restored.left != 240 || restored.bottom - restored.top != 120)
+            return __LINE__;
+
+        current.flags = 0;
+        current.showCmd = SW_HIDE;
+        current.rcNormalPosition = {1000, 1100, 1080, 1120};
+        const RECT requested = current.rcNormalPosition;
+        return SetWindowPlacement(windows.child, &current) && GetWindowPlacement(windows.child, &current) &&
+            EqualRect(&current.rcNormalPosition, &requested) ? 0 : __LINE__;
+    }
+
+    struct WindowSizeLimits
+    {
+        UINT notifications = 0;
+        bool allowRestore = true;
+        SIZE requestedAtCreate{};
+        SIZE actualAtCreate{};
+    };
+
+    LRESULT CALLBACK SizeLimitsProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        if (message == WM_NCCREATE)
+        {
+            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+            const auto state = static_cast<WindowSizeLimits*>(create->lpCreateParams);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
+            RECT bounds{};
+            if (state && GetWindowRect(window, &bounds))
+            {
+                state->requestedAtCreate = {create->cx, create->cy};
+                state->actualAtCreate = {bounds.right - bounds.left, bounds.bottom - bounds.top};
+            }
+        }
+        const auto state = reinterpret_cast<WindowSizeLimits*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (message == WM_GETMINMAXINFO)
+        {
+            auto& limits = *reinterpret_cast<MINMAXINFO*>(lParam);
+            limits.ptMinTrackSize = {180, 100};
+            limits.ptMaxTrackSize = {640, 480};
+            limits.ptMaxSize = {420, 260};
+            limits.ptMaxPosition = {32, 36};
+            if (state) ++state->notifications;
+            return 0;
+        }
+        if (state && message == WM_QUERYOPEN) return state->allowRestore;
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+
+    int WindowSizeLimitContracts(HWND)
+    {
+        constexpr wchar_t name[] = L"Win32BridgeValidationSizeLimits";
+        WNDCLASSW windowClass{};
+        windowClass.hInstance = instance;
+        windowClass.lpszClassName = name;
+        windowClass.lpfnWndProc = &SizeLimitsProcedure;
+        if (!RegisterClassW(&windowClass)) return __LINE__;
+        WindowSizeLimits limits;
+        const HWND window = CreateWindowExW(0, name, L"Size limits", WS_OVERLAPPEDWINDOW,
+            20, 24, 60, 40, nullptr, nullptr, instance, &limits);
+        struct Cleanup
+        {
+            HWND window;
+            LPCWSTR className;
+            ~Cleanup()
+            {
+                if (window) DestroyWindow(window);
+                UnregisterClassW(className, instance);
+            }
+        } cleanup{window, name};
+        if (!window || limits.requestedAtCreate.cx != 60 || limits.requestedAtCreate.cy != 40 ||
+            limits.actualAtCreate.cx != 180 || limits.actualAtCreate.cy != 100) return __LINE__;
+        RECT rect{};
+        const UINT initialNotifications = limits.notifications;
+        if (!SetWindowPos(window, nullptr, 0, 0, 80, 60, SWP_NOZORDER | SWP_NOMOVE | SWP_NOACTIVATE) ||
+            limits.notifications <= initialNotifications || !GetWindowRect(window, &rect) ||
+            rect.right - rect.left != 180 || rect.bottom - rect.top != 100) return __LINE__;
+        ShowWindow(window, SW_SHOWMAXIMIZED);
+        if (!IsZoomed(window) || !GetWindowRect(window, &rect) ||
+            rect.left != 32 || rect.top != 36 || rect.right - rect.left != 420 || rect.bottom - rect.top != 260)
+            return __LINE__;
+        ShowWindow(window, SW_MINIMIZE);
+        if (!IsIconic(window)) return __LINE__;
+        limits.allowRestore = false;
+        ShowWindow(window, SW_RESTORE);
+        if (!IsIconic(window)) return __LINE__;
+        limits.allowRestore = true;
+        ShowWindow(window, SW_RESTORE);
+        if (!IsZoomed(window) || !CloseWindow(window) || !IsWindow(window) || !IsIconic(window))
+            return __LINE__;
+        limits.allowRestore = false;
+        if (!OpenIcon(window) || !IsIconic(window)) return __LINE__;
+        limits.allowRestore = true;
+        if (!OpenIcon(window) || IsIconic(window) || IsZoomed(window) ||
+            !GetWindowRect(window, &rect) || rect.right - rect.left != 180 || rect.bottom - rect.top != 100)
+            return __LINE__;
+        return 0;
+    }
+
+    struct DestructionSequence
+    {
+        struct Window { DestructionSequence* sequence; HWND handle = nullptr; UINT id; };
+        Window windows[4]{{this, nullptr, 1}, {this, nullptr, 2}, {this, nullptr, 3}, {this, nullptr, 4}};
+        UINT order[8]{};
+        size_t count = 0;
+        bool valid = true;
+    };
+
+    LRESULT CALLBACK DestructionProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
+    {
+        if (message == WM_NCCREATE)
+        {
+            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lParam);
+            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        }
+        const auto data = reinterpret_cast<DestructionSequence::Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (data && (message == WM_DESTROY || message == WM_NCDESTROY))
+        {
+            auto& sequence = *data->sequence;
+            if (sequence.count < ARRAYSIZE(sequence.order))
+                sequence.order[sequence.count++] = data->id + (message == WM_NCDESTROY ? 10 : 0);
+            else sequence.valid = false;
+            if (data->id == 1)
+            {
+                const bool childrenAlive = IsWindow(sequence.windows[1].handle) && IsWindow(sequence.windows[2].handle);
+                sequence.valid = sequence.valid && (childrenAlive == (message == WM_DESTROY)) &&
+                    !IsWindow(sequence.windows[3].handle);
+            }
+            if (data->id == 3 && message == WM_DESTROY)
+                sequence.valid = sequence.valid && IsWindow(sequence.windows[1].handle);
+        }
+        return DefWindowProcW(window, message, wParam, lParam);
+    }
+
+    DWORD WINAPI DestroyForeignWindow(void* parameter)
+    {
+        return !DestroyWindow(static_cast<HWND>(parameter)) && GetLastError() == ERROR_ACCESS_DENIED ? 0 : 1;
+    }
+
+    int WindowDestructionContracts(HWND)
+    {
+        constexpr wchar_t name[] = L"Win32BridgeValidationDestruction";
+        WNDCLASSW windowClass{};
+        windowClass.hInstance = instance;
+        windowClass.lpszClassName = name;
+        windowClass.lpfnWndProc = &DestructionProcedure;
+        if (!RegisterClassW(&windowClass)) return __LINE__;
+        DestructionSequence sequence;
+        struct Cleanup
+        {
+            DestructionSequence& sequence;
+            LPCWSTR name;
+            ~Cleanup()
+            {
+                for (const auto& item : sequence.windows) if (IsWindow(item.handle)) DestroyWindow(item.handle);
+                UnregisterClassW(name, instance);
+            }
+        } cleanup{sequence, name};
+        for (auto& item : sequence.windows)
+        {
+            const DWORD style = item.id == 2 || item.id == 3 ? WS_CHILD : WS_POPUP;
+            item.handle = CreateWindowExW(0, name, L"", style, 8, 8, 110, 50,
+                sequence.windows[0].handle, nullptr, instance, &item);
+            if (!item.handle) return __LINE__;
+        }
+        const HWND parent = sequence.windows[0].handle;
+        const HANDLE worker = CreateThread(nullptr, 0, DestroyForeignWindow, parent, 0, nullptr);
+        if (!worker) return __LINE__;
+        DWORD outcome = 1;
+        const bool denied = WaitForSingleObject(worker, 2000) == WAIT_OBJECT_0 &&
+            GetExitCodeThread(worker, &outcome) && outcome == 0;
+        CloseHandle(worker);
+        if (!denied || !DestroyWindow(parent)) return __LINE__;
+        constexpr UINT expected[] = {4, 14, 1, 2, 3, 12, 13, 11};
+        return sequence.valid && sequence.count == ARRAYSIZE(expected) &&
+            std::memcmp(expected, sequence.order, sizeof(expected)) == 0 &&
+            !IsWindow(parent) ? 0 : __LINE__;
+    }
+
+    int WindowMenuLifetimeContracts(HWND)
+    {
+        struct Resources
+        {
+            HWND owner = nullptr;
+            HWND popup = nullptr;
+            HWND other = nullptr;
+            HMENU detached = nullptr;
+            HMENU bar = nullptr;
+            HMENU submenu = nullptr;
+            ~Resources()
+            {
+                if (IsWindow(owner)) DestroyWindow(owner);
+                if (IsWindow(popup)) DestroyWindow(popup);
+                if (IsWindow(other)) DestroyWindow(other);
+                for (const HMENU menu : {detached, bar, submenu}) if (IsMenu(menu)) DestroyMenu(menu);
+            }
+        } resources;
+        constexpr DWORD style = WS_OVERLAPPEDWINDOW;
+        resources.owner = CreateWindowExW(0, L"STATIC", L"", style, 0, 0, 200, 100,
+            nullptr, nullptr, instance, nullptr);
+        if (!resources.owner) return __LINE__;
+        resources.popup = CreateWindowExW(0, L"STATIC", L"", style, 0, 0, 200, 100,
+            resources.owner, nullptr, instance, nullptr);
+        resources.other = CreateWindowExW(0, L"STATIC", L"", style, 0, 0, 200, 100,
+            nullptr, nullptr, instance, nullptr);
+        resources.detached = CreateMenu();
+        resources.bar = CreateMenu();
+        resources.submenu = CreatePopupMenu();
+        if (!resources.popup || !resources.other || !resources.detached || !resources.bar || !resources.submenu ||
+            !AppendMenuW(resources.bar, MF_POPUP, reinterpret_cast<UINT_PTR>(resources.submenu), L"Submenu"))
+            return __LINE__;
+        const HMENU system = GetSystemMenu(resources.popup, FALSE);
+        if (!system || !SetMenu(resources.popup, resources.detached) ||
+            !SetMenu(resources.popup, resources.bar) || !SetMenu(resources.other, resources.bar) ||
+            !DestroyWindow(resources.owner) || IsWindow(resources.popup) || IsMenu(system) ||
+            !IsMenu(resources.detached) || IsMenu(resources.bar) || !IsMenu(resources.submenu) ||
+            GetMenu(resources.other) != resources.bar) return __LINE__;
+        return SetMenu(resources.other, nullptr) && !IsMenu(resources.submenu) && IsMenu(resources.detached)
+            ? 0 : __LINE__;
+    }
 
     DWORD WINAPI SendQueueProbe(void* parameter)
     {
@@ -1159,6 +1847,187 @@ namespace
         return static_cast<int>(result);
     }
 
+    int ImageListContracts(HWND)
+    {
+        struct Images
+        {
+            HIMAGELIST source = ImageList_Create(2, 2, ILC_COLOR24 | ILC_MASK, 1, 1);
+            HIMAGELIST copy = nullptr;
+            HDC dc = CreateCompatibleDC(nullptr);
+            HBITMAP strip = nullptr;
+            HBITMAP mask = nullptr;
+            HBITMAP target = nullptr;
+            HGDIOBJ previous = nullptr;
+            ~Images()
+            {
+                if (previous && previous != HGDI_ERROR) SelectObject(dc, previous);
+                if (target) DeleteObject(target);
+                if (strip) DeleteObject(strip);
+                if (mask) DeleteObject(mask);
+                if (dc) DeleteDC(dc);
+                if (copy) ImageList_Destroy(copy);
+                if (source) ImageList_Destroy(source);
+            }
+        } images;
+        if (!images.source || !images.dc) return __LINE__;
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = 4;
+        info.bmiHeader.biHeight = -2;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        void* pixels = nullptr;
+        images.strip = CreateDIBSection(images.dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        if (!images.strip || !pixels) return __LINE__;
+        constexpr DWORD strip[] = {
+            0xffff0000u, 0xffff0000u, 0xff0000ffu, 0xff0000ffu,
+            0xffff0000u, 0xffff0000u, 0xff0000ffu, 0xff0000ffu
+        };
+        std::memcpy(pixels, strip, sizeof(strip));
+        constexpr BYTE opaqueMask[4]{};
+        images.mask = CreateBitmap(4, 2, 1, 1, opaqueMask);
+        if (!images.mask || ImageList_Add(images.source, images.strip, images.mask) != 0 ||
+            ImageList_GetImageCount(images.source) != 2) return __LINE__;
+        images.copy = ImageList_Duplicate(images.source);
+        if (!images.copy || !ImageList_SetImageCount(images.copy, 3) ||
+            !ImageList_Replace(images.copy, 2, images.strip, images.mask) ||
+            !ImageList_Copy(images.copy, 0, images.source, 1, ILCF_MOVE) ||
+            ImageList_GetImageCount(images.source) != 2 ||
+            ImageList_GetImageCount(images.copy) != 3) return __LINE__;
+        info.bmiHeader.biWidth = 2;
+        images.target = CreateDIBSection(images.dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        if (!images.target) return __LINE__;
+        images.previous = SelectObject(images.dc, images.target);
+        if (!images.previous || images.previous == HGDI_ERROR) return __LINE__;
+        if (!ImageList_Draw(images.copy, 0, images.dc, 0, 0, ILD_NORMAL) ||
+            GetPixel(images.dc, 0, 0) != RGB(0, 0, 255)) return __LINE__;
+        const int saved = SaveDC(images.dc);
+        if (!saved) return __LINE__;
+        const bool drawn = IntersectClipRect(images.dc, 0, 0, 1, 2) > NULLREGION &&
+            ImageList_Draw(images.source, 0, images.dc, 0, 0, ILD_NORMAL);
+        if (!RestoreDC(images.dc, saved) || !drawn) return __LINE__;
+        if (GetPixel(images.dc, 0, 0) != RGB(255, 0, 0) ||
+            GetPixel(images.dc, 1, 0) != RGB(0, 0, 255)) return __LINE__;
+        const COLORREF background = RGB(128, 96, 80);
+        ImageList_SetBkColor(images.source, background);
+        if (ImageList_GetBkColor(images.source) != background ||
+            !ImageList_SetOverlayImage(images.source, 1, 1)) return __LINE__;
+        IMAGELISTDRAWPARAMS draw{};
+        draw.cbSize = sizeof(draw);
+        draw.himl = images.source;
+        draw.hdcDst = images.dc;
+        draw.cx = draw.cy = 1;
+        draw.rgbBk = CLR_NONE;
+        draw.rgbFg = CLR_DEFAULT;
+        draw.fStyle = INDEXTOOVERLAYMASK(1);
+        return ImageList_DrawIndirect(&draw) && GetPixel(images.dc, 0, 0) == RGB(0, 0, 255)
+            ? 0 : __LINE__;
+    }
+
+    int ImageListFileContracts(HWND)
+    {
+        struct ScratchImage
+        {
+            wchar_t path[MAX_PATH]{};
+            HANDLE file = INVALID_HANDLE_VALUE;
+            HIMAGELIST list = nullptr;
+            ~ScratchImage()
+            {
+                if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+                if (list) ImageList_Destroy(list);
+                if (path[0]) DeleteFileW(path);
+            }
+        } scratch;
+        wchar_t temp[MAX_PATH]{};
+        const auto size = GetTempPathW(ARRAYSIZE(temp), temp);
+        if (!size || size >= ARRAYSIZE(temp) || !GetTempFileNameW(temp, L"img", 0, scratch.path)) return __LINE__;
+        scratch.file = CreateFileW(scratch.path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (scratch.file == INVALID_HANDLE_VALUE) return __LINE__;
+        constexpr BYTE pixels[] = {
+            0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 0, 0,
+            0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 0, 0
+        };
+        BITMAPINFOHEADER info{};
+        info.biSize = sizeof(info);
+        info.biWidth = 4;
+        info.biHeight = 2;
+        info.biPlanes = 1;
+        info.biBitCount = 24;
+        info.biSizeImage = sizeof(pixels);
+        BITMAPFILEHEADER header{};
+        header.bfType = 0x4d42; // BM
+        header.bfOffBits = sizeof(header) + sizeof(info);
+        header.bfSize = header.bfOffBits + sizeof(pixels);
+        const auto write = [&](const void* data, DWORD count)
+        {
+            DWORD written = 0;
+            return WriteFile(scratch.file, data, count, &written, nullptr) && written == count;
+        };
+        if (!write(&header, sizeof(header)) || !write(&info, sizeof(info)) || !write(pixels, sizeof(pixels)))
+            return __LINE__;
+        if (!CloseHandle(scratch.file)) return __LINE__;
+        scratch.file = INVALID_HANDLE_VALUE;
+        scratch.list = ImageList_LoadImageW(nullptr, scratch.path, 0, 1, CLR_DEFAULT, IMAGE_BITMAP, LR_LOADFROMFILE);
+        int width = 0, height = 0;
+        return scratch.list && ImageList_GetImageCount(scratch.list) == 2 &&
+            ImageList_GetIconSize(scratch.list, &width, &height) && width == 2 && height == 2 ? 0 : __LINE__;
+    }
+
+    int ThemeContracts(HWND owner)
+    {
+        struct ThemeModule
+        {
+            HMODULE handle = LoadLibraryW(L"uxtheme.dll");
+            ~ThemeModule() { if (handle) FreeLibrary(handle); }
+        } module;
+        if (!module.handle) return __LINE__;
+        using AppThemed = BOOL (WINAPI*)();
+        using Open = HANDLE (WINAPI*)(HWND, LPCWSTR, DWORD);
+        using WindowTheme = HANDLE (WINAPI*)(HWND);
+        using Close = HRESULT (WINAPI*)(HANDLE);
+        using Set = HRESULT (WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+        using Extent = HRESULT (WINAPI*)(HANDLE, HDC, int, int, LPCWSTR, int, DWORD, const RECT*, RECT*);
+        const auto appThemed = reinterpret_cast<AppThemed>(GetProcAddress(module.handle, "IsAppThemed"));
+        const auto open = reinterpret_cast<Open>(GetProcAddress(module.handle, "OpenThemeDataEx"));
+        const auto get = reinterpret_cast<WindowTheme>(GetProcAddress(module.handle, "GetWindowTheme"));
+        const auto close = reinterpret_cast<Close>(GetProcAddress(module.handle, "CloseThemeData"));
+        const auto set = reinterpret_cast<Set>(GetProcAddress(module.handle, "SetWindowTheme"));
+        const auto measure = reinterpret_cast<Extent>(GetProcAddress(module.handle, "GetThemeTextExtent"));
+        if (!appThemed || !open || !get || !close || !set || !measure) return __LINE__;
+        if (!appThemed()) return Validation::Manual;
+
+        const HWND button = CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | BS_PUSHBUTTON,
+            0, 0, 80, 24, owner, nullptr, instance, nullptr);
+        if (!button) return __LINE__;
+        struct Button
+        {
+            HWND handle;
+            ~Button() { DestroyWindow(handle); }
+        } window{button};
+        const HANDLE theme = open(button, L"Button", 0);
+        if (!theme) return __LINE__;
+        const HDC dc = GetDC(button);
+        RECT extent{};
+        const bool initial = dc && get(button) == theme &&
+            SUCCEEDED(measure(theme, dc, 1, 1, L"Theme", -1, DT_SINGLELINE, nullptr, &extent)) &&
+            extent.right > extent.left && extent.bottom > extent.top;
+        if (dc) ReleaseDC(button, dc);
+        if (FAILED(close(theme)) || !initial) return __LINE__;
+        if (FAILED(set(button, L"", L""))) return __LINE__;
+        const HANDLE disabled = open(button, L"Button", 0);
+        if (disabled)
+        {
+            close(disabled);
+            return __LINE__;
+        }
+        if (FAILED(set(button, nullptr, nullptr))) return __LINE__;
+        const HANDLE restored = open(button, L"Button", 0);
+        if (!restored) return __LINE__;
+        const bool remembered = get(button) == restored;
+        return SUCCEEDED(close(restored)) && remembered ? 0 : __LINE__;
+    }
+
     int Picker(HWND owner)
     {
         wchar_t path[MAX_PATH]{};
@@ -1187,19 +2056,34 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR, int)
     }
     const Validation::Button choices[] = {{L"Lists, tree, tabs and context menu", Controls}, {L"GDI drawing and resize", Gdi},
         {L"ANSI window and menu contracts", AnsiWindowContracts},
+        {L"Window and dialog text messages", WindowTextMessageContracts},
+        {L"Dialog item lookup and integer conversion", DialogIntegerContracts},
+        {L"Tab and group navigation in nested controls", DialogNavigationContracts},
+        {L"Dialog modal message filters", DialogFilterContracts},
         {L"ANSI control messages", AnsiControlContracts},
         {L"ListView and its Header", ListViewHeaderContracts},
         {L"ListView notification format", ListViewNotificationContracts},
         {L"ANSI window creation and messages", AnsiWindowCreation},
         {L"ANSI and Unicode window subclassing", SubclassEncodingContracts},
+        {L"Repeated subclass forwarding", SubclassChainContracts},
         {L"GUI thread state and caret", GuiThreadInfoContracts},
         {L"Deferred window layout and rectangles", DeferredLayoutContracts},
+        {L"Saved and asynchronous window placement", WindowPlacementContracts},
+        {L"Asynchronous window visibility", WindowShowAsyncContracts},
+        {L"Owned popup visibility and restoration", OwnedPopupVisibilityContracts},
+        {L"Popup ownership transfer and destruction", WindowOwnerChangeContracts},
+        {L"Window sizing limits and maximized geometry", WindowSizeLimitContracts},
+        {L"Parent, child and popup destruction order", WindowDestructionContracts},
+        {L"Window menu and submenu lifetime", WindowMenuLifetimeContracts},
         {L"Message filters and child windows", WindowMessageFilters},
         {L"Posted messages, timers and quit order", QueueOrder},
         {L"Wait for queue input and guest handles", QueueWaits},
         {L"Registered keyboard shortcuts", HotKeys},
         {L"Modal dialog from PE resources", DialogResource}, {L"Property sheet assertions", Sheets},
         {L"Open-file picker", Picker}, {L"Paint assertions", PaintAssertions},
+        {L"Theme handle and text contracts", ThemeContracts},
+        {L"Image list bitmap contracts", ImageListContracts},
+        {L"Image list bitmap file loading", ImageListFileContracts},
         {L"Inputs and buttons", Inputs}, {L"Sliders, dates and specialized input", Ranges},
         {L"Toolbar, header and status bar", Commands}, {L"Virtual ListView (10,000 rows)", VirtualList}};
     Validation::Panel(instance, log, choices, ARRAYSIZE(choices)).Show(L"Win32 control and GDI gallery");

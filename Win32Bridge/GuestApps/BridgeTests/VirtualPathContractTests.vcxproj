@@ -17,6 +17,7 @@
   <PropertyGroup><IncludePath>$(ProjectDir)..\..;$(IncludePath)</IncludePath></PropertyGroup>
   <ItemDefinitionGroup>
     <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
       <WarningLevel>Level4</WarningLevel>
       <ConformanceMode>true</ConformanceMode>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
