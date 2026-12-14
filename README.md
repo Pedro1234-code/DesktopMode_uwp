@@ -69,7 +69,9 @@ Read more about in: https://github.com/Pedro1234-code/DesktopMode_uwp/blob/main/
 
 ## Discord
 
-Join our server: https://discord.gg/dEKYCqFXt
+Join Xbox Desktop Mode server: https://discord.gg/Zq2dmhvjz3
+
+Join Xbox Zone community server: https://discord.gg/JXCV48QTp
 
 ## Building
 
