@@ -4,7 +4,7 @@ Para usar o App Installer, o cliente da Microsoft Store direto do Desktop Mode, 
 
 Pra facilitar, eu fiz um pequeno app pra Android que só pede o IP do Xbox e a senha e configura tudo: 
 
-https://www.mediafire.com/file/ubr1tmlehj8523y/XboxSshCompanion.apk/file
+[Xbox SSH Companion](https://drive.google.com/file/d/1fgCRY0FkfAlMuFoWGI1a8c1TzdIya4a9/view?usp=sharing)
 
 Só precisa fazer isso denovo caso o console seja reiniciado.
 
@@ -14,7 +14,7 @@ Só precisa fazer isso denovo caso o console seja reiniciado.
 
 To use standalone Strawfox PWAs, Microsoft Store client, Appx Installer and Megler, you must enable these apps to reach Xbox Device Portal using another device.
 
-To simplify this process, I made this simple Android app called Xbox SSH Companion: https://www.mediafire.com/file/ubr1tmlehj8523y/XboxSshCompanion.apk/file
+To simplify this process, I made this simple Android app called Xbox SSH Companion: [Xbox SSH Companion](https://drive.google.com/file/d/1fgCRY0FkfAlMuFoWGI1a8c1TzdIya4a9/view?usp=sharing)
 
 It allows to easily connect your phone to the Xbox and enable what the apps need.
 
