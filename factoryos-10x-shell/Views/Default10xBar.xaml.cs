@@ -57,8 +57,36 @@ namespace factoryos_10x_shell.Views
 
         private void UpdateTrayDate()
         {
-            if (Windows11TrayDate.Visibility == Visibility.Visible)
-                Windows11TrayDate.Text = DateTime.Today.ToShortDateString();
+            if (Windows11Tray.Visibility != Visibility.Visible) return;
+            var now = DateTime.Now;
+            TrayTime.Text = now.ToString("HH:mm");
+            Windows11TrayDate.Text = now.ToShortDateString();
+            try
+            {
+                var culture = System.Globalization.CultureInfo.GetCultureInfo(Windows.Globalization.Language.CurrentInputMethodLanguageTag);
+                string language = culture.ThreeLetterISOLanguageName.ToUpperInvariant();
+                string layout = culture.ThreeLetterWindowsLanguageName.ToUpperInvariant();
+                TrayLanguage.Text = language == layout ? language : language + "\n" + layout;
+            }
+            catch { TrayLanguage.Text = System.Globalization.CultureInfo.CurrentCulture.ThreeLetterISOLanguageName.ToUpperInvariant(); }
+        }
+
+        private void TrayKeyboard_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                InputPane.GetForCurrentView().TryShow();
+            }
+            catch (Exception error)
+            {
+                Debug.WriteLine($"Could not open the system keyboard: {error.Message}");
+            }
+        }
+
+        private async void TrayLanguage_Click(object sender, RoutedEventArgs e)
+        {
+            try { await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:regionlanguage")); }
+            catch (Exception) { }
         }
 
         private void ApplyShellSkin()
@@ -71,20 +99,13 @@ namespace factoryos_10x_shell.Views
             var legacyVisibility = windows11 ? Visibility.Collapsed : Visibility.Visible;
             Windows10XTaskbarPlate.Visibility = legacyVisibility;
             Windows11StartButton.Visibility = visibility;
+            ResetStartVisual();
             Windows11TaskViewButton.Visibility = visibility;
-            ApplyTaskbarSearchMode();
-            Windows11TrayDate.Visibility = visibility;
+            ApplyTaskbarPreferences();
+            Windows11Tray.Visibility = visibility;
+            ActionCenterButton.Visibility = legacyVisibility;
             StartButton.Visibility = legacyVisibility;
             TaskViewButton.Visibility = legacyVisibility;
-            TrayLayout.Width = ActionCenterButton.Width = windows11 ? 96 : 75;
-            Windows11QuickSettingsButton.Visibility = visibility;
-            TrayStatusIcons.Visibility = windows11 ? Visibility.Collapsed : Visibility.Visible;
-            ApplyTaskbarButtonSkin(ActionCenterButton);
-            ApplyTaskbarButtonSkin(Windows11QuickSettingsButton);
-            TrayStatusIcons.Margin = windows11 ? new Thickness(3, 0, 0, 0) : new Thickness(0);
-            TrayStatusIcons.HorizontalAlignment = windows11 ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-            TrayStatusIcons.VerticalAlignment = windows11 ? VerticalAlignment.Center : VerticalAlignment.Stretch;
-            ClockText2.FontSize = windows11 ? 12 : 14;
             if (windows11)
             {
                 Windows11TaskbarPlate.BorderBrush = new SolidColorBrush(dark
@@ -106,8 +127,12 @@ namespace factoryos_10x_shell.Views
 
         private void ApplyTaskbarPreferences()
         {
-            TaskbarButtons.HorizontalAlignment = AppState.Instance.TaskbarAlignLeft
-                ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+            var state = AppState.Instance;
+            TaskbarButtons.HorizontalAlignment = state.TaskbarAlignLeft ? HorizontalAlignment.Left : HorizontalAlignment.Center;
+            // The Viewbox scales the 48-DIP Windows 11 bar to its selected pixel height.
+            double inset = state.TaskbarAlignLeft && state.UseWindows11Skin
+                ? 12 * 48 / state.TaskbarHeightInPixels : 0;
+            TaskbarButtons.Margin = new Thickness(inset, 0, 0, 0);
             ApplyTaskbarSearchMode();
         }
 
@@ -139,6 +164,7 @@ namespace factoryos_10x_shell.Views
         public Default10xBar()
         {
             this.InitializeComponent();
+            InitializeStartVisual();
             ApplyTaskbarPreferences();
             Loaded += (s, e) =>
             {
@@ -625,7 +651,12 @@ namespace factoryos_10x_shell.Views
             {
                 var flyout = new MenuFlyout();
                 var newWindowItem = new MenuFlyoutItem { Text = app.NewInstanceText };
-                newWindowItem.Click += (itemSender, itemArgs) => _windowManager.OpenNewWindow(app);
+                newWindowItem.Click += (itemSender, itemArgs) =>
+                {
+                    var executable = _windowManager.Windows.FirstOrDefault(window => window.App.Id == app.Id)?.WineExecutable;
+                    if (executable != null) _windowManager.OpenWithWine(executable);
+                    else _windowManager.OpenNewWindow(app);
+                };
                 flyout.Items.Add(newWindowItem);
 
                 if (app.IsPinned)

@@ -1,11 +1,18 @@
-"""Read PE64 imports and audit source registrations. Not a linker/runtime test."""
+"""Read PE32 or PE32+ imports and audit source registrations. Not a linker/runtime test."""
 import argparse,hashlib,json,re,struct
 from pathlib import Path
 
+def layout(data):
+    pe=struct.unpack_from('<I',data,60)[0];opt=pe+24
+    machine,magic=struct.unpack_from('<H',data,pe+4)[0],struct.unpack_from('<H',data,opt)[0]
+    if data[:2]!=b'MZ' or data[pe:pe+4]!=b'PE\0\0' or (machine,magic) not in ((0x14c,0x10b),(0x8664,0x20b)):
+        raise ValueError('Expected i386 PE32 or x64 PE32+')
+    return pe,opt,4 if magic==0x10b else 8
+
 def imports(path):
-    data=path.read_bytes(); pe=struct.unpack_from('<I',data,60)[0];opt=pe+24
-    if data[pe:pe+4]!=b'PE\0\0' or struct.unpack_from('<H',data,pe+4)[0]!=0x8664 or struct.unpack_from('<H',data,opt)[0]!=0x20b:
-        raise ValueError('Expected x64 PE32+')
+    data=path.read_bytes(); pe,opt,width=layout(data)
+    directories=opt+(96 if width==4 else 112)
+    count=struct.unpack_from('<I',data,directories-4)[0]
     sections=[]
     for i in range(struct.unpack_from('<H',data,pe+6)[0]):
         offset=opt+struct.unpack_from('<H',data,pe+20)[0]+40*i
@@ -15,10 +22,13 @@ def imports(path):
         for va,size,raw in sections:
             if va<=rva<va+size:return raw+rva-va
         return rva
-    def text(rva):return data[at(rva):].split(b'\0',1)[0].decode('ascii')
+    def text(rva):
+        start=at(rva)
+        return data[start:data.index(b'\0',start)].decode('ascii')
     result=[]
     for delay,index in [(False,1),(True,13)]:
-        rva,size=struct.unpack_from('<II',data,opt+112+index*8)
+        if index>=count:continue
+        rva,size=struct.unpack_from('<II',data,directories+index*8)
         if not rva:continue
         offset=at(rva)
         while True:
@@ -33,9 +43,9 @@ def imports(path):
                 lookup,name,iat=fields[0],fields[3],fields[4];lookup=lookup or iat
             i=0
             while True:
-                thunk=struct.unpack_from('<Q',data,at(lookup)+i*8)[0]
+                thunk=struct.unpack_from('<I' if width==4 else '<Q',data,at(lookup)+i*width)[0]
                 if not thunk:break
-                symbol='#'+str(thunk&65535) if thunk>>63 else text(thunk+2)
+                symbol='#'+str(thunk&65535) if thunk>>(8*width-1) else text(thunk+2)
                 result.append({'library':text(name),'name':symbol,'delay':delay});i+=1
     return result
 
@@ -64,9 +74,36 @@ def registered(text):
     insensitive=set(re.findall(r'_wcsicmp\(symbol\.name\.c_str\(\),\s*L"([^"]+)"',text))
     return names,{name.lower() for name in insensitive}
 
+def x86_inventory(root):
+    source=(root/'X86/GuestX86Imports.h').read_text(encoding='utf-8-sig')
+    generated=(root/'X86/GeneratedScalarAdapters.inl').read_text(encoding='utf-8-sig')
+    groups={key:set() for key in ('KERNEL','USER','GDI','CRT')}
+    for name,extra in re.findall(r'\{L"([^"]+)",\s*\d+([^}]*)\}',source):
+        key='CRT' if 'true' in extra else 'USER' if 'UserToken' in extra else 'GDI' if 'GdiToken' in extra else 'KERNEL'
+        groups[key].add(name)
+    for key,name in re.findall(r'^X86_(\w+)\(L"([^"]+)"',generated,re.M):
+        groups[key].add(name)
+    fields=source.split('CrtVariables[] = {',1)[1].split('};',1)[0]
+    groups['CRT'].update(re.findall(r'L"([^"]+)"',fields))
+    groups['CRT'].update(re.findall(r'X86_TEXT\(L"([^"]+)"',source))
+    groups['CRT'].update(re.findall(r'X86_IO\(L"([^"]+)"',source))
+    return {'kernel32.dll':groups['KERNEL'],'kernelbase.dll':groups['KERNEL'],
+            'user32.dll':groups['USER'],'gdi32.dll':groups['GDI'],
+            'msvcrt.dll':groups['CRT'] | {'_iob'},'ucrtbase.dll':groups['CRT']}
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('pe',type=Path);parser.add_argument('--output',type=Path);args=parser.parse_args()
     root=Path(__file__).resolve().parents[1]/'Bridge'
+    if layout(args.pe.read_bytes())[2]==4:
+        inventory=x86_inventory(root)
+        def covered(library,name):
+            host=canonical(library)
+            if '.' not in host:host+='.dll'
+            return name in inventory.get(host,())
+        return report_imports(args,covered,'i386')
+    return report_imports(args,x64_checker(root),'x64')
+
+def x64_checker(root):
     groups={
       'kernel32.dll':['Kernel32Shims.cpp','Kernel32CoreShims.inl','ExtendedKernelShims.inl','ConsoleShims.inl','PipeShims.inl','EnvironmentShims.inl'],
       'ntdll.dll':['Kernel32Shims.cpp','Kernel32CoreShims.inl','NativeGuestShims.inl'],
@@ -94,10 +131,16 @@ def main():
             return covered(library,name[3:],visited+(key,))
         target=redirects.get(key)
         return covered(*target,visited+(key,)) if target else False
+    return covered
+
+def report_imports(args,covered,arch):
     rows=imports(args.pe)
     for row in rows:row['source_registration_candidate']=covered(row['library'],row['name'])
     missing=[row for row in rows if not row['source_registration_candidate']]
     report={'pe':str(args.pe),'sha256':hashlib.sha256(args.pe.read_bytes()).hexdigest(),'verification':'Static source-registration audit only: no C++ build, address resolution or guest execution. Conditional DLL guards and native linking require runtime validation.','regular':sum(not row['delay'] for row in rows),'delay':sum(row['delay'] for row in rows),'uncovered':missing,'imports':rows}
+    report['architecture']=arch
+    if arch=='i386':
+        report['verification']='Static x86 function and data adapters only. Guest DLLs, CLR startup and runtime behavior are not evaluated.'
     if args.output:args.output.write_text(json.dumps(report,indent=2),encoding='utf-8')
     print(f"Static audit: {report['regular']} regular; {report['delay']} delay; {len(missing)} symbol names without source-registration candidates.")
     for row in missing:print(row['library']+'!'+row['name'])

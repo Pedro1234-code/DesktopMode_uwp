@@ -22,6 +22,7 @@
 #include "Bridge/FileStreams.h"
 #include "Bridge/WindowsCodecs.h"
 #include "Bridge/DirectX/GraphicsShims.h"
+#include "Bridge/DirectX/AudioShims.h"
 #if defined(WIN32BRIDGE_DIAGNOSTIC_STUBS) && defined(_M_X64)
 #include "Bridge/Generated/DiagnosticStubs/DiagnosticStubShards.h"
 #endif
@@ -1258,6 +1259,8 @@ static ImportResolution ResolveRuntimeImportDirect(const ImportedSymbol& symbol)
     if (codecsResolution.targetAddress != 0) return codecsResolution;
     const auto graphicsResolution = ResolveGraphicsImport(canonical);
     if (graphicsResolution.targetAddress != 0) return graphicsResolution;
+    const auto audioResolution = ResolveAudioImport(canonical);
+    if (audioResolution.targetAddress != 0) return audioResolution;
     const auto oleResolution = ResolveOleImport(canonical);
     if (oleResolution.targetAddress != 0) return oleResolution;
     const auto mprResolution = ResolveMprImport(canonical);

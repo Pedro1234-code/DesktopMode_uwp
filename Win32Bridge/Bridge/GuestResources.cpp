@@ -3,6 +3,7 @@
 
 #include "Bridge/GuestModule.h"
 #include "Bridge/PeMapper.h"
+#include "Bridge/PeImage.h"
 
 #include <limits>
 #include <utility>
@@ -279,18 +280,18 @@ namespace
             return GuestResourceStatus::InvalidImage;
         }
         const size_t ntOffset = static_cast<size_t>(dos->e_lfanew);
-        const IMAGE_NT_HEADERS64* nt = image.At<IMAGE_NT_HEADERS64>(ntOffset);
-        if (!nt || nt->Signature != IMAGE_NT_SIGNATURE ||
-            nt->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
-            nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
-            nt->FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER64) ||
-            nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_RESOURCE)
+        const auto signature = image.At<DWORD>(ntOffset);
+        const auto file = image.At<IMAGE_FILE_HEADER>(ntOffset + sizeof(DWORD));
+        PeOptionalFields header{};
+        if (!signature || *signature != IMAGE_NT_SIGNATURE || !file ||
+            !ReadPeOptionalFields(image.base, image.size, ntOffset + sizeof(DWORD) + sizeof(*file), *file, header) ||
+            header.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_RESOURCE)
         {
             return GuestResourceStatus::InvalidImage;
         }
 
         const IMAGE_DATA_DIRECTORY& entry =
-            nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_RESOURCE];
+            header.DataDirectory[IMAGE_DIRECTORY_ENTRY_RESOURCE];
         if (entry.VirtualAddress == 0 || entry.Size < sizeof(IMAGE_RESOURCE_DIRECTORY) ||
             !image.Contains(entry.VirtualAddress, entry.Size))
         {

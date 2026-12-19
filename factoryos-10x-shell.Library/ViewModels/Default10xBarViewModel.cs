@@ -112,6 +112,15 @@ namespace factoryos_10x_shell.Library.ViewModels
         private string batteryStatusCharacter;
 
         [ObservableProperty]
+        private string trayBatteryPercent;
+
+        [ObservableProperty]
+        private double trayBatteryWidth;
+
+        [ObservableProperty]
+        private Visibility trayCharging = Visibility.Collapsed;
+
+        [ObservableProperty]
         private Visibility battStatusVisibility;
 
         private void BatteryService_BatteryStatusChanged(object sender, EventArgs e)
@@ -140,6 +149,12 @@ namespace factoryos_10x_shell.Library.ViewModels
         {
             BatteryReport report = m_powerService.GetStatusReport();
             double battLevel = report.ChargePercentage;
+            if (double.IsNaN(battLevel)) battLevel = 0;
+            battLevel = Math.Max(0, Math.Min(100, battLevel));
+            BattStatusVisibility = report.PowerStatus == BatteryPowerStatus.NotInstalled ? Visibility.Collapsed : Visibility.Visible;
+            TrayBatteryPercent = Math.Round(battLevel) + "%";
+            TrayBatteryWidth = 14 * battLevel / 100;
+            TrayCharging = report.PowerStatus == BatteryPowerStatus.Charging ? Visibility.Visible : Visibility.Collapsed;
             BatteryPowerStatus status = report.PowerStatus;
             if (status == BatteryPowerStatus.Charging || status == BatteryPowerStatus.Idle)
             {

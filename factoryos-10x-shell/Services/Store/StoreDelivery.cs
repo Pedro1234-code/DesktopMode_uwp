@@ -42,7 +42,7 @@ namespace factoryos_10x_shell.Services.Store
             }
         }
 
-        private static async Task<List<DeliveryFile>> ResolveAsync(JObject package, CancellationToken token)
+        private static async Task<List<DeliveryFile>> ResolveAsync(JObject package, CancellationToken token, bool mainOnly)
         {
             var cookies = await RequestAsync("GetCookie", Endpoint, token);
             string cookie = Elements(cookies, "EncryptedData").First().Value;
@@ -66,6 +66,7 @@ namespace factoryos_10x_shell.Services.Store
             var main = files.FirstOrDefault(f => f.Moniker == (string)package["PackageFullName"]);
             if (main == null) throw new InvalidDataException("The Store has no downloadable package for this version.");
             var selected = new List<DeliveryFile> { main };
+            if (mainOnly) return selected;
             string arch = Windows.ApplicationModel.Package.Current.Id.Architecture.ToString();
             foreach (var dep in package["FrameworkDependencies"]?.Children() ?? Enumerable.Empty<JToken>())
             {
@@ -132,10 +133,10 @@ namespace factoryos_10x_shell.Services.Store
         }
 
         internal static async Task<string> InstallAsync(JObject package, string user, string password, bool trustLocal, bool repackAndSign,
-            IProgress<string> progress, Action beginDeployment, CancellationToken token)
+            IProgress<string> progress, Action beginDeployment, CancellationToken token, Func<byte[], Task> createWebApp = null)
         {
             progress.Report("Resolving packages…");
-            var files = await Task.Run(() => ResolveAsync(package, token), token);
+            var files = await Task.Run(() => ResolveAsync(package, token, createWebApp != null), token);
             long total = files.Sum(file => (long)file.File.Attribute("Size"));
             token.ThrowIfCancellationRequested();
             var folder = await ApplicationData.Current.TemporaryFolder.CreateFolderAsync("StoreDownload", CreationCollisionOption.GenerateUniqueName);
@@ -148,8 +149,17 @@ namespace factoryos_10x_shell.Services.Store
                     downloaded.Add(await DownloadAsync(file, folder, completed, total, progress, token));
                     completed += (long)file.File.Attribute("Size");
                 }
-                var preview = await AppPackageService.ReadAsync(downloaded[0]);
+                var preview = await AppPackageService.ReadAsync(downloaded[0], iconOnly: createWebApp != null);
                 token.ThrowIfCancellationRequested();
+                if (createWebApp != null)
+                {
+                    var logo = preview.Logo;
+                    if (logo == null || !logo.Take(8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
+                        throw new InvalidDataException("The package has no usable PNG app icon.");
+                    beginDeployment();
+                    await createWebApp(logo);
+                    return "Installed as a Strawfox windowed web app.";
+                }
                 beginDeployment();
                 return await AppPackageService.InstallAsync(downloaded[0], downloaded.Skip(1).ToArray(), user, password,
                     trustLocal, progress, identityName: preview.IdentityName, applicationId: preview.ApplicationId,

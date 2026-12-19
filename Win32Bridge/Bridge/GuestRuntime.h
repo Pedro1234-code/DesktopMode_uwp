@@ -20,6 +20,7 @@ namespace Win32Bridge
 namespace Bridge
 {
     struct GuestToolhelpSnapshot;
+    namespace I386 { class Modules; }
     namespace MiniGdi { class Surface; }
     class GuestWindowManager;
     class GuestModuleLoader;
@@ -97,10 +98,11 @@ namespace Bridge
             LPVOID parameter,
             DWORD creationFlags,
             LPDWORD threadId,
-            DWORD* win32Error, bool inheritHandle = false, DWORD handleAccess = THREAD_ALL_ACCESS);
+            DWORD* win32Error, bool inheritHandle = false, DWORD handleAccess = THREAD_ALL_ACCESS,
+            std::shared_ptr<void> callbackLifetime = {});
 
-        const BYTE* ImageBase() const { return m_runtime.Base(); }
-        size_t ImageSize() const { return m_runtime.Size(); }
+        const BYTE* ImageBase() const { return m_metadata.machine == IMAGE_FILE_MACHINE_I386 ? m_mapped.bytes.data() : m_runtime.Base(); }
+        size_t ImageSize() const { return m_metadata.machine == IMAGE_FILE_MACHINE_I386 ? m_mapped.bytes.size() : m_runtime.Size(); }
         const PeImageInfo& Metadata() const { return m_metadata; }
         bool CaptureToolhelpModules(GuestToolhelpSnapshot& snapshot, DWORD processId, bool nativeModules) const;
         const BindingReport& Bindings() const { return m_bindings; }
@@ -112,6 +114,7 @@ namespace Bridge
 
         PeImageInfo m_metadata;
         MappedPeImage m_mapped;
+        std::shared_ptr<I386::Modules> m_x86Modules;
         MappedPeImage m_resourceSatellite;
         RuntimeImage m_runtime;
         BindingReport m_bindings;
@@ -145,6 +148,7 @@ namespace Bridge
         std::mutex m_threadLock;
         std::condition_variable m_threadsChanged;
         std::unordered_set<DWORD> m_workerThreads;
+        size_t m_callbackWorkers = 0;
         DWORD m_runningMainThreadId = 0;
         DWORD m_lastWorkerExitCode = 0;
         DWORD m_processExitCode = 0;

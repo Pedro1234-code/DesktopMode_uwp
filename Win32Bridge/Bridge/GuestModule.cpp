@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Bridge/CRT/CrtExceptions.h"
 #include "Bridge/GuestModule.h"
+#include "Bridge/DirectX/AudioShims.h"
 
 #include "Bridge/ApiSet.h"
 #include "Bridge/ActivationContext.h"
@@ -846,6 +847,12 @@ bool GuestModuleLoader::LoadLibrary(
             std::to_wstring(static_cast<unsigned int>(candidate->metadata.machine)) +
             L"; Win32 error " +
             std::to_wstring(static_cast<unsigned long>(ERROR_BAD_EXE_FORMAT)) + L").");
+        return false;
+    }
+    if (!resourceOnly && candidate->metadata.machine != IMAGE_FILE_MACHINE_AMD64)
+    {
+        SetWin32Error(win32Error, ERROR_BAD_EXE_FORMAT);
+        RuntimeDiagnostics::Record(L"DLL FAILED: cannot load x86 code into an x64 guest: " + canonicalName);
         return false;
     }
     if (isOverrideImage && !(candidate->metadata.characteristics & IMAGE_FILE_DLL))
@@ -1747,6 +1754,7 @@ void GuestModuleLoader::ReleaseThreadTls()
 
 void GuestModuleLoader::ReleaseAll()
 {
+    StopGuestAudio(this);
     const bool currentProcess = CurrentGuestModuleLoader() == this;
     if (currentProcess) EndGuestComApartment();
     if (currentProcess) ReleaseGuestComInitializeSpies();
@@ -1784,6 +1792,15 @@ void GuestModuleLoader::ReleaseAll()
             }
             if (currentProcess) RestoreGuestComErrorInfo();
             if (currentProcess) ReleaseGuestComInitializeSpies();
+        }
+    }
+    // Native effect destruction can still call into guest code. Keep all
+    // images mapped until the last engine has been released.
+    ReleaseGuestAudio(this);
+    for (const auto& module : modules)
+    {
+        if (module)
+        {
             module->runtime.Release();
             if (module->activationContext)
             {

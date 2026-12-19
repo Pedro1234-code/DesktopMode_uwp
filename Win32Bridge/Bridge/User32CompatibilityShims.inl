@@ -468,7 +468,7 @@ LRESULT WINAPI BridgeCallWindowProcA(GuestAbi::WndProc procedure, HWND window, U
 BOOL WINAPI BridgeIsDialogMessageA(HWND dialog, const GuestAbi::Message* message)
 {
     GuestAbi::Message copy{};
-    if (!ReadGuestMessageValue(message, &copy)) return FALSE;
+    if (!message || !CopyUser32Value(message, &copy)) return FALSE;
     copy.wParam = DecodeAnsiMessageParameter(copy.message, copy.wParam);
     return BridgeIsDialogMessageW(dialog, &copy);
 }

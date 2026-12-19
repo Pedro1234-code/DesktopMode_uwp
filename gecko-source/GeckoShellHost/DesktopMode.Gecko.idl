@@ -21,6 +21,8 @@ namespace DesktopMode.Gecko
         Boolean ContextAction(String action);
         void RequestClose();
         void Close();
+        Boolean LaunchWineExecutable(String path);
+        UInt64 BitmapFrameSerial{ get; };
     }
 
     runtimeclass GeckoHost

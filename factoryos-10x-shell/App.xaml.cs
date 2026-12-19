@@ -49,6 +49,7 @@ namespace factoryos_10x_shell
     sealed partial class App : Application
     {
         public static MediaPlayer MediaPlayer;
+        internal static bool PlayBootSound { get; private set; }
         private bool m_protocolInstallOpen;
         private int m_fallbackErrorQueued;
 
@@ -76,6 +77,8 @@ namespace factoryos_10x_shell
                 AppState.Instance.IsBgChangeButtonVisible = (bool)Windows.Storage.ApplicationData.Current.LocalSettings.Values["IsBgChangeButtonVisible"];
             }
 
+            // Capture this before OOBE can mark setup complete and load the desktop.
+            PlayBootSound = OobePage.Completed;
             MediaPlayer = BackgroundMediaPlayer.Current;
 
         }
@@ -132,15 +135,51 @@ namespace factoryos_10x_shell
             // render or interact with the Shell itself.
             if (e.PrelaunchActivated == false)
             {
-                if (rootFrame.Content == null)
-                {
-                    rootFrame.Navigate(typeof(MainPage), e.Arguments);
-                }
+                OpenStartupPage(rootFrame, e.Arguments);
                 Window.Current.Activate();
             }
 
             ApplicationView.PreferredLaunchWindowingMode = ApplicationViewWindowingMode.Maximized;
             _ = InitializeStartupServicesAsync();
+        }
+
+        private static void OpenStartupPage(Frame frame, string arguments)
+        {
+            if (frame.Content != null) return;
+            if (LocalProfile.Exists)
+            {
+                frame.Navigate(typeof(LoginPage), arguments);
+                return;
+            }
+            if (!OobePage.Completed)
+            {
+                try { if (frame.Navigate(typeof(OobePage), arguments)) return; }
+                catch (Exception error) { ShellDiagnostics.RecordException("OOBE activation", error); }
+            }
+            frame.Navigate(typeof(MainPage), arguments);
+        }
+
+        private async Task<bool> AwaitDesktopAsync(Frame frame)
+        {
+            if (frame.Content == null)
+            {
+                OpenStartupPage(frame, null);
+                _ = InitializeStartupServicesAsync();
+            }
+            Window.Current.Activate();
+            if (frame.Content is MainPage desktop)
+            {
+                await desktop.WaitForUnlockAsync();
+                return frame.Content == desktop;
+            }
+            if (!(frame.Content is LoginPage) && !(frame.Content is OobePage)) return false;
+
+            var opened = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Windows.UI.Xaml.Navigation.NavigatedEventHandler onNavigated =
+                (sender, args) => opened.TrySetResult(args.Content is MainPage);
+            frame.Navigated += onNavigated;
+            try { return await opened.Task; }
+            finally { frame.Navigated -= onNavigated; }
         }
 
         private async Task InitializeStartupServicesAsync()
@@ -237,6 +276,11 @@ namespace factoryos_10x_shell
         }
 
 
+        protected override void OnFileActivated(FileActivatedEventArgs args)
+        {
+            OnActivated(args);
+        }
+
         protected override async void OnActivated(IActivatedEventArgs args)
         {
             if (args.Kind == ActivationKind.File)
@@ -254,8 +298,7 @@ namespace factoryos_10x_shell
                     rootFrame.NavigationFailed += OnNavigationFailed;
                     Window.Current.Content = rootFrame;
                 }
-                if (rootFrame.Content == null)
-                    rootFrame.Navigate(typeof(MainPage));
+                if (!await AwaitDesktopAsync(rootFrame)) return;
 
                 FileActivatedEventArgs fileArgs = (FileActivatedEventArgs)args;
                 StorageFile pdf = fileArgs.Files.OfType<StorageFile>()
@@ -342,12 +385,7 @@ namespace factoryos_10x_shell
                     frame.NavigationFailed += OnNavigationFailed;
                     Window.Current.Content = frame;
                 }
-                if (frame.Content == null)
-                {
-                    frame.Navigate(typeof(MainPage));
-                    _ = InitializeStartupServicesAsync();
-                }
-                Window.Current.Activate();
+                if (!await AwaitDesktopAsync(frame)) return;
 
                 string name = site.IdnHost;
                 if (name.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
@@ -460,7 +498,13 @@ namespace factoryos_10x_shell
 
         void OnNavigationFailed(object sender, NavigationFailedEventArgs e)
         {
-            throw new Exception("Failed to load Page " + e.SourcePageType.FullName);
+            if (e.SourcePageType == typeof(OobePage))
+            {
+                e.Handled = true;
+                ShellDiagnostics.RecordException("OOBE navigation", e.Exception);
+                return;
+            }
+            throw new Exception("Failed to load Page " + e.SourcePageType.FullName, e.Exception);
         }
 
         private async void OnSuspending(object sender, SuspendingEventArgs e)

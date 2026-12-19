@@ -86,8 +86,9 @@ namespace factoryos_10x_shell.Services.Helpers
             {
                 var value = ApplicationData.Current.LocalSettings.Values["TaskbarSize"] as int?;
                 return value == (int)TaskbarSizeMode.Small ? TaskbarSizeMode.Small
+                    : value == (int)TaskbarSizeMode.Medium ? TaskbarSizeMode.Medium
                     : value == (int)TaskbarSizeMode.Big ? TaskbarSizeMode.Big
-                    : TaskbarSizeMode.Medium;
+                    : UseWindows11Skin ? TaskbarSizeMode.Medium : TaskbarSizeMode.Big;
             }
             set
             {
@@ -97,8 +98,18 @@ namespace factoryos_10x_shell.Services.Helpers
             }
         }
 
-        internal double TaskbarHeightInPixels => TaskbarSize == TaskbarSizeMode.Small ? 45
-            : TaskbarSize == TaskbarSizeMode.Big ? 69 : 57;
+        internal double TaskbarHeightInPixels
+        {
+            get
+            {
+                var size = TaskbarSize;
+                if (!UseWindows11Skin)
+                    return size == TaskbarSizeMode.Small ? 45 : size == TaskbarSizeMode.Big ? 69 : 57;
+
+                double scale = size == TaskbarSizeMode.Small ? 1 : size == TaskbarSizeMode.Big ? 1.5 : 1.25;
+                return 48 * scale;
+            }
+        }
 
         internal TaskbarSearchMode Windows11TaskbarSearchMode
         {

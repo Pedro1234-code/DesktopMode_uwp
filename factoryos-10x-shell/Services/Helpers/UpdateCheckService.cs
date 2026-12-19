@@ -1,3 +1,4 @@
+using factoryos_10x_shell.Controls;
 using System;
 using System.Globalization;
 using System.Net.Http;
@@ -109,15 +110,9 @@ namespace factoryos_10x_shell.Services.Helpers
                     Spacing = 16,
                     Children =
                     {
-                        new Image
-                        {
-                            Source = new Windows.UI.Xaml.Media.Imaging.BitmapImage(
-                                new Uri("ms-appx:///Assets/UpdateReleasesQr.png")),
-                            Width = 240,
-                            Height = 240,
-                            Stretch = Windows.UI.Xaml.Media.Stretch.Uniform,
-                            HorizontalAlignment = Windows.UI.Xaml.HorizontalAlignment.Center
-                        },
+                        QrCodeImage.Create(
+                            "https://github.com/Pedro1234-code/DesktopMode_uwp/releases/latest",
+                            "Desktop Mode latest release"),
                         new TextBlock
                         {
                             Text = "Scan this QR from your phone or PC or open Desktop Mode releases page on your browser to download the update",

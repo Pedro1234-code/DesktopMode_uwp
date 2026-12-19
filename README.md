@@ -51,6 +51,8 @@ Desktop Mode includes an highly experimental bridge for loading Win32 PEs in .ex
 
 [Win32Bridge Documentation](Win32Bridge/BRIDGE.md)
 
+[Win32Bridge credits and technical references](Win32Bridge/BRIDGE.md#credits-and-technical-references)
+
 [Win32Bridge Compatibility Map](Win32Bridge/BRIDGE.md#compatibility-map)
 
 ### Win32 export map

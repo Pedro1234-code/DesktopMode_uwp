@@ -4,8 +4,10 @@ using System.ComponentModel;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using factoryos_10x_shell.Library.Services.WebApps;
 using factoryos_10x_shell.Services.Files;
 using factoryos_10x_shell.Services.Win32;
+using Microsoft.Extensions.DependencyInjection;
 using Windows.Storage;
 using Windows.Storage.AccessCache;
 using Windows.Storage.FileProperties;
@@ -497,6 +499,12 @@ namespace factoryos_10x_shell.Controls
                 var selection = list.SelectedItems.OfType<FileEntry>().ToList();
                 if (!selection.Contains(entry)) selection = new List<FileEntry> { entry };
                 if (flyout != null) SetMenuSelection(flyout.Items, new MenuSelection(entry, selection));
+                var wineAction = flyout?.Items.OfType<MenuFlyoutItem>()
+                    .FirstOrDefault(item => item.Name == "OpenWithWineItem");
+                if (wineAction != null)
+                    wineAction.Visibility = string.Equals(entry.Extension, ".exe", StringComparison.OrdinalIgnoreCase)
+                        ? Visibility.Visible
+                        : Visibility.Collapsed;
                 MenuFlyoutSubItem archiveMenu = flyout?.Items
                     .OfType<MenuFlyoutSubItem>()
                     .FirstOrDefault(item => string.Equals(item.Tag as string, "ArchiveActions", StringComparison.Ordinal));
@@ -998,6 +1006,25 @@ namespace factoryos_10x_shell.Controls
             }
         }
 
+        private async void OpenWithWine_Click(object sender, RoutedEventArgs e)
+        {
+            var entry = GetEntry(sender);
+            if (!string.Equals(entry?.Extension, ".exe", StringComparison.OrdinalIgnoreCase)) return;
+
+            try
+            {
+                if (await entry.ResolveAsync() is StorageFile executable)
+                    App.ServiceProvider.GetRequiredService<IWindowManagerService>().OpenWithWine(executable);
+                else
+                    await ShowOperationErrorAsync("This executable is no longer available.");
+            }
+            catch (Exception error)
+            {
+                ShellDiagnostics.RecordException("Opening executable with Wine", error);
+                await ShowOperationErrorAsync("Files could not open this executable with Wine.");
+            }
+        }
+
         internal async Task OpenDesktopFolderAsync(StorageFolder folder = null)
         {
             int request = ++m_navigationRequestRevision;
@@ -1037,7 +1064,12 @@ namespace factoryos_10x_shell.Controls
             else if (ArchiveService.IsArchive(file))
                 await OpenArchivePreviewAsync(file);
             else if (!await Launcher.LaunchFileAsync(file))
+            {
                 await ShowOperationErrorAsync("No app could open this file.");
+                return;
+            }
+            if (!DesktopItems.IsShortcut(file))
+                factoryos_10x_shell.Views.StartMenu.RememberFile(file);
         }
 
         private async void Back_Click(object sender, RoutedEventArgs e)

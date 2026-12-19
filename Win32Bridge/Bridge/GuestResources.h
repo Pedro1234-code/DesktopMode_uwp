@@ -46,7 +46,7 @@ namespace Bridge
         size_t size = 0;
     };
 
-    // Reads from a mapped AMD64 image. With requireExactLanguage == false the
+    // Reads from a mapped PE32 or PE32+ image. With requireExactLanguage == false the
     // first numeric language entry is selected deterministically. A resource-
     // only MUI satellite can be attached to GuestResourceScope and is queried
     // when the primary executable does not contain the requested resource.
@@ -58,7 +58,7 @@ namespace Bridge
         bool requireExactLanguage,
         GuestResourceData* resource);
 
-    // Materializes an x64 PE file and copies one resource out of its virtual
+    // Materializes a PE file and copies one resource out of its virtual
     // image. This keeps pointers from temporary mapped storage from escaping.
     GuestResourceStatus CopyGuestFileResource(
         const BYTE* fileBytes,

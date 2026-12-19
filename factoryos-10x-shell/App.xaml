@@ -26,10 +26,10 @@
                     <SolidColorBrush x:Key="Windows11TaskbarPressedStroke" Color="
                     #0AFFFFFF
                     " />
-                    <AcrylicBrush x:Key="Windows11StartAcrylic" BackgroundSource="Backdrop"
-                                  TintColor="#FF2B2B2B" TintOpacity="0.15" TintLuminosityOpacity="0.91" FallbackColor="#FF2C2C2C" />
+                    <!-- Explicit luminosity for the UWP backdrop, calibrated against the dark Start reference. -->
+                    <AcrylicBrush x:Key="Windows11StartAcrylic" TintColor="#FF202020" TintOpacity="0.5" TintLuminosityOpacity="0.96" FallbackColor="#FF1C1C1C" BackgroundSource="Backdrop" />
                     <AcrylicBrush x:Key="Windows11TaskbarAcrylic" BackgroundSource="Backdrop"
-                                  TintColor="#FF202020" TintOpacity="0.05" TintLuminosityOpacity="0.84" FallbackColor="#FF202020" />
+                                  TintColor="#FF202020" TintOpacity="0.64" TintLuminosityOpacity="0.92" FallbackColor="#FF202020" />
                     <BitmapImage x:Key="Windows11StartGlyph" UriSource="ms-appx:///Assets/Windows11/start_darktheme.ico" />
                     <BitmapImage x:Key="Windows11TaskViewGlyph" UriSource="ms-appx:///Assets/Windows11/taskview_darktheme.ico" />
                     <BitmapImage x:Key="Windows11TaskbarSearchGlyph" UriSource="ms-appx:///Assets/Windows11/whitesearch_fordarktheme.png" />
@@ -63,10 +63,9 @@
                     <SolidColorBrush x:Key="Windows11TaskbarPressedStroke" Color="
                     #0AFFFFFF
                     " />
-                    <AcrylicBrush x:Key="Windows11StartAcrylic" BackgroundSource="Backdrop"
-                                  TintColor="#FF2B2B2B" TintOpacity="0.15" TintLuminosityOpacity="0.91" FallbackColor="#FF2C2C2C" />
+                    <AcrylicBrush x:Key="Windows11StartAcrylic" TintColor="#FF202020" TintOpacity="0.5" TintLuminosityOpacity="0.96" FallbackColor="#FF1C1C1C" BackgroundSource="Backdrop" />
                     <AcrylicBrush x:Key="Windows11TaskbarAcrylic" BackgroundSource="Backdrop"
-                                  TintColor="#FF202020" TintOpacity="0.05" TintLuminosityOpacity="0.84" FallbackColor="#FF202020" />
+                                  TintColor="#FF202020" TintOpacity="0.64" TintLuminosityOpacity="0.92" FallbackColor="#FF202020" />
                     <BitmapImage x:Key="Windows11StartGlyph" UriSource="ms-appx:///Assets/Windows11/start_darktheme.ico" />
                     <BitmapImage x:Key="Windows11TaskViewGlyph" UriSource="ms-appx:///Assets/Windows11/taskview_darktheme.ico" />
                     <BitmapImage x:Key="Windows11TaskbarSearchGlyph" UriSource="ms-appx:///Assets/Windows11/whitesearch_fordarktheme.png" />
@@ -100,10 +99,9 @@
                     <SolidColorBrush x:Key="Windows11TaskbarPressedStroke" Color="
                     #05000000
                     " />
-                    <AcrylicBrush x:Key="Windows11StartAcrylic" BackgroundSource="Backdrop"
-                                  TintColor="#FFF3F3F3" TintOpacity="0" TintLuminosityOpacity="0.86" FallbackColor="#FFF3F3F3" />
+                    <AcrylicBrush x:Key="Windows11StartAcrylic" TintColor="#FFF3F3F3" TintOpacity="0" FallbackColor="#FFEEEEEE" BackgroundSource="Backdrop" />
                     <AcrylicBrush x:Key="Windows11TaskbarAcrylic" BackgroundSource="Backdrop"
-                                  TintColor="#FFF3F3F3" TintOpacity="0.15" TintLuminosityOpacity="0.79" FallbackColor="#FFEDEFF4" />
+                                  TintColor="#FFF3F3F3" TintOpacity="0.55" TintLuminosityOpacity="0.88" FallbackColor="#FFEDEFF4" />
                     <BitmapImage x:Key="Windows11StartGlyph" UriSource="ms-appx:///Assets/Windows11/start_whitetheme.ico" />
                     <BitmapImage x:Key="Windows11TaskViewGlyph" UriSource="ms-appx:///Assets/Windows11/taskview_whitetheme.ico" />
                     <BitmapImage x:Key="Windows11TaskbarSearchGlyph" UriSource="ms-appx:///Assets/Windows11/darksearch_forwhitetheme.png" />

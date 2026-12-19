@@ -1833,9 +1833,9 @@ LONG NTAPI GuestNtNotifyChangeMultipleKeys(HANDLE handle, ULONG count, const Gue
     constexpr ULONG changes = REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_ATTRIBUTES |
         REG_NOTIFY_CHANGE_LAST_SET | REG_NOTIFY_CHANGE_SECURITY;
     constexpr ULONG threadAgnostic = 0x10000000u;
-    constexpr LONG pending = 0x103;
-    constexpr LONG notifyCleanup = 0x10b;
-    constexpr LONG notifyEnumDir = 0x10c;
+    static constexpr LONG pending = 0x103;
+    static constexpr LONG notifyCleanup = 0x10b;
+    static constexpr LONG notifyEnumDir = 0x10c;
     const bool independent = (filter & threadAgnostic) != 0;
     if (count > 1 || (count && !secondary) || (filter & ~(changes | threadAgnostic)) ||
         (independent && (!asynchronous || !event || apc)))

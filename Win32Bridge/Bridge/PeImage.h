@@ -9,6 +9,20 @@ namespace Win32Bridge
 {
 namespace Bridge
 {
+    // Fields shared by the file inspector, materializer and resource reader.
+    // Never overlay a PE32 optional header with the host's PE32+ layout.
+    struct PeOptionalFields
+    {
+        WORD Magic = 0, Subsystem = 0;
+        DWORD SizeOfImage = 0, SizeOfHeaders = 0, AddressOfEntryPoint = 0;
+        DWORD SectionAlignment = 0, FileAlignment = 0, NumberOfRvaAndSizes = 0;
+        ULONGLONG ImageBase = 0;
+        IMAGE_DATA_DIRECTORY DataDirectory[IMAGE_NUMBEROF_DIRECTORY_ENTRIES]{};
+    };
+
+    bool ReadPeOptionalFields(const BYTE* bytes, size_t size, size_t offset,
+        const IMAGE_FILE_HEADER& file, PeOptionalFields& result);
+
     struct ImportedSymbol
     {
         std::wstring library;
@@ -37,6 +51,7 @@ namespace Bridge
         WORD characteristics = 0;
         WORD subsystem = 0;
         DWORD entryPointRva = 0;
+        IMAGE_DATA_DIRECTORY tlsDirectory{};
         std::vector<ImportedSymbol> imports;
         std::vector<ExportedSymbol> exports;
     };

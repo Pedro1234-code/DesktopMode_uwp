@@ -1,6 +1,7 @@
 #include "Bridge\\PeMapper.h"
 
 #include <algorithm>
+#include "Bridge/PeImage.h"
 #include <cstring>
 #include <new>
 
@@ -37,7 +38,7 @@ namespace
         const BYTE* bytes,
         size_t size,
         IMAGE_FILE_HEADER* fileHeader,
-        IMAGE_OPTIONAL_HEADER64* optionalHeader,
+        PeOptionalFields* optionalHeader,
         size_t* sectionOffset,
         std::wstring* error)
     {
@@ -58,13 +59,9 @@ namespace
         }
 
         const size_t optionalOffset = ntOffset + sizeof(signature) + sizeof(*fileHeader);
-        WORD magic = 0;
-        if (!Read(bytes, size, optionalOffset, &magic) || magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
-            fileHeader->Machine != IMAGE_FILE_MACHINE_AMD64 ||
-            fileHeader->SizeOfOptionalHeader < sizeof(*optionalHeader) ||
-            !Read(bytes, size, optionalOffset, optionalHeader))
+        if (!ReadPeOptionalFields(bytes, size, optionalOffset, *fileHeader, *optionalHeader))
         {
-            SetError(error, L"The image is not a complete x64 PE32+ executable.");
+            SetError(error, L"Invalid PE32 or PE32+ optional header.");
             return false;
         }
 
@@ -84,7 +81,7 @@ bool PeMapper::Materialize(const BYTE* fileBytes, size_t fileSize, MappedPeImage
 
     *image = MappedPeImage{};
     IMAGE_FILE_HEADER fileHeader{};
-    IMAGE_OPTIONAL_HEADER64 optionalHeader{};
+    PeOptionalFields optionalHeader{};
     size_t sectionOffset = 0;
     if (!ReadOptionalHeader(fileBytes, fileSize, &fileHeader, &optionalHeader, &sectionOffset, error))
     {
@@ -187,13 +184,19 @@ bool PeMapper::ApplyBaseRelocations(MappedPeImage* image, ULONGLONG actualImageB
     }
 
     IMAGE_FILE_HEADER fileHeader{};
-    IMAGE_OPTIONAL_HEADER64 optionalHeader{};
+    PeOptionalFields optionalHeader{};
     size_t sectionOffset = 0;
     if (!ReadOptionalHeader(image->bytes.data(), image->bytes.size(), &fileHeader, &optionalHeader, &sectionOffset, error))
     {
         return false;
     }
 
+    const bool pe32 = fileHeader.Machine == IMAGE_FILE_MACHINE_I386;
+    if (pe32 && (actualImageBase > MAXDWORD || image->bytes.size() > 0x100000000ull - actualImageBase))
+    {
+        SetError(error, L"PE32 image exceeds the 32-bit guest address space.");
+        return false;
+    }
     if (actualImageBase == image->preferredImageBase)
         return true;
 
@@ -258,7 +261,15 @@ bool PeMapper::ApplyBaseRelocations(MappedPeImage* image, ULONGLONG actualImageB
                 return false;
             }
             const size_t target = static_cast<size_t>(target64);
-            if (type != IMAGE_REL_BASED_DIR64 || !Contains(image->bytes.size(), target, sizeof(ULONGLONG)))
+            if (pe32 && type == IMAGE_REL_BASED_HIGHLOW && Contains(image->bytes.size(), target, sizeof(DWORD)))
+            {
+                DWORD value = 0;
+                Read(image->bytes.data(), image->bytes.size(), target, &value);
+                value += static_cast<DWORD>(delta);
+                memcpy(image->bytes.data() + target, &value, sizeof(value));
+                continue;
+            }
+            if (pe32 || type != IMAGE_REL_BASED_DIR64 || !Contains(image->bytes.size(), target, sizeof(ULONGLONG)))
             {
                 SetError(error, L"The image contains an unsupported or out-of-bounds relocation.");
                 return false;

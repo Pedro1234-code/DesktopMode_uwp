@@ -1,0 +1,5 @@
+LIBRARY X86Dependency
+EXPORTS
+    ProbeIdentity @76
+    ProbeNumber @77 NONAME
+    ProbeProcess=KERNEL32.GetCurrentProcessId

@@ -6,6 +6,10 @@ from pathlib import Path
 # + implementation present, ~ partial or host-dependent, - planned/deferred.
 AREAS = [
     ("PE loader", ["+ PE32+ mapping and relocations", "+ IAT, delay imports and forwarders",
+                   "~ PE32 i386 reader, HIGHLOW and experimental CPU backend",
+                   "~ x86 main-thread TLS, process callbacks and dynamic slots",
+                   "~ x86 process heap and cdecl CRT memory and string calls",
+                   "- x86 guest DLLs and worker thread lifecycle",
                    "+ TLS and DLL lifecycle", "+ x64 unwind registration",
                    "+ In-memory loading from authorized folders and removable media",
                    "+ Per-process DLL search flags and explicit search directories", "~ DLL search parity"]),
@@ -47,7 +51,7 @@ AREAS = [
 EXTRA = {
     "PE loader": ["+ Section protections", "+ Ordinal exports", "+ API-set aliases",
                   "~ Failed load rollback and unload ordering", "~ Cross-module exception unwinding",
-                  "- Managed PE and CLR hosting", "- x86/WOW64 guest execution (needs JIT)"],
+                  "- Managed PE and CLR hosting", "~ Experimental x86 console execution via decoded blocks"],
     "Kernel32": ["+ File mappings and directory notifications", "+ Guest environment and current directory",
                  "+ Process-local section handles, shared views and section handle inheritance",
                  "+ Selective handle inheritance through STARTUPINFOEX",
@@ -122,7 +126,7 @@ AREAS.extend([
     ("Legacy graphics", ["- DirectDraw surfaces and blits", "- Direct3D 8/9 presentation",
                          "- OpenGL/WGL contexts and pixel formats", "- Vulkan loader and presentation interop"]),
     ("Audio", ["- MMDevice and WASAPI streams", "- WinMM wave and MIDI APIs",
-               "- XAudio2 engines and voices", "- DirectSound buffers and capture"]),
+               "~ XAudio2 2.8/2.9 host engines, voices and effects", "- DirectSound buffers and capture"]),
     ("Media", ["- Media Foundation source readers and sinks", "- DirectShow filter graphs",
                "- Audio/video decoding and presentation", "- Capture devices and streaming"]),
     ("Crypto / Trust", ["+ Native random generation path", "~ BCrypt and legacy provider coverage",

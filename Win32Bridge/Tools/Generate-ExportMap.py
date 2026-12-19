@@ -107,7 +107,7 @@ def extract_bindings(include_generated=True):
     branches("CryptoShims.cpp", "ResolveCryptoImport", {"bcrypt.dll", "advapi32.dll", "imm32.dll", "crypt32.dll"})
     branches("Win32Shims.cpp", "ResolveAuxiliaryImport", {"winmm.dll", "winspool.drv", "shlwapi.dll", "dwmapi.dll",
              "sensapi.dll", "dbghelp.dll", "wintrust.dll", "wininet.dll"}, "#include")
-    branches("DirectX/GraphicsShims.cpp", "ResolveGraphicsImport", {"dxgi.dll", "d3d11.dll", "d3dcompiler_47.dll"})
+    branches("DirectX/GraphicsShims.cpp", "ResolveGraphicsImport", {"dxgi.dll", "d3d11.dll", "d3dcompiler_47.dll", "d2d1.dll", "dwrite.dll"})
     scan("user32.dll", resolver("Win32Shims.cpp", "ResolveRuntimeImportDirect").split("ImportResolution ResolveRuntimeImport(", 1)[0].replace("canonical.name", "symbol.name"))
     for name in ("CallWindowProcA", "CallWindowProcW", "GetGUIThreadInfo", "SetCaretBlinkTime"):
         add("user32.dll", name, "limited", insensitive=True)
@@ -135,7 +135,7 @@ def extract_bindings(include_generated=True):
                  "GetVolumePathNamesForVolumeNameA", "GetVolumePathNamesForVolumeNameW",
                  "FindFirstChangeNotificationA"):
         add("kernel32.dll kernelbase.dll", name, "limited")
-    for name in ("NormalizeString", "IsNormalizedString"):
+    for name in ("NormalizeString", "IsNormalizedString", "IdnToAscii", "IdnToUnicode", "IdnToNameprepUnicode"):
         add("normaliz.dll", name)
     for operation in ("GetPrivateProfileInt", "GetPrivateProfileString", "GetPrivateProfileSection",
                       "GetPrivateProfileSectionNames", "GetPrivateProfileStruct", "WritePrivateProfileString",
@@ -175,6 +175,8 @@ def extract_bindings(include_generated=True):
         add("advapi32.dll", name, "limited", insensitive=True)
 
     ole, automation = resolver("OleShims.cpp", "ResolveOleImport").split('else if (Name(symbol.library, L"oleaut32.dll"))', 1)
+    ole, properties = ole.split('else if (Name(symbol.library, L"propsys.dll")', 1)
+    scan("propsys.dll", properties)
     scan("ole32.dll combase.dll", ole)
     scan("oleaut32.dll", automation)
     for name in re.findall(r'^BRIDGE_AUTOMATION_EXPORT\((\w+)\)', source("AutomationExports.inl"), re.M):

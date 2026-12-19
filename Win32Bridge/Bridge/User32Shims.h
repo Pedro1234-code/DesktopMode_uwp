@@ -16,6 +16,7 @@ namespace Bridge
     // Clears bridge-owned USER32 handle tables at an emulated process
     // boundary.  It intentionally does not invoke guest callbacks.
     void ResetGuestUser32State();
+    bool InvokeX86UserAdapter(LPCWSTR name, const DWORD* args, void* const* buffers, ULONG_PTR& result);
     void ReleaseGuestWindowMenus(HWND window);
 
     // A read-only snapshot consumed by the guest compositor.  Menu handles

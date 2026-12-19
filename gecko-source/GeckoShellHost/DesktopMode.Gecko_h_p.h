@@ -6,7 +6,7 @@
  /* File created by MIDL compiler version 8.01.0628 */
 /* at Tue Jan 19 00:14:07 2038
  */
-/* Compiler settings for C:\Users\fcvin\AppData\Local\Temp\DesktopMode.Gecko.idl-d94a0dcb:
+/* Compiler settings for C:\Users\fcvin\AppData\Local\Temp\DesktopMode.Gecko.idl-11ed24de:
     Oicf, W1, Zp8, env=Win64 (32b run), target_arch=AMD64 8.01.0628 
     protocol : all , ms_ext, c_ext, robust
     error checks: allocation ref bounds_check enum stub_data 
@@ -105,7 +105,7 @@ EXTERN_C const IID IID___x_ABI_CDesktopMode_CGecko_CIGeckoWindow;
 
 #if defined(__cplusplus) && !defined(CINTERFACE)
     
-    MIDL_INTERFACE("7bab581c-1234-5f70-bd4d-d77542d14486")
+    MIDL_INTERFACE("23428f41-2cf6-57a1-b6b4-a75f72b93191")
     __x_ABI_CDesktopMode_CGecko_CIGeckoWindow : public IInspectable
     {
     public:
@@ -169,6 +169,13 @@ EXTERN_C const IID IID___x_ABI_CDesktopMode_CGecko_CIGeckoWindow;
         virtual HRESULT STDMETHODCALLTYPE RequestClose( void) = 0;
         
         virtual HRESULT STDMETHODCALLTYPE Close( void) = 0;
+        
+        virtual HRESULT STDMETHODCALLTYPE LaunchWineExecutable( 
+            /* [in] */ HSTRING path,
+            /* [retval][out] */ boolean *result) = 0;
+        
+        virtual /* [propget] */ HRESULT STDMETHODCALLTYPE get_BitmapFrameSerial( 
+            /* [retval][out] */ unsigned __int64 *value) = 0;
         
     };
     
@@ -305,6 +312,17 @@ EXTERN_C const IID IID___x_ABI_CDesktopMode_CGecko_CIGeckoWindow;
         HRESULT ( STDMETHODCALLTYPE *Close )( 
             __x_ABI_CDesktopMode_CGecko_CIGeckoWindow * This);
         
+        DECLSPEC_XFGVIRT(__x_ABI_CDesktopMode_CGecko_CIGeckoWindow, LaunchWineExecutable)
+        HRESULT ( STDMETHODCALLTYPE *LaunchWineExecutable )( 
+            __x_ABI_CDesktopMode_CGecko_CIGeckoWindow * This,
+            /* [in] */ HSTRING path,
+            /* [retval][out] */ boolean *result);
+        
+        DECLSPEC_XFGVIRT(__x_ABI_CDesktopMode_CGecko_CIGeckoWindow, get_BitmapFrameSerial)
+        /* [propget] */ HRESULT ( STDMETHODCALLTYPE *get_BitmapFrameSerial )( 
+            __x_ABI_CDesktopMode_CGecko_CIGeckoWindow * This,
+            /* [retval][out] */ unsigned __int64 *value);
+        
         END_INTERFACE
     } __x_ABI_CDesktopMode_CGecko_CIGeckoWindowVtbl;
 
@@ -388,6 +406,12 @@ EXTERN_C const IID IID___x_ABI_CDesktopMode_CGecko_CIGeckoWindow;
 
 #define __x_ABI_CDesktopMode_CGecko_CIGeckoWindow_Close(This)	\
     ( (This)->lpVtbl -> Close(This) ) 
+
+#define __x_ABI_CDesktopMode_CGecko_CIGeckoWindow_LaunchWineExecutable(This,path,result)	\
+    ( (This)->lpVtbl -> LaunchWineExecutable(This,path,result) ) 
+
+#define __x_ABI_CDesktopMode_CGecko_CIGeckoWindow_get_BitmapFrameSerial(This,value)	\
+    ( (This)->lpVtbl -> get_BitmapFrameSerial(This,value) ) 
 
 #endif /* COBJMACROS */
 

@@ -1454,6 +1454,15 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeBitBlt(
         sourceX, sourceY, width, height, rasterOperation);
 }
 
+bool Win32Bridge::Bridge::InvokeX86GdiAdapter(LPCWSTR name, const DWORD* a, void* const* buffers, ULONG_PTR& result)
+{
+#define X86_GDI(label, words, call, ...) \
+    if (wcscmp(name, label) == 0) { result = static_cast<ULONG_PTR>(call); return true; }
+#include "../X86/GeneratedScalarAdapters.inl"
+#undef X86_GDI
+    return false;
+}
+
 ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& symbol)
 {
     ImportResolution resolution = CompatibilityCatalog::Resolve(symbol);

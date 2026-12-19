@@ -169,20 +169,7 @@ namespace factoryos_10x_shell.Controls
             });
             if (unreachable)
             {
-                var qr = new Image
-                {
-                    Source = new BitmapImage(new Uri("ms-appx:///Assets/LOOPBACK_inst-1024.jpeg")),
-                    Width = 160,
-                    Height = 160,
-                    HorizontalAlignment = HorizontalAlignment.Center
-                };
-                Windows.UI.Xaml.Automation.AutomationProperties.SetName(qr, "Instructions to fix the localhost connection");
-                content.Children.Add(qr);
-                content.Children.Add(new TextBlock
-                {
-                    Text = "Open this on your phone or PC and follow the instructions to fix.",
-                    TextWrapping = TextWrapping.Wrap
-                });
+                LoopbackHelp.AddInstructions(content);
             }
 
             while (Windows.UI.Xaml.Media.VisualTreeHelper.GetOpenPopups(Window.Current)

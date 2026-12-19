@@ -46,19 +46,40 @@ namespace Validation
             if (!self) return DefWindowProcW(window, message, wp, lp);
             if (message == WM_CREATE)
             {
-                for (unsigned i = 0; i < self->count; ++i)
-                    CreateWindowExW(0, L"BUTTON", self->buttons[i].label, WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                for (unsigned i = 0; i < self->count && i < PageSize; ++i)
+                    self->slots[i] = CreateWindowExW(0, L"BUTTON", self->buttons[i].label, WS_CHILD | WS_VISIBLE | WS_TABSTOP,
                         14 + (i % 2) * 310, 12 + (i / 2) * 36, 298, 30, window,
                         reinterpret_cast<HMENU>(static_cast<UINT_PTR>(100 + i)), self->instance, nullptr);
+                int outputY = 24 + static_cast<int>((self->count + 1) / 2) * 36;
+                if (self->count > PageSize)
+                {
+                    const int y = 12 + (PageSize / 2) * 36;
+                    CreateWindowExW(0, L"BUTTON", L"Previous", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                        14, y, 145, 30, window, reinterpret_cast<HMENU>(98), self->instance, nullptr);
+                    self->pageLabel = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_CENTER,
+                        165, y + 5, 306, 25, window, nullptr, self->instance, nullptr);
+                    CreateWindowExW(0, L"BUTTON", L"Next", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                        477, y, 145, 30, window, reinterpret_cast<HMENU>(99), self->instance, nullptr);
+                    self->ShowPage(0);
+                    outputY = y + 38;
+                }
                 self->output = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
                     WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
-                    14, 24 + ((self->count + 1) / 2) * 36, 608, 95, window, nullptr, self->instance, nullptr);
+                    14, outputY, 608, 95, window, nullptr, self->instance, nullptr);
                 self->Print(self->log.saved ? self->log.path : L"Log open failed. See the runtime log.");
                 return 0;
             }
-            if (message == WM_COMMAND && LOWORD(wp) >= 100 && LOWORD(wp) - 100u < self->count && HIWORD(wp) == BN_CLICKED)
+            if (message == WM_COMMAND && self->pageLabel && HIWORD(wp) == BN_CLICKED &&
+                (LOWORD(wp) == 98 || LOWORD(wp) == 99))
             {
-                const unsigned index = LOWORD(wp) - 100;
+                const unsigned pages = (self->count + PageSize - 1) / PageSize;
+                if (!self->running) self->ShowPage((self->page + (LOWORD(wp) == 98 ? pages - 1 : 1)) % pages);
+                return 0;
+            }
+            if (message == WM_COMMAND && LOWORD(wp) >= 100 && LOWORD(wp) < 100 + PageSize && HIWORD(wp) == BN_CLICKED)
+            {
+                const unsigned index = self->page * PageSize + LOWORD(wp) - 100;
+                if (index >= self->count) return 0;
                 if (self->select)
                 {
                     self->selection = static_cast<int>(index);
@@ -82,6 +103,25 @@ namespace Validation
             }
             if (message == WM_DESTROY) { self->finished = true; return 0; }
             return DefWindowProcW(window, message, wp, lp);
+        }
+
+        static constexpr unsigned PageSize = 12;
+        HWND slots[PageSize]{};
+        HWND pageLabel = nullptr;
+        unsigned page = 0;
+
+        void ShowPage(unsigned number)
+        {
+            page = number;
+            wchar_t label[64]{};
+            swprintf_s(label, L"Page %u / %u", page + 1, (count + PageSize - 1) / PageSize);
+            SetWindowTextW(pageLabel, label);
+            for (unsigned i = 0; i < PageSize; ++i)
+            {
+                const unsigned index = page * PageSize + i;
+                if (index < count) SetWindowTextW(slots[i], buttons[index].label);
+                ShowWindow(slots[i], index < count ? SW_SHOWNA : SW_HIDE);
+            }
         }
 
         void Print(const wchar_t* line)

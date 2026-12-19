@@ -136,7 +136,7 @@ namespace factoryos_10x_shell.Controls
             bool update = HasUpdate(repackAndSign);
             m_running = true;
             RepackAndSign.IsEnabled = false;
-            ConnectionHelp.Visibility = Visibility.Collapsed;
+
             PackageDetailsScroll.Visibility = Visibility.Visible;
             CancelButton.Content = "Hide";
             LaunchWhenReady.IsEnabled = false;
@@ -171,8 +171,8 @@ namespace factoryos_10x_shell.Controls
             {
                 if (error is LocalPortalConnectionException)
                 {
-                    PackageDetailsScroll.Visibility = Visibility.Collapsed;
-                    ConnectionHelp.Visibility = Visibility.Visible;
+
+                    await LoopbackHelp.ShowAsync();
                     Status.Text = "Could not connect to localhost";
                     InstallButton.Content = "Try again";
                 }

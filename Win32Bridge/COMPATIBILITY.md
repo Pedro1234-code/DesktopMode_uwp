@@ -10,7 +10,7 @@ The counts do not represent Windows export coverage or a test pass rate.
 
 | API or subsystem | Implemented | Partial | Planned | Total |
 | --- | ---: | ---: | ---: | ---: |
-| PE loader | 9 | 3 | 2 | 14 |
+| PE loader | 9 | 7 | 2 | 18 |
 | Kernel32 | 15 | 5 | 4 | 24 |
 | NTDLL | 6 | 5 | 1 | 12 |
 | USER32 | 5 | 7 | 2 | 14 |
@@ -34,7 +34,7 @@ The counts do not represent Windows export coverage or a test pass rate.
 | Windows Imaging | 0 | 1 | 2 | 3 |
 | Direct2D / DirectWrite | 1 | 1 | 2 | 4 |
 | Legacy graphics | 0 | 0 | 4 | 4 |
-| Audio | 0 | 0 | 4 | 4 |
+| Audio | 0 | 1 | 3 | 4 |
 | Media | 0 | 0 | 4 | 4 |
 | Crypto / Trust | 1 | 2 | 2 | 5 |
 | Security / Tokens | 0 | 1 | 3 | 4 |
@@ -51,6 +51,10 @@ The counts do not represent Windows export coverage or a test pass rate.
 
 - **Implemented** · PE32+ mapping and relocations
 - **Implemented** · IAT, delay imports and forwarders
+- **Partial** · PE32 i386 reader, HIGHLOW and experimental CPU backend
+- **Partial** · x86 main-thread TLS, process callbacks and dynamic slots
+- **Partial** · x86 process heap and cdecl CRT memory and string calls
+- **Planned** · x86 guest DLLs and worker thread lifecycle
 - **Implemented** · TLS and DLL lifecycle
 - **Implemented** · x64 unwind registration
 - **Implemented** · In-memory loading from authorized folders and removable media
@@ -62,7 +66,7 @@ The counts do not represent Windows export coverage or a test pass rate.
 - **Partial** · Failed load rollback and unload ordering
 - **Partial** · Cross-module exception unwinding
 - **Planned** · Managed PE and CLR hosting
-- **Planned** · x86/WOW64 guest execution (needs JIT)
+- **Partial** · Experimental x86 console execution via decoded blocks
 
 ## Kernel32
 
@@ -330,7 +334,7 @@ The counts do not represent Windows export coverage or a test pass rate.
 
 - **Planned** · MMDevice and WASAPI streams
 - **Planned** · WinMM wave and MIDI APIs
-- **Planned** · XAudio2 engines and voices
+- **Partial** · XAudio2 2.8/2.9 host engines, voices and effects
 - **Planned** · DirectSound buffers and capture
 
 ## Media

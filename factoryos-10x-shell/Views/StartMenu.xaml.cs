@@ -1,3 +1,5 @@
+using Windows.UI.Xaml.Media.Animation;
+using Windows.ApplicationModel.DataTransfer;
 using factoryos_10x_shell.Library.Models.InternalData;
 using factoryos_10x_shell.Library.Services.Helpers;
 using factoryos_10x_shell;
@@ -68,14 +70,19 @@ namespace factoryos_10x_shell.Views
         public StartMenu()
         {
             this.InitializeComponent();
-            Windows11PinsArea.AddHandler(UIElement.PointerWheelChangedEvent,
-                new PointerEventHandler(Windows11Pins_PointerWheelChanged), true);
             Loaded += (s, e) =>
             {
+                LocalProfile.Changed += RefreshAccount;
+                RefreshAccount();
                 AppState.Instance.ShellSkinChanged += ApplyShellSkin;
                 ApplyShellSkin();
             };
-            Unloaded += (s, e) => AppState.Instance.ShellSkinChanged -= ApplyShellSkin;
+            Unloaded += (s, e) =>
+            {
+                ResetStartDrag();
+                LocalProfile.Changed -= RefreshAccount;
+                AppState.Instance.ShellSkinChanged -= ApplyShellSkin;
+            };
             ActualThemeChanged += (s, e) => ApplyShellSkin();
             appHelper = App.ServiceProvider.GetRequiredService<IAppHelper>();
             webAppService = App.ServiceProvider.GetRequiredService<IWebAppService>();
@@ -110,13 +117,27 @@ namespace factoryos_10x_shell.Views
         private readonly CollectionViewSource m_windows11GroupedApps = new CollectionViewSource { IsSourceGrouped = true };
         private IReadOnlyList<StartIconModel> m_windows11SearchResults = Array.Empty<StartIconModel>();
         public ObservableCollection<StartIconModel> Windows11RecentApps { get; } = new ObservableCollection<StartIconModel>();
-        private readonly List<string> m_windows11RecentIds = new List<string>();
-        private bool m_windows11ShowAll;
+        private static readonly List<StartIconModel> RecentEntries = new List<StartIconModel>();
+        internal Func<StorageFile, StorageFolder, Task> OpenRecentFile { get; set; }
+
+        internal static void RememberFile(StorageFile file)
+        {
+            if (!AppState.Instance.UseWindows11Skin || file == null || string.IsNullOrEmpty(file.Path)) return;
+            RecentEntries.RemoveAll(entry => entry.Data is StorageFile old &&
+                string.Equals(old.Path, file.Path, StringComparison.OrdinalIgnoreCase));
+            RecentEntries.Insert(0, new StartIconModel
+            {
+                IconName = file.Name, Data = file, IconGlyph = "\uE8A5"
+            });
+            if (RecentEntries.Count > 12) RecentEntries.RemoveAt(12);
+        }
+        private bool m_pinsExpanded = true;
+        private bool m_recentExpanded;
+        private int m_pinColumns = 6;
+        private string m_startView = ApplicationData.Current.LocalSettings.Values["Windows11.StartView"] as string ?? "List";
         private bool m_windows11ShowAlphabet;
         private IReadOnlyList<Windows11AppGroup> m_windows11AppGroups = Array.Empty<Windows11AppGroup>();
         private readonly List<StartIconModel> m_windows11Pins = new List<StartIconModel>();
-        private int m_windows11PinPage;
-        private int m_windows11PinsPerPage = 18;
         private const string Windows11PinsSetting = "Windows11.StartPins";
         private const string StoreStartPinSeededKey = "CoreShellDefaults_StoreStartPin_v1";
 
@@ -159,41 +180,38 @@ namespace factoryos_10x_shell.Views
                 Data = app
             })).OrderBy(app => app.IconName, StringComparer.CurrentCultureIgnoreCase).ToList();
 
-            bool list = m_searching || m_windows11ShowAll;
-            Windows11PinnedScroll.Visibility = list ? Visibility.Collapsed : Visibility.Visible;
-            if (m_searching || !m_windows11ShowAll) m_windows11ShowAlphabet = false;
-            Windows11AlphabetView.Visibility = m_windows11ShowAlphabet ? Visibility.Visible : Visibility.Collapsed;
-            Windows11AllApps.Visibility = list && !m_windows11ShowAlphabet ? Visibility.Visible : Visibility.Collapsed;
-            Windows11StartHeading.Text = m_searching ? "Search results" : list ? "All apps" : "Pinned";
-            Windows11AppsToggle.Visibility = m_searching ? Visibility.Collapsed : Visibility.Visible;
-            Windows11AppsToggle.Padding = list ? new Thickness(6, 2, 7, 4) : new Thickness(7, 2, 6, 4);
-            Windows11AppsToggleLabel.Text = list ? "Back" : "All apps";
-            Windows11BackChevron.Visibility = list ? Visibility.Visible : Visibility.Collapsed;
-            Windows11ForwardChevron.Visibility = list ? Visibility.Collapsed : Visibility.Visible;
-            Windows11NoResults.Visibility = list && apps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-
-            if (list)
+            bool tiles = !m_searching && (m_startView == "Grid" || m_startView == "Category");
+            bool category = tiles && m_startView == "Category";
+            if (m_searching || category) m_windows11ShowAlphabet = false;
+            StartHomeHeader.Visibility = m_searching ? Visibility.Collapsed : Visibility.Visible;
+            Windows11NoResults.Visibility = m_searching && apps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            AlphabetBack.Visibility = Windows11AlphabetView.Visibility = m_windows11ShowAlphabet ? Visibility.Visible : Visibility.Collapsed;
+            Windows11AllApps.Visibility = m_windows11ShowAlphabet ? Visibility.Collapsed : Visibility.Visible;
+            StartViewLabel.Text = "View: " + m_startView;
+            var panel = (ItemsPanelTemplate)Resources[category ? "CategoryItemsPanelTemplate" : tiles ? "GridItemsPanelTemplate" : "ListItemsPanelTemplate"];
+            if (Windows11AllApps.ItemsPanel != panel) Windows11AllApps.ItemsPanel = panel;
+            Windows11AllApps.ItemTemplate = (DataTemplate)Resources[category ? "AllAppsCategoryViewItemDataTemplateGrid_2511" : tiles ? "PinnedListItemDataTemplate" : "StartListEntry"];
+            if (m_searching)
             {
-                if (m_searching)
-                {
-                    m_windows11SearchResults = apps;
-                    Windows11AllApps.ItemsSource = apps;
-                }
-                else
-                {
-                    var collation = new CharacterGroupings();
-                    m_windows11AppGroups = apps
-                        .GroupBy(app => GetWindows11AppGroupKey(app.IconName, collation), StringComparer.OrdinalIgnoreCase)
-                        .OrderBy(group => group.Key == "&" ? 0 : group.Key == "#" ? 1 : group.Key == Windows11AppGroup.OtherScripts ? 3 : 2)
-                        .ThenBy(group => group.Key, StringComparer.CurrentCultureIgnoreCase)
-                        .Select(group => new Windows11AppGroup(group.Key, group))
-                        .ToList();
-                    m_windows11GroupedApps.Source = m_windows11AppGroups;
-                    Windows11AllApps.ItemsSource = m_windows11GroupedApps.View;
-                    if (m_windows11ShowAlphabet) UpdateWindows11Alphabet();
-                }
+                m_windows11SearchResults = apps;
+                Windows11AllApps.ItemsSource = apps;
                 return;
             }
+
+            var collation = new CharacterGroupings();
+            m_windows11AppGroups = apps
+                .GroupBy(app => category ? StartCategory(app) : GetWindows11AppGroupKey(app.IconName, collation), StringComparer.OrdinalIgnoreCase)
+                .OrderBy(group => group.Key == "&" ? 0 : group.Key == "#" ? 1 : group.Key == Windows11AppGroup.OtherScripts ? 3 : 2)
+                .ThenBy(group => group.Key, StringComparer.CurrentCultureIgnoreCase)
+                .Select(group => new Windows11AppGroup(group.Key, group, tiles)).ToList();
+            if (category)
+                Windows11AllApps.ItemsSource = m_windows11AppGroups.Select(group => new StartCategoryCard(group)).ToList();
+            else
+            {
+                m_windows11GroupedApps.Source = m_windows11AppGroups;
+                Windows11AllApps.ItemsSource = m_windows11GroupedApps.View;
+            }
+            if (m_windows11ShowAlphabet) UpdateWindows11Alphabet();
 
             m_windows11Pins.Clear();
             foreach (var id in GetWindows11PinIds())
@@ -201,14 +219,46 @@ namespace factoryos_10x_shell.Views
                 var app = apps.FirstOrDefault(item => item.AppId == id);
                 if (app != null) m_windows11Pins.Add(app);
             }
-            ShowWindows11PinPage(m_windows11PinPage);
-            Windows11RecentApps.Clear();
-            foreach (var id in m_windows11RecentIds)
+            RefreshPinnedRows();
+            m_recentApps = RecentEntries.Select(entry => entry.Data is StorageFile ? entry : apps.FirstOrDefault(item => item.AppId == entry.AppId))
+                .Where(app => app != null).ToList();
+            RefreshRecentRows();
+        }
+
+        private Flyout m_categoryFlyout;
+
+        private void Category_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(sender is Button button) || !(button.DataContext is StartCategoryCard card)) return;
+            var grid = new GridView
             {
-                var app = apps.FirstOrDefault(item => item.AppId == id);
-                if (app != null) Windows11RecentApps.Add(app);
+                ItemsSource = card.Apps, SelectionMode = ListViewSelectionMode.None,
+                ItemTemplate = (DataTemplate)Resources["PinnedListItemDataTemplate"],
+                ItemContainerStyle = (Style)Resources["StartTileContainer"],
+                ItemsPanel = (ItemsPanelTemplate)Resources["GridItemsPanelTemplate"],
+                Width = Math.Min(420, Math.Max(140, ActualWidth - 100)),
+                MaxHeight = Math.Max(100, ActualHeight - 200)
+            };
+            var flyout = new Flyout { Content = grid };
+            m_categoryFlyout = flyout;
+            flyout.Closed += (source, args) =>
+            {
+                if (m_categoryFlyout == flyout) m_categoryFlyout = null;
+            };
+            flyout.ShowAt(button);
+        }
+
+        private static string StartCategory(StartIconModel app)
+        {
+            if (app.Data is WebAppDefinition) return "Web apps";
+            switch (app.AppId)
+            {
+                case "CoreShell.Firefox":
+                case "CoreShell.Store": return "Internet & shopping";
+                case "CoreShell.Notepad":
+                case "CoreShell.Calculator": return "Productivity";
             }
-            Windows11RecentHint.Visibility = Windows11RecentApps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            return app.AppId?.StartsWith("CoreShell.", StringComparison.Ordinal) == true ? "System tools" : "Other apps";
         }
 
         private BitmapImage GetWebAppIcon(string iconUri)
@@ -235,63 +285,197 @@ namespace factoryos_10x_shell.Views
         }
 
 
-        private int Windows11PinPageCount =>
-            Math.Max(1, (m_windows11Pins.Count + m_windows11PinsPerPage - 1) / m_windows11PinsPerPage);
+        private IReadOnlyList<StartIconModel> m_recentApps = Array.Empty<StartIconModel>();
 
-        private void ShowWindows11PinPage(int page)
+        private StartIconModel m_dragApp;
+        private ScrollViewer m_dragScroll;
+        private readonly DispatcherTimer m_edgeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
+        private Grid m_scrollEdge;
+
+        private void StartDrag(object sender, DragItemsStartingEventArgs e)
         {
-            int count = Windows11PinPageCount;
-            int next = Math.Max(0, Math.Min(page, count - 1));
-            Windows11PinnedApps.Clear();
-            foreach (var app in m_windows11Pins.Skip(next * m_windows11PinsPerPage).Take(m_windows11PinsPerPage))
-                Windows11PinnedApps.Add(app);
-
-            m_windows11PinPage = next;
-            if (Windows11PinPager.Children.Count != count)
+            m_dragApp = e.Items.OfType<StartIconModel>().FirstOrDefault();
+            if (m_searching || m_windows11Pins.Count == 0 || string.IsNullOrEmpty(m_dragApp?.AppId))
             {
-                Windows11PinPager.Children.Clear();
-                for (int index = 0; index < count; index++)
-                {
-                    var button = new Button
-                    {
-                        Tag = index, Width = 24, Height = 20, Padding = new Thickness(0),
-                        Background = new SolidColorBrush(Windows.UI.Colors.Transparent),
-                        BorderThickness = new Thickness(0), Content = new TextBlock { Text = "●", FontSize = 10 }
-                    };
-                    Windows.UI.Xaml.Automation.AutomationProperties.SetName(button, $"Pinned apps page {index + 1} of {count}");
-                    button.Click += (sender, args) => ShowWindows11PinPage((int)((Button)sender).Tag);
-                    Windows11PinPager.Children.Add(button);
-                }
+                e.Cancel = true;
+                m_dragApp = null;
+                return;
             }
-            for (int index = 0; index < count; index++)
-                ((TextBlock)((Button)Windows11PinPager.Children[index]).Content).Opacity = index == next ? 1 : 0.45;
-            Windows11PinPager.Visibility = count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            e.Data.RequestedOperation = DataPackageOperation.Copy;
+            e.Data.Properties.Title = m_dragApp.IconName;
+            DependencyObject node = Windows11AllApps.ItemsPanelRoot;
+            while (node != null && node != Windows11AllApps && !(node is ScrollViewer))
+                node = VisualTreeHelper.GetParent(node);
+            m_dragScroll = node as ScrollViewer;
+            if (m_dragScroll == null) return;
+            ScrollUpHitTarget.Visibility = ScrollDownHitTarget.Visibility = Visibility.Visible;
+            m_edgeTimer.Tick += EdgeTick;
         }
 
-        private void Windows11PinsArea_SizeChanged(object sender, SizeChangedEventArgs e)
+        private void EdgeTick(object sender, object e)
         {
-            if (e.NewSize.Width <= 24) return;
-            int pageSize = 3 * Math.Max(1, Math.Min(6, (int)((e.NewSize.Width - 24) / 92)));
-            if (pageSize == m_windows11PinsPerPage) return;
-            int firstVisible = m_windows11PinPage * m_windows11PinsPerPage;
-            m_windows11PinsPerPage = pageSize;
-            ShowWindows11PinPage(firstVisible / pageSize);
+            if (m_dragScroll == null || m_scrollEdge == null) return;
+            var target = m_dragScroll.VerticalOffset + (m_scrollEdge == ScrollUpHitTarget ? -12 : 12);
+            m_dragScroll.ChangeView(null, Math.Max(0, Math.Min(target, m_dragScroll.ScrollableHeight)), null, true);
         }
 
-        private void Windows11Pins_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+        private void AnimateEdge(Grid edge, bool entered)
         {
-            int delta = e.GetCurrentPoint(Windows11Pins).Properties.MouseWheelDelta;
-            if (delta == 0) return;
-            int page = m_windows11PinPage + (delta < 0 ? 1 : -1);
-            if (page < 0 || page >= Windows11PinPageCount) return;
-            ShowWindows11PinPage(page);
+            bool up = edge == ScrollUpHitTarget;
+            var glyph = up ? ScrollUpGlyph : ScrollDownGlyph;
+            var animation = new DoubleAnimationUsingKeyFrames();
+            animation.KeyFrames.Add(new SplineDoubleKeyFrame
+            {
+                KeyTime = KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(entered ? 333 : 167)),
+                KeySpline = new KeySpline { ControlPoint1 = new Point(0, 0), ControlPoint2 = new Point(0, 1) },
+                Value = entered ? (up ? -8 : 8) : 0
+            });
+            Storyboard.SetTarget(animation, glyph.RenderTransform);
+            Storyboard.SetTargetProperty(animation, "TranslateY");
+            var storyboard = new Storyboard();
+            var hover = new DoubleAnimation
+            {
+                To = entered ? 1 : 0,
+                Duration = new Duration(TimeSpan.FromMilliseconds(83))
+            };
+            Storyboard.SetTarget(hover, up ? ScrollUpHot : ScrollDownHot);
+            Storyboard.SetTargetProperty(hover, "Opacity");
+            storyboard.Children.Add(hover);
+            storyboard.Children.Add(animation);
+            storyboard.Begin();
+        }
+
+        private void EdgeEnter(object sender, DragEventArgs e)
+        {
+            if (m_dragScroll == null) return;
+            m_scrollEdge = (Grid)sender;
+            AnimateEdge(m_scrollEdge, true);
+            m_edgeTimer.Start();
+        }
+
+        private void EdgeLeave(object sender, DragEventArgs e)
+        {
+            if (sender != m_scrollEdge) return;
+            StopEdge();
+        }
+
+        private void StopEdge()
+        {
+            m_edgeTimer.Stop();
+            if (m_scrollEdge != null) AnimateEdge(m_scrollEdge, false);
+            m_scrollEdge = null;
+        }
+
+        private void EndDrag(ListViewBase sender, DragItemsCompletedEventArgs e) => ResetStartDrag();
+
+        internal void ResetStartDrag()
+        {
+            StopEdge();
+            m_edgeTimer.Tick -= EdgeTick;
+            m_dragScroll = null;
+            m_dragApp = null;
+            ScrollUpHitTarget.Visibility = ScrollDownHitTarget.Visibility = Visibility.Collapsed;
+        }
+
+        private void PinsDragOver(object sender, DragEventArgs e)
+        {
+            if (m_dragApp != null) e.AcceptedOperation = DataPackageOperation.Copy;
+        }
+
+        private void PinsDrop(object sender, DragEventArgs e)
+        {
+            if (m_dragApp == null) return;
+            var ids = GetWindows11PinIds();
+            if (ids.Contains(m_dragApp.AppId)) return;
+            ids.Add(m_dragApp.AppId);
+            ApplicationData.Current.LocalSettings.Values[Windows11PinsSetting] = string.Join("\n", ids);
+            m_pinsExpanded = true;
             e.Handled = true;
+            UpdateWindows11Start();
+        }
+
+        private void StartList_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (e.NewSize.Width <= 0 || !AppState.Instance.UseWindows11Skin) return;
+            var width = e.NewSize.Width;
+            m_pinColumns = Math.Max(1, Math.Min(8, (int)((width - 32) / 96)));
+            Windows11Pins.Width = 96 * m_pinColumns;
+            Windows11Pins.HorizontalAlignment = HorizontalAlignment.Left;
+            RefreshPinnedRows();
+            SizeRecentGrid();
+        }
+
+        private void SizeRecentGrid()
+        {
+            if (!(RecentGrid.ItemsPanelRoot is ItemsWrapGrid grid)) return;
+            double width = Math.Max(1, Windows11AllApps.ActualWidth - 66);
+            int columns = width < 380 ? 1 : 2;
+            grid.MaximumRowsOrColumns = columns;
+            // Compact layout: a 268 DIP target and 20 DIP gutter per column.
+            grid.ItemWidth = Math.Floor(width / columns);
+            RecentGrid.Height = Math.Ceiling(Windows11RecentApps.Count / (double)columns) * 56;
+        }
+
+        private void RecentPanel_Loaded(object sender, RoutedEventArgs e) => SizeRecentGrid();
+
+        private static void SyncRows(ObservableCollection<StartIconModel> rows, IReadOnlyList<StartIconModel> source, int count)
+        {
+            while (rows.Count > count) rows.RemoveAt(rows.Count - 1);
+            for (int i = 0; i < count; i++)
+            {
+                if (i == rows.Count) rows.Add(source[i]);
+                else if (rows[i] != source[i]) rows[i] = source[i];
+            }
+        }
+
+        private void RefreshPinnedRows()
+        {
+            int limit = m_pinColumns * 2;
+            int count = m_pinsExpanded ? m_windows11Pins.Count : Math.Min(limit, m_windows11Pins.Count);
+            PinnedListHeaderGrid.Visibility = Windows11Pins.Visibility = count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            ShowMorePinned.Visibility = m_windows11Pins.Count > limit ? Visibility.Visible : Visibility.Collapsed;
+            ShowMorePinnedButtonText.Text = m_pinsExpanded ? "Show less" : "Show more";
+            PinChevron.Glyph = m_pinsExpanded ? "\uE70E" : "\uE70D";
+            Windows11Pins.Height = Math.Ceiling(count / (double)m_pinColumns) * 84;
+            SyncRows(Windows11PinnedApps, m_windows11Pins, count);
+        }
+
+        private void RefreshRecentRows()
+        {
+            Windows11Recommended.Visibility = m_recentApps.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            ShowMoreSuggestionsButton.Visibility = m_recentApps.Count > 4 ? Visibility.Visible : Visibility.Collapsed;
+            RecentToggleLabel.Text = m_recentExpanded ? "Show less" : "Show all";
+            RecentChevron.Glyph = m_recentExpanded ? "\uE76B" : "\uE76C";
+            SyncRows(Windows11RecentApps, m_recentApps, m_recentExpanded ? m_recentApps.Count : Math.Min(4, m_recentApps.Count));
+            SizeRecentGrid();
+        }
+
+        private void TogglePinned_Click(object sender, RoutedEventArgs e)
+        {
+            m_pinsExpanded = !m_pinsExpanded;
+            RefreshPinnedRows();
+        }
+
+        private void ToggleRecent_Click(object sender, RoutedEventArgs e)
+        {
+            m_recentExpanded = !m_recentExpanded;
+            RefreshRecentRows();
+        }
+
+        private void ChangeStartView_Click(object sender, RoutedEventArgs e)
+        {
+            if (!(sender is MenuFlyoutItem item) || !(item.Tag is string view) || view == m_startView) return;
+            m_startView = view;
+            ApplicationData.Current.LocalSettings.Values["Windows11.StartView"] = view;
+            UpdateWindows11Start();
+            StartViewButton.StartBringIntoView();
         }
 
         private void Windows11AlphabetHeader_Click(object sender, RoutedEventArgs e)
         {
-            if (!(sender is Button header) || !m_windows11ShowAll || m_searching) return;
+            if (!(sender is Button header) || m_startView == "Category" || m_searching) return;
             m_windows11ShowAlphabet = true;
+            AlphabetBack.Visibility = Visibility.Visible;
             Windows11AlphabetView.Visibility = Visibility.Visible;
             UpdateWindows11Alphabet(header.Tag as string);
             Windows11AllApps.Visibility = Visibility.Collapsed;
@@ -370,32 +554,33 @@ namespace factoryos_10x_shell.Views
             m_windows11ShowAlphabet = false;
             Windows11AlphabetView.Visibility = Visibility.Collapsed;
             Windows11AllApps.Visibility = Visibility.Visible;
-            Windows11AppsToggle.Focus(FocusState.Programmatic);
+            AlphabetBack.Visibility = Visibility.Collapsed;
+            Windows11AllApps.Focus(FocusState.Programmatic);
         }
 
-
-        private void Windows11AppsToggle_Click(object sender, RoutedEventArgs e)
-        {
-            if (m_windows11ShowAlphabet)
-            {
-                CloseWindows11Alphabet();
-                return;
-            }
-
-            m_windows11ShowAll = !m_windows11ShowAll;
-            UpdateWindows11Start();
-        }
+        private void AlphabetBack_Click(object sender, RoutedEventArgs e) => CloseWindows11Alphabet();
 
         private async Task LaunchWindows11AppAsync(StartIconModel app)
         {
             if (app == null) return;
+            m_categoryFlyout?.Hide();
+            if (app.Data is StorageFile file && OpenRecentFile != null)
+            {
+                startManager.RequestStartVisibilityChange(false);
+                try { await OpenRecentFile(file, await file.GetParentAsync()); }
+                catch (Exception)
+                {
+                    RecentEntries.Remove(app);
+                    await new ContentDialog { Title = "Could not open this file.", CloseButtonText = "OK" }.ShowAsync();
+                }
+                return;
+            }
             if (!string.IsNullOrEmpty(app.AppId))
             {
-                m_windows11RecentIds.Remove(app.AppId);
-                m_windows11RecentIds.Insert(0, app.AppId);
-                if (m_windows11RecentIds.Count > 6) m_windows11RecentIds.RemoveAt(6);
+                RecentEntries.RemoveAll(entry => entry.AppId == app.AppId);
+                RecentEntries.Insert(0, new StartIconModel { AppId = app.AppId });
+                if (RecentEntries.Count > 12) RecentEntries.RemoveAt(12);
             }
-            m_windows11ShowAll = false;
             if (app.Data is WebAppDefinition webApp)
             {
                 windowManager.Open(webApp);
@@ -414,6 +599,15 @@ namespace factoryos_10x_shell.Views
             var menu = new MenuFlyout();
             menu.Opened += ContextFlyout_Opened;
             menu.Closed += ContextFlyout_Closed;
+            if (app.Data is StorageFile)
+            {
+                var remove = new MenuFlyoutItem { Text = "Remove from Recent" };
+                remove.Click += (s, args) => { RecentEntries.Remove(app); UpdateWindows11Start(); };
+                menu.Items.Add(remove);
+                menu.ShowAt(target);
+                e.Handled = true;
+                return;
+            }
             var ids = GetWindows11PinIds();
             if (!string.IsNullOrEmpty(app.AppId))
             {
@@ -458,7 +652,6 @@ namespace factoryos_10x_shell.Views
         private void ApplyShellSkin()
         {
             bool windows11 = AppState.Instance.UseWindows11Skin;
-            bool dark = ActualTheme == ElementTheme.Dark;
             var skinVisibility = windows11 ? Visibility.Visible : Visibility.Collapsed;
             var legacyVisibility = windows11 ? Visibility.Collapsed : Visibility.Visible;
 
@@ -470,15 +663,23 @@ namespace factoryos_10x_shell.Views
             LegacyFooterSpacer.Visibility = legacyVisibility;
             AppsHeading.Text = windows11 ? "Apps" : "My apps";
             StartSurface.CornerRadius = new CornerRadius(windows11 ? 8 : 4);
-            SearchRow.Height = new GridLength(windows11 ? 92 : 120);
-            SearchPlate.Height = windows11 ? 40 : 48;
-            SearchPlate.Margin = windows11 ? new Thickness(33, 14, 33, 0) : new Thickness(40, 0, 40, 0);
-            SearchPlate.CornerRadius = new CornerRadius(windows11 ? 4 : 3);
+            SearchRow.Height = new GridLength(windows11 ? 64 : 120);
+            StartSurface.MaxHeight = windows11 ? 890 : 685;
+            SearchPlate.MaxWidth = windows11 ? 770 : 640;
+            SearchPlate.Height = windows11 ? 32 : 48;
+            SearchPlate.Margin = windows11 ? new Thickness(33, 0, 33, 0) : new Thickness(40, 0, 40, 0);
+            SearchPlate.CornerRadius = new CornerRadius(windows11 ? 16 : 3);
             Windows11SearchBackground.Visibility = skinVisibility;
-            Windows11SearchUnderline.Visibility = skinVisibility;
             SearchIcon.Margin = windows11 ? new Thickness(14, 0, 0, 0) : new Thickness(17, 16, 0, 0);
             SearchIcon.VerticalAlignment = windows11 ? VerticalAlignment.Center : VerticalAlignment.Top;
-            SearchIcon.FontSize = windows11 ? 14 : 16;
+            SearchIcon.FontSize = 16;
+            SearchIcon.Opacity = windows11 ? 1 : 0.8;
+            if (windows11) SearchPlate.Background = new SolidColorBrush(Windows.UI.Colors.Transparent);
+            else
+            {
+                SearchPlate.Background = (Brush)Resources["WhiteTintBrushStrong"];
+                SearchIcon.ClearValue(TextBlock.ForegroundProperty);
+            }
             if (m_windows11SearchStyle != windows11)
             {
                 m_windows11SearchStyle = windows11;
@@ -497,25 +698,14 @@ namespace factoryos_10x_shell.Views
             }
             AppSearchBox.Margin = windows11 ? new Thickness(6, 0, 8, 0) : new Thickness(10, 8, 10, 0);
             AppSearchBox.VerticalAlignment = windows11 ? VerticalAlignment.Center : VerticalAlignment.Top;
-            AppSearchBox.PlaceholderText = windows11 ? "Type here to search" : "Search the web or your devices";
+            AppSearchBox.PlaceholderText = windows11 ? "Search for apps, settings, and documents" : "Search the web or your devices";
             AppListShow.CornerRadius = new CornerRadius(windows11 ? 5 : 10);
             PowerButton.Width = SettingsButton.Width = windows11 ? 48 : 75;
 
             if (windows11)
             {
                 StartSurface.MinHeight = 0;
-                Windows11SearchBackground.Background = new SolidColorBrush(dark
-                    ? Windows.UI.Color.FromArgb(255, 31, 34, 40)
-                    : Windows.UI.Color.FromArgb(255, 250, 250, 250));
-                Windows11SearchBackground.BorderBrush = new SolidColorBrush(dark
-                    ? Windows.UI.Color.FromArgb(42, 255, 255, 255)
-                    : Windows.UI.Color.FromArgb(34, 0, 0, 0));
-                Windows11StartPlate.BorderBrush = new SolidColorBrush(dark
-                    ? Windows.UI.Color.FromArgb(42, 255, 255, 255)
-                    : Windows.UI.Color.FromArgb(28, 0, 0, 0));
-                Windows11BottomBar.Background = new SolidColorBrush(dark
-                    ? Windows.UI.Color.FromArgb(30, 0, 0, 0)
-                    : Windows.UI.Color.FromArgb(90, 255, 255, 255));
+                UpdateSearchPlate();
                 UpdateWindows11Start();
             }
         }
@@ -524,6 +714,12 @@ namespace factoryos_10x_shell.Views
 
         internal async Task RefreshWin32ShortcutsAsync()
         {
+            if (AppState.Instance.UseWindows11Skin && !m_searching)
+            {
+                m_windows11ShowAlphabet = false;
+                UpdateWindows11Start();
+                StartHomeHeader.StartBringIntoView();
+            }
             if (m_shortcutsLoading) return;
             m_shortcutsLoading = true;
             try
@@ -566,6 +762,36 @@ namespace factoryos_10x_shell.Views
             return physicalKeyboard;
         }
 
+        private void SearchFocusLost(object sender, RoutedEventArgs e) => UpdateSearchPlate();
+        private void SearchHoverChanged(object sender, PointerRoutedEventArgs e)
+        {
+            var point = e.GetCurrentPoint(SearchPlate).Position;
+            m_searchHover = point.X >= 0 && point.X < SearchPlate.ActualWidth && point.Y >= 0 && point.Y < SearchPlate.ActualHeight;
+            UpdateSearchPlate();
+        }
+        private bool m_searchHover;
+
+        private void UpdateSearchPlate()
+        {
+            if (AppSearchBox == null || !AppState.Instance.UseWindows11Skin) return;
+            bool dark = ActualTheme == ElementTheme.Dark;
+            bool focused = AppSearchBox.FocusState != FocusState.Unfocused;
+            var ink = dark ? Windows.UI.Colors.White : Windows.UI.Colors.Black;
+            var fill = focused ? (dark ? Windows.UI.Color.FromArgb(255, 31, 34, 40) : Windows.UI.Colors.White)
+                               : Windows.UI.Color.FromArgb((byte)(m_searchHover ? 24 : 15), ink.R, ink.G, ink.B);
+            Windows11SearchBackground.Background = new SolidColorBrush(fill);
+            Windows11SearchBackground.BorderBrush = new SolidColorBrush(
+                Windows.UI.Color.FromArgb((byte)(focused ? 34 : 0), ink.R, ink.G, ink.B));
+            SearchIcon.Foreground = new SolidColorBrush(ink);
+            if (focused)
+            {
+                var gradient = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 1) };
+                gradient.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(255, 0, 192, 122), Offset = 0 });
+                gradient.GradientStops.Add(new GradientStop { Color = Windows.UI.Color.FromArgb(255, 0, 131, 255), Offset = 1 });
+                SearchIcon.Foreground = gradient;
+            }
+        }
+
         private void AppSearchBox_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
             UpdateSearchKeyboardPolicy();
@@ -573,6 +799,7 @@ namespace factoryos_10x_shell.Views
 
         private async void AppSearchBox_GotFocus(object sender, RoutedEventArgs e)
         {
+            UpdateSearchPlate();
             if (!startManager.IsStartOpen || !UpdateSearchKeyboardPolicy()) return;
             // Let the platform finish assigning focus before interacting with the input pane.
             await Task.Delay(150);
@@ -627,7 +854,7 @@ namespace factoryos_10x_shell.Views
                     RefreshSearchResults();
                     int visibleCount = AppListGrid.Items.Count;
                     if (AppState.Instance.UseWindows11Skin)
-                        visibleCount = m_searching || m_windows11ShowAll ? Windows11AllApps.Items.Count : Windows11Pins.Items.Count;
+                        visibleCount = Windows11AllApps.Items.Count;
                     (appHelper as factoryos_10x_shell.Services.Helpers.AppHelper)?.RecordStartMenuProjection(
                         m_filteredApps, visibleCount, m_searching);
                 });
@@ -727,6 +954,37 @@ namespace factoryos_10x_shell.Views
 
         private void UpdateTaskbarPinMenuItem(MenuFlyoutItem item, StartIconModel app) =>
             item.Text = FindTaskbarPin(app) == null ? "Pin to taskbar" : "Unpin from taskbar";
+
+        private void RefreshAccount()
+        {
+            var profile = LocalProfile.Current;
+            AccountName.Text = LegacyAccountName.Text = profile?["Name"] as string ?? "Desktop Mode";
+            LegacyAccountButton.Visibility = profile == null ? Visibility.Collapsed : Visibility.Visible;
+            var photo = LocalProfile.Photo();
+            Avatar.Fill = LegacyAvatar.Fill = photo;
+            AvatarGlyph.Visibility = LegacyAvatarGlyph.Visibility = photo == null ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void Account_Click(object sender, RoutedEventArgs e)
+        {
+            if (!LocalProfile.Exists)
+            {
+                SettingsButton_click(sender, e);
+                return;
+            }
+            var menu = new MenuFlyout();
+            var lockItem = new MenuFlyoutItem { Text = "Lock", Icon = new FontIcon { Glyph = "\uE72E" } };
+            lockItem.Click += (s, args) =>
+            {
+                startManager.RequestStartVisibilityChange(false);
+                if ((Window.Current.Content as Frame)?.Content is MainPage shell)
+                    shell.LockDesktop();
+            };
+            menu.Items.Add(lockItem);
+            menu.Opened += ContextFlyout_Opened;
+            menu.Closed += ContextFlyout_Closed;
+            menu.ShowAt((Button)sender);
+        }
 
         private async void PowerButton_click(object sender, RoutedEventArgs e)
         {
@@ -846,13 +1104,28 @@ namespace factoryos_10x_shell.Views
 
     }
 
+    public sealed class StartCategoryCard
+    {
+        public StartCategoryCard(Windows11AppGroup group)
+        {
+            Title = group.Key;
+            Apps = group;
+            Preview = group.Take(9).ToList();
+        }
+        public string Title { get; }
+        public IReadOnlyList<StartIconModel> Preview { get; }
+        public Windows11AppGroup Apps { get; }
+    }
+
     public sealed class Windows11AppGroup : List<StartIconModel>
     {
-        public Windows11AppGroup(string key, IEnumerable<StartIconModel> apps) : base(apps)
+        public Windows11AppGroup(string key, IEnumerable<StartIconModel> apps, bool tiles = false) : base(apps)
         {
             Key = key;
+            HeaderInset = tiles ? new Thickness(20, 9, 52, 0) : new Thickness(52, 9, 54, 0);
         }
 
+        public Thickness HeaderInset { get; }
         internal const string OtherScripts = "Other scripts";
         public string Key { get; }
         public string Label => Key == OtherScripts ? "\uE774" : Key;

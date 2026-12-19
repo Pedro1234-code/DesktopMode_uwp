@@ -6,6 +6,7 @@
 #include "Bridge/GuestRegistry.h"
 #include "Bridge/ApiSet.h"
 #include "Bridge/DirectX/GraphicsShims.h"
+#include "Bridge/DirectX/AudioShims.h"
 #include "Bridge/GuestWindow.h"
 #include <climits>
 #include "Bridge\\Kernel32Shims.h"
@@ -813,6 +814,11 @@ namespace
         { L"powrprof.dll", BridgeSystemModuleBaseToken + 38, true },
         { L"normaliz.dll", BridgeSystemModuleBaseToken + 39 },
         { L"winmm.dll", BridgeSystemModuleBaseToken + 40, true },
+        { L"propsys.dll", BridgeSystemModuleBaseToken + 41 },
+        { L"dwrite.dll", BridgeSystemModuleBaseToken + 42 },
+        { L"d2d1.dll", BridgeSystemModuleBaseToken + 43 },
+        { L"xaudio2_8.dll", BridgeSystemModuleBaseToken + 44 },
+        { L"xaudio2_9.dll", BridgeSystemModuleBaseToken + 45 },
     };
 
     HMODULE GuestMainModule()
@@ -1128,6 +1134,8 @@ namespace
             {
                 if (candidate.token == BridgeSystemModuleBaseToken + 33 && !HasHostShaderCompiler())
                     return nullptr;
+                if (candidate.token == BridgeSystemModuleBaseToken + 44 && !HasHostXAudio(8)) return nullptr;
+                if (candidate.token == BridgeSystemModuleBaseToken + 45 && !HasHostXAudio(9)) return nullptr;
                 return &candidate;
             }
         }
@@ -3560,6 +3568,17 @@ LPWSTR WINAPI Win32Bridge::Bridge::BridgeLstrcatW(LPWSTR destination, LPCWSTR so
     return destination;
 }
 
+namespace
+{
+    UINT ResolveGuestCodePage(UINT codePage)
+    {
+        if (codePage == CP_ACP) return GuestAnsiCodePage;
+        if (codePage == CP_OEMCP) return GuestOemCodePage;
+        // CP_THREAD_ACP follows SetThreadLocale on the calling thread.
+        return codePage;
+    }
+}
+
 int WINAPI Win32Bridge::Bridge::BridgeWideCharToMultiByte(
     UINT codePage,
     DWORD flags,
@@ -3571,7 +3590,7 @@ int WINAPI Win32Bridge::Bridge::BridgeWideCharToMultiByte(
     LPBOOL usedDefaultCharacter)
 {
     const int result = ::WideCharToMultiByte(
-        codePage, flags, wideCharacters, wideCharacterCount,
+        ResolveGuestCodePage(codePage), flags, wideCharacters, wideCharacterCount,
         multiByte, multiByteCount, defaultCharacter, usedDefaultCharacter);
     SetGuestLastError(result != 0 ? ERROR_SUCCESS : ::GetLastError());
     return result;
@@ -3586,7 +3605,7 @@ int WINAPI Win32Bridge::Bridge::BridgeMultiByteToWideChar(
     int wideCharacterCount)
 {
     const int result = ::MultiByteToWideChar(
-        codePage, flags, multiByte, multiByteCount, wideCharacters, wideCharacterCount);
+        ResolveGuestCodePage(codePage), flags, multiByte, multiByteCount, wideCharacters, wideCharacterCount);
     SetGuestLastError(result != 0 ? ERROR_SUCCESS : ::GetLastError());
     return result;
 }
@@ -6412,6 +6431,15 @@ namespace
     }
 }
 
+bool Win32Bridge::Bridge::InvokeX86KernelAdapter(LPCWSTR name, const DWORD* a, void* const* buffers, ULONG_PTR& result)
+{
+#define X86_KERNEL(label, words, call, ...) \
+    if (wcscmp(name, label) == 0) { result = static_cast<ULONG_PTR>(call); return true; }
+#include "Bridge/X86/GeneratedScalarAdapters.inl"
+#undef X86_KERNEL
+    return false;
+}
+
 ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol& symbol)
 {
     auto resolution = CompatibilityCatalog::Resolve(symbol);
@@ -6444,7 +6472,9 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
     }
     if (!symbol.importedByOrdinal && _wcsicmp(symbol.library.c_str(), L"normaliz.dll") == 0)
     {
-        if (symbol.name == L"NormalizeString" || symbol.name == L"IsNormalizedString")
+        if (symbol.name == L"NormalizeString" || symbol.name == L"IsNormalizedString" ||
+            symbol.name == L"IdnToAscii" || symbol.name == L"IdnToUnicode" ||
+            symbol.name == L"IdnToNameprepUnicode")
             return ResolveExtendedKernelImport(symbol);
         return resolution;
     }

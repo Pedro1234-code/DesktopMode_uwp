@@ -8,9 +8,10 @@
     <UserControl.Resources>
         <FontFamily x:Key="StoreFluentIcons">ms-appx:///Assets/Store/StoreIcons.ttf#Store Fluent Icons</FontFamily>
         <Style x:Key="RailItem" TargetType="muxc:NavigationViewItem">
-            <Setter Property="MinHeight" Value="58" />
+            <Setter Property="MinHeight" Value="74" />
             <Setter Property="Padding" Value="0" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Margin" Value="4,2" />
         </Style>
         <Style x:Key="PosterArrow" TargetType="Button">
             <Setter Property="Width" Value="28" />
@@ -46,18 +47,19 @@
             </Setter>
         </Style>
         <DataTemplate x:Key="ProductCard" x:DataType="local:StorePreviewProduct">
-            <Grid Width="218" Padding="16,14" ColumnSpacing="8" Background="Transparent"
+            <Grid Width="320" MinHeight="112" CornerRadius="8" Padding="16" ColumnSpacing="10"
                   PointerEntered="Card_PointerEntered" PointerExited="Card_PointerExited">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                <Border Width="36" Height="36" CornerRadius="4"><Image x:Name="CardTile" Source="{x:Bind Tile}" /></Border>
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock x:Name="CardTitle" Text="{x:Bind Name}" FontSize="14" LineHeight="20" FontWeight="SemiBold"
+                <Grid.ColumnDefinitions><ColumnDefinition Width="80" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                <Border Width="80" Height="80" CornerRadius="8" VerticalAlignment="Center">
+                    <Image x:Name="CardTile" Source="{x:Bind Tile}" Stretch="UniformToFill" />
+                </Border>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                    <TextBlock x:Name="CardTitle" Text="{x:Bind Name}" FontSize="14" LineHeight="19" FontWeight="SemiBold"
                                TextWrapping="WrapWholeWords" MaxLines="2" TextTrimming="CharacterEllipsis" />
                     <TextBlock Text="{x:Bind Category}" FontSize="12" Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}" />
+                    <TextBlock Text="{x:Bind Price}" FontSize="12" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}" />
                 </StackPanel>
-                <TextBlock Grid.Column="2" Text="{x:Bind Price}" FontSize="11" VerticalAlignment="Center" MaxWidth="68"
-                           TextTrimming="CharacterEllipsis"
-                           Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}" />
             </Grid>
         </DataTemplate>
         <DataTemplate x:Key="FeaturedPoster" x:DataType="local:StorePreviewProduct">
@@ -65,7 +67,7 @@
                     PointerEntered="Card_PointerEntered" PointerExited="Card_PointerExited"
                     Padding="0" BorderThickness="0" CornerRadius="8"
                     AutomationProperties.Name="{x:Bind Name}" HorizontalContentAlignment="Stretch">
-                <Grid Width="400" Height="250" CornerRadius="8">
+                <Grid Width="360" Height="260" CornerRadius="8">
                     <Image x:Name="PosterArt" Source="{x:Bind Cover}" Stretch="UniformToFill" />
                     <Grid VerticalAlignment="Bottom" RequestedTheme="Dark" IsHitTestVisible="False">
                         <Grid.Background>
@@ -91,14 +93,14 @@
                 <ResourceDictionary>
                     <ResourceDictionary.ThemeDictionaries>
                         <ResourceDictionary x:Key="Default">
-                            <SolidColorBrush x:Key="AppCardHoverBrush" Color="#FF353535" />
-                            <SolidColorBrush x:Key="AppCardPressedBrush" Color="#FF292929" />
+                            <SolidColorBrush x:Key="AppCardHoverBrush" Color="#1AFFFFFF" />
+                            <SolidColorBrush x:Key="AppCardPressedBrush" Color="#24FFFFFF" />
                             <SolidColorBrush x:Key="PreviewBackground" Color="#FF2A2E39" />
                             <Thickness x:Key="AppCardBorderThickness">0</Thickness>
                         </ResourceDictionary>
                         <ResourceDictionary x:Key="Light">
-                            <SolidColorBrush x:Key="AppCardHoverBrush" Color="White" />
-                            <SolidColorBrush x:Key="AppCardPressedBrush" Color="#FFF1F1F1" />
+                            <SolidColorBrush x:Key="AppCardHoverBrush" Color="#0F000000" />
+                            <SolidColorBrush x:Key="AppCardPressedBrush" Color="#18000000" />
                             <SolidColorBrush x:Key="PreviewBackground" Color="White" />
                             <Thickness x:Key="AppCardBorderThickness">0</Thickness>
                         </ResourceDictionary>
@@ -143,6 +145,13 @@
                     <Style x:Key="StoreCatalogGrid" TargetType="GridView">
                         <Setter Property="ItemTemplate" Value="{StaticResource ProductCard}" />
                         <Setter Property="ItemContainerStyle" Value="{StaticResource CompactCardItem}" />
+                        <Setter Property="ItemContainerTransitions">
+                            <Setter.Value>
+                                <TransitionCollection>
+                                    <EntranceThemeTransition IsStaggeringEnabled="True" FromVerticalOffset="8" />
+                                </TransitionCollection>
+                            </Setter.Value>
+                        </Setter>
                         <Setter Property="SelectionMode" Value="None" />
                         <Setter Property="IsItemClickEnabled" Value="True" />
                         <Setter Property="ItemsPanel">
@@ -151,24 +160,24 @@
                     </Style>
                 </ResourceDictionary>
             </Grid.Resources>
-            <Grid.RowDefinitions><RowDefinition Height="48" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="56" /><RowDefinition Height="*" /></Grid.RowDefinitions>
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" MinWidth="72" /><ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="300" /><ColumnDefinition Width="*" />
                     <ColumnDefinition x:Name="HeaderGap" Width="40" /><ColumnDefinition x:Name="CaptionColumn" Width="220" />
                 </Grid.ColumnDefinitions>
                 <Grid Grid.ColumnSpan="4" Background="Transparent" PointerPressed="Grip_PointerPressed"
                       PointerMoved="Grip_PointerMoved" PointerReleased="Grip_PointerEnded"
                       PointerCanceled="Grip_PointerEnded" PointerCaptureLost="Grip_PointerEnded" />
-                <StackPanel Margin="12,0,0,0" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
+                <StackPanel Margin="20,0,0,0" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
                     <Button x:Name="BackButton" Click="Back_Click" Visibility="Collapsed" Margin="0,0,-12,0"
-                            Width="32" Height="32" Padding="0" Background="Transparent" BorderThickness="0" AutomationProperties.Name="Back">
+                            Width="36" Height="36" Padding="0" Background="Transparent" BorderThickness="0" AutomationProperties.Name="Back">
                         <FontIcon FontFamily="{StaticResource StoreFluentIcons}" Glyph="&#xE72B;" FontSize="16" />
                     </Button>
-                    <Image Width="24" Height="24" Source="ms-appx:///Assets/Store/Store.png" IsHitTestVisible="False" />
-                    <TextBlock x:Name="StoreTitle" Text="Microsoft Store" FontSize="12" VerticalAlignment="Center" IsHitTestVisible="False" />
+                    <Image Width="28" Height="28" Source="ms-appx:///Assets/Store/Store.png" IsHitTestVisible="False" />
+                    <TextBlock x:Name="StoreTitle" Text="Microsoft Store" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" IsHitTestVisible="False" />
                 </StackPanel>
-                <AutoSuggestBox x:Name="CatalogSearch" Grid.ColumnSpan="2" Margin="260,0,0,0" MaxWidth="600" MinWidth="100"
+                <AutoSuggestBox x:Name="CatalogSearch" Grid.ColumnSpan="2" Margin="300,0,12,0" MaxWidth="620" MinWidth="100"
                                 VerticalAlignment="Center" QueryIcon="Find" PlaceholderText="Search apps, games, and more"
                                 AutomationProperties.Name="Search Microsoft Store" AutomationProperties.LandmarkType="Search"
                                 QuerySubmitted="CatalogSearch_QuerySubmitted" />
@@ -189,52 +198,52 @@
                     </Button>
                 </StackPanel>
             </Grid>
-            <muxc:NavigationView x:Name="Sections" Grid.Row="1" PaneDisplayMode="Left" IsPaneOpen="True"
-                                 OpenPaneLength="72" CompactPaneLength="72" IsPaneToggleButtonVisible="False"
+                <muxc:NavigationView x:Name="Sections" Grid.Row="1" PaneDisplayMode="Left" IsPaneOpen="True"
+                                  OpenPaneLength="90" CompactPaneLength="90" IsPaneToggleButtonVisible="False"
                                  IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsTitleBarAutoPaddingEnabled="False"
                                  SelectionFollowsFocus="Disabled">
                 <muxc:NavigationView.MenuItems>
                     <muxc:NavigationViewItem x:Name="HomeItem" Tag="Home" AutomationProperties.Name="Home" Style="{StaticResource RailItem}">
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
-                            <FontIcon FontFamily="{StaticResource StoreFluentIcons}" Glyph="&#xE80F;" FontSize="20" Loaded="RailIcon_Loaded" />
-                            <TextBlock Text="Home" FontSize="10" TextAlignment="Center" />
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="5">
+                            <FontIcon FontFamily="{StaticResource StoreFluentIcons}" Glyph="&#xE80F;" FontSize="28" HorizontalAlignment="Center" Loaded="RailIcon_Loaded" />
+                            <TextBlock Text="Home" FontSize="12" TextAlignment="Center" />
                         </StackPanel>
                     </muxc:NavigationViewItem>
                     <muxc:NavigationViewItem x:Name="AppsItem" Tag="Apps" AutomationProperties.Name="Apps" Style="{StaticResource RailItem}">
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
-                            <FontIcon FontFamily="{StaticResource StoreFluentIcons}" Glyph="&#xECAA;" FontSize="20" Loaded="RailIcon_Loaded" />
-                            <TextBlock Text="Apps" FontSize="10" TextAlignment="Center" />
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="5">
+                            <FontIcon FontFamily="{StaticResource StoreFluentIcons}" Glyph="&#xECAA;" FontSize="28" HorizontalAlignment="Center" Loaded="RailIcon_Loaded" />
+                            <TextBlock Text="Apps" FontSize="12" TextAlignment="Center" />
                         </StackPanel>
                     </muxc:NavigationViewItem>
                     <muxc:NavigationViewItem x:Name="GamingItem" Tag="Gaming" AutomationProperties.Name="Gaming" Style="{StaticResource RailItem}">
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
-                            <FontIcon FontFamily="{StaticResource StoreFluentIcons}" Glyph="&#xEB65;" FontSize="20" Loaded="RailIcon_Loaded" />
-                            <TextBlock Text="Gaming" FontSize="10" TextAlignment="Center" />
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="5">
+                            <FontIcon FontFamily="{StaticResource StoreFluentIcons}" Glyph="&#xEB65;" FontSize="28" HorizontalAlignment="Center" Loaded="RailIcon_Loaded" />
+                            <TextBlock Text="Gaming" FontSize="12" TextAlignment="Center" />
                         </StackPanel>
                     </muxc:NavigationViewItem>
                 </muxc:NavigationView.MenuItems>
                 <muxc:NavigationView.FooterMenuItems>
                     <muxc:NavigationViewItem Tag="Downloads" AutomationProperties.Name="Downloads" Style="{StaticResource RailItem}">
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
-                            <FontIcon FontFamily="{StaticResource StoreFluentIcons}" Glyph="&#xE896;" FontSize="20" Loaded="RailIcon_Loaded" />
-                            <TextBlock Text="Downloads" FontSize="10" TextAlignment="Center" />
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="5">
+                            <FontIcon FontFamily="{StaticResource StoreFluentIcons}" Glyph="&#xE896;" FontSize="28" HorizontalAlignment="Center" Loaded="RailIcon_Loaded" />
+                            <TextBlock Text="Downloads" FontSize="12" TextAlignment="Center" />
                         </StackPanel>
                     </muxc:NavigationViewItem>
                     <muxc:NavigationViewItem Tag="Library" AutomationProperties.Name="Library" Style="{StaticResource RailItem}">
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="4">
-                            <FontIcon FontFamily="{StaticResource StoreFluentIcons}" Glyph="&#xE8F1;" FontSize="20" Loaded="RailIcon_Loaded" />
-                            <TextBlock Text="Library" FontSize="10" TextAlignment="Center" />
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="5">
+                            <FontIcon FontFamily="{StaticResource StoreFluentIcons}" Glyph="&#xE8F1;" FontSize="28" HorizontalAlignment="Center" Loaded="RailIcon_Loaded" />
+                            <TextBlock Text="Library" FontSize="12" TextAlignment="Center" />
                         </StackPanel>
                     </muxc:NavigationViewItem>
                 </muxc:NavigationView.FooterMenuItems>
                 <ScrollViewer x:Name="PageScroll" HorizontalScrollMode="Disabled">
                     <StackPanel x:Name="PageContent" MaxWidth="1860" Padding="36,24" Spacing="12">
                         <Grid x:Name="Feature" Visibility="Collapsed" PointerEntered="Feature_PointerEntered" PointerExited="Feature_PointerExited">
-                            <Grid.RowDefinitions><RowDefinition Height="280" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="300" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
                             <ScrollViewer x:Name="PosterScroll" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
                                           HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden">
-                                <ItemsControl x:Name="Posters" ItemTemplate="{StaticResource FeaturedPoster}" VerticalAlignment="Center">
-                                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" Spacing="12" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                            <ItemsControl x:Name="Posters" ItemTemplate="{StaticResource FeaturedPoster}" VerticalAlignment="Center">
+                                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal" Spacing="16" /></ItemsPanelTemplate></ItemsControl.ItemsPanel>
                                 </ItemsControl>
                             </ScrollViewer>
                             <Button x:Name="PreviousPoster" Style="{StaticResource PosterArrow}" Visibility="Collapsed" Content="&#xEDD9;" Loaded="PressMotion_Loaded"
@@ -344,29 +353,37 @@
                             </GridView.ItemContainerTransitions>
                         </GridView>
                         <Button x:Name="MoreCatalogItems" Visibility="Collapsed" Content="Load more" Click="MoreCatalogItems_Click" />
-                        <StackPanel x:Name="ProductDetails" Visibility="Collapsed" Spacing="20">
-                            <Grid CornerRadius="8" RequestedTheme="Dark">
-                                <Image x:Name="DetailCover" Stretch="UniformToFill" />
-                                <Border>
-                                    <Border.Background>
-                                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                                            <GradientStop Color="#E0000000" Offset="0" /><GradientStop Color="#88000000" Offset="1" />
-                                        </LinearGradientBrush>
-                                    </Border.Background>
-                                </Border>
-                                <Grid Padding="16,20,16,16" ColumnSpacing="24" RowSpacing="16">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                                    <Border Margin="0,8,0,0" Width="84" Height="84" CornerRadius="8"><Image x:Name="DetailIcon" /></Border>
-                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="6">
-                                        <TextBlock x:Name="DetailTitle" FontSize="28" FontWeight="SemiBold" Foreground="White"
-                                                   TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1" />
-                                        <TextBlock x:Name="DetailPublisher" Foreground="White" TextWrapping="Wrap" />
-                                        <TextBlock x:Name="DetailCategory" Foreground="White" />
+                            <StackPanel x:Name="ProductDetails" Visibility="Collapsed" Spacing="20">
+                                <StackPanel.Transitions>
+                                    <TransitionCollection>
+                                        <EntranceThemeTransition FromVerticalOffset="12" />
+                                    </TransitionCollection>
+                                </StackPanel.Transitions>
+                            <Grid HorizontalAlignment="Stretch">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Image x:Name="DetailCover" Grid.Row="0" Width="1" Height="1" Opacity="0"
+                                       IsHitTestVisible="False" />
+                                <Grid Grid.Row="0" Margin="0,12,0,0" ColumnSpacing="24" HorizontalAlignment="Left">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="104" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                    <Border Width="104" Height="104" CornerRadius="8" VerticalAlignment="Top"
+                                            Background="{ThemeResource SystemControlHighlightAltChromeWhiteBrush}">
+                                        <Image x:Name="DetailIcon" Stretch="UniformToFill" />
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Top" Spacing="6">
+                                        <TextBlock x:Name="DetailTitle" FontSize="40" LineHeight="48" FontWeight="SemiBold"
+                                                   MaxLines="2" TextWrapping="WrapWholeWords" TextTrimming="CharacterEllipsis"
+                                                   AutomationProperties.HeadingLevel="Level1" />
+                                        <TextBlock x:Name="DetailPublisher" Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}" TextWrapping="Wrap" />
+                                        <TextBlock x:Name="DetailCategory" Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}" />
                                     </StackPanel>
-                                    <TextBlock x:Name="DetailDescription" Grid.Row="1" Grid.ColumnSpan="2" HorizontalAlignment="Left"
-                                               MaxWidth="540" Foreground="White" TextWrapping="Wrap" />
-                                    <StackPanel Grid.Row="2" Grid.ColumnSpan="2" Spacing="8">
+                                </Grid>
+                                <TextBlock x:Name="DetailDescription" Grid.Row="1" Margin="0,16,0,0" HorizontalAlignment="Left"
+                                           MaxWidth="680" MaxLines="3" TextTrimming="CharacterEllipsis" TextWrapping="WrapWholeWords" />
+                                <StackPanel Grid.Row="2" Margin="0,16,0,20" Spacing="8">
                                         <Grid MaxWidth="430" MinHeight="48" ColumnSpacing="8" HorizontalAlignment="Left">
                                             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
                                             <Button x:Name="GetButton" Grid.ColumnSpan="2" Content="Get" IsEnabled="False" MinWidth="110"
@@ -385,12 +402,12 @@
                                             </Grid>
                                             <Button x:Name="CancelDownloadButton" Grid.Column="1" Visibility="Collapsed"
                                                     Content="Cancel" VerticalAlignment="Center" Click="CancelDownload_Click" Loaded="PressMotion_Loaded" />
-                                            <CheckBox x:Name="RepackAndSignOption" Grid.Column="2" Content="Add Mouse support"
+                                            <CheckBox x:Name="RepackAndSignOption" Grid.Column="2" Content="Add Mouse support" Visibility="Collapsed"
                                                       IsChecked="False" IsEnabled="False" MinWidth="0" Padding="0"
                                                       VerticalAlignment="Center" />
                                         </Grid>
                                         <TextBlock x:Name="GetStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                                        <muxc:Expander Header="Device Portal connection" HorizontalAlignment="Left">
+                                        <muxc:Expander x:Name="PortalOptions" Header="Device Portal connection" HorizontalAlignment="Left">
                                             <StackPanel Spacing="8">
                                                 <TextBox x:Name="PortalUser" Header="Username (optional)" />
                                                 <PasswordBox x:Name="PortalPassword" Header="Password" />
@@ -398,11 +415,10 @@
                                             </StackPanel>
                                         </muxc:Expander>
                                     </StackPanel>
-                                </Grid>
                             </Grid>
-                            <StackPanel x:Name="ScreenshotSection" x:Load="False" Visibility="Collapsed" Spacing="8">
+                            <StackPanel x:Name="ScreenshotSection" x:Load="False" Visibility="Collapsed" Spacing="20" MaxWidth="1170" HorizontalAlignment="Left">
                                 <TextBlock Text="Screenshots" FontSize="20" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level2" />
-                                <FlipView x:Name="ProductScreenshots" Height="220" MaxWidth="420" HorizontalAlignment="Left"
+                                <FlipView x:Name="ProductScreenshots" Height="360" Width="640" HorizontalAlignment="Left"
                                           AutomationProperties.Name="Product screenshots">
                                     <FlipView.ItemTemplate>
                                         <DataTemplate><Image Source="{Binding}" Stretch="Uniform" /></DataTemplate>
@@ -413,7 +429,7 @@
                     </StackPanel>
                 </ScrollViewer>
             </muxc:NavigationView>
-            <Canvas x:Name="PreviewLayer" Grid.Row="1" Margin="72,0,0,0">
+            <Canvas x:Name="PreviewLayer" Grid.Row="1" Margin="90,0,0,0">
                 <Grid x:Name="ShadowHost" IsHitTestVisible="False" Visibility="{Binding Visibility, ElementName=CardPreview}">
                     <Rectangle x:Name="ShadowMask" Fill="{ThemeResource PreviewBackground}" RadiusX="8" RadiusY="8" />
                 </Grid>

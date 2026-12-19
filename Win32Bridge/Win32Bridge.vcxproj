@@ -103,7 +103,7 @@
     </ClCompile>
     <Link>
       <ModuleDefinitionFile>Win32Bridge.def</ModuleDefinitionFile>
-      <AdditionalDependencies>dwrite.lib;windowscodecs.lib;ole32.lib;oleaut32.lib;bcrypt.lib;d3d11.lib;dxgi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>d2d1.lib;dwrite.lib;windowscodecs.lib;ole32.lib;oleaut32.lib;bcrypt.lib;d3d11.lib;dxgi.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|ARM64'">
@@ -170,6 +170,9 @@
     <ClInclude Include="Bridge\CRT\CrtFileDescriptors.h" />
     <ClInclude Include="Bridge\CRT\CrtStartupFiles.h" />
     <ClInclude Include="Bridge\CRT\CrtStdio.h" />
+    <ClInclude Include="Bridge\CRT\X86Io.h" />
+    <ClInclude Include="Bridge\CRT\X86Io.inl" />
+    <ClInclude Include="Bridge\X86\GuestX86Streams.h" />
     <ClInclude Include="Bridge\CRT\CrtFormatting.h" />
     <ClInclude Include="Bridge\CRT\CrtScanning.h" />
     <ClInclude Include="Bridge\CRT\CrtExceptions.h" />
@@ -204,6 +207,7 @@
     <ClInclude Include="Bridge\FileStreams.h" />
     <ClInclude Include="Bridge\WindowsCodecs.h" />
     <ClInclude Include="Bridge\DirectX\GraphicsShims.h" />
+    <ClInclude Include="Bridge\DirectX\AudioShims.h" />
     <ClInclude Include="Bridge\DirectX\GraphicsDevice.inl" />
     <ClInclude Include="Bridge\DirectX\GraphicsD3D11Context.inl" />
     <ClInclude Include="Bridge\DirectX\GraphicsD3D11Texture.inl" />
@@ -246,6 +250,20 @@
     <ClInclude Include="Bridge\MouseInput.h" />
     <ClInclude Include="Bridge\GDI\MiniGdi.h" />
     <ClInclude Include="Bridge\PeImage.h" />
+    <ClInclude Include="Bridge\X86\GuestX86.h" />
+    <ClInclude Include="Bridge\X86\GuestX86Tls.h" />
+    <ClInclude Include="Bridge\X86\GuestX86Heap.h" />
+    <ClInclude Include="Bridge\X86\GuestX86Startup.h" />
+    <ClInclude Include="Bridge\X86\GuestX86Text.h" />
+    <ClInclude Include="Bridge\X86\GuestX86Float.h" />
+    <ClInclude Include="Bridge\X86\GuestX86Messages.h" />
+    <ClInclude Include="Bridge\X86\GuestX86Files.h" />
+    <ClInclude Include="Bridge\X86\GuestX86Modules.h" />
+    <ClInclude Include="Bridge\X86\GuestX86Resources.h" />
+    <ClInclude Include="Bridge\X86\GuestX86Gui.h" />
+    <ClInclude Include="Bridge\X86\GuestX86Imports.h" />
+    <ClInclude Include="Bridge\X86\Tiramisu\x86_cpu.h" />
+    <None Include="Bridge\X86\Tiramisu\LICENSE" />
     <ClInclude Include="Bridge\PeMapper.h" />
     <ClInclude Include="Bridge\RuntimeImage.h" />
     <ClInclude Include="Bridge\X64UnwindValidation.h" />
@@ -279,6 +297,7 @@
     <ClCompile Include="Bridge\FileStreams.cpp" />
     <ClCompile Include="Bridge\WindowsCodecs.cpp" />
     <ClCompile Include="Bridge\DirectX\GraphicsShims.cpp" />
+    <ClCompile Include="Bridge\DirectX\AudioShims.cpp" />
     <ClCompile Include="Bridge\Shell32Shims.cpp" />
     <ClCompile Include="Bridge\GDI\Gdi32Shims.cpp" />
     <ClCompile Include="Bridge\GuestKernel.cpp" />
@@ -296,6 +315,18 @@
     <ClCompile Include="Bridge\MouseInput.cpp" />
     <ClCompile Include="Bridge\GDI\MiniGdi.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="Bridge\X86\GuestX86.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <CompileAsWinRT>false</CompileAsWinRT>
+    </ClCompile>
+    <ClCompile Include="Bridge\X86\Tiramisu\x86_exec.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <CompileAsWinRT>false</CompileAsWinRT>
+    </ClCompile>
+    <ClCompile Include="Bridge\X86\Tiramisu\x86_jit.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <CompileAsWinRT>false</CompileAsWinRT>
     </ClCompile>
     <ClCompile Include="Bridge\PeImage.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>

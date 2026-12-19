@@ -661,7 +661,7 @@ BOOL WINAPI BridgeGetCPInfo(UINT codePage, LPCPINFO information)
         SetGuestLastError(ERROR_INVALID_PARAMETER);
         return FALSE;
     }
-    const BOOL result = ::GetCPInfo(codePage, information);
+    const BOOL result = ::GetCPInfo(ResolveGuestCodePage(codePage), information);
     SetGuestLastError(result ? ERROR_SUCCESS : ::GetLastError());
     return result;
 }
@@ -1822,19 +1822,19 @@ int WINAPI BridgeGetLocaleInfoEx(
 BOOL WINAPI BridgeGetStringTypeW(
     DWORD type, LPCWCH source, int count, LPWORD result)
 {
-    return ::GetStringTypeW(type, source, count, result);
+    return GuestNlsResult(::GetStringTypeW(type, source, count, result));
 }
 
 BOOL WINAPI BridgeGetStringTypeExW(
     LCID locale, DWORD type, LPCWCH source, int count, LPWORD result)
 {
-    return ::GetStringTypeExW(locale, type, source, count, result);
+    return GuestNlsResult(::GetStringTypeExW(BridgeConvertDefaultLocale(locale), type, source, count, result));
 }
 
 BOOL WINAPI BridgeGetStringTypeExA(
     LCID locale, DWORD type, LPCSTR source, int count, LPWORD result)
 {
-    return ::GetStringTypeExA(locale, type, source, count, result);
+    return GuestNlsResult(::GetStringTypeExA(BridgeConvertDefaultLocale(locale), type, source, count, result));
 }
 
 int WINAPI BridgeGetDateFormatEx(

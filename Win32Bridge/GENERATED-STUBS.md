@@ -12,7 +12,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 
 | Library | Exports | Binding | Existing limited | Generated typed | Diagnostic only | Pending forwarder | Data | Unclassified | Diagnostic coverage |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 121051 | 3596 | 338 | 3 | 82586 | 1900 | 3432 | 29196 | 71.5% |
+| **Total** | 121051 | 3697 | 338 | 3 | 82485 | 1900 | 3432 | 29196 | 71.5% |
 | `1394bus.sys` | 3 | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 100.0% |
 | `accessibilitycpl.dll` | 6 | 0 | 0 | 0 | 2 | 0 | 0 | 4 | 33.3% |
 | `acgenral.dll` | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 100.0% |
@@ -59,7 +59,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `api-ms-win-core-io-l1-1-0.dll` | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 0.0% |
 | `api-ms-win-core-libraryloader-l1-1-0.dll` | 23 | 0 | 0 | 0 | 0 | 0 | 0 | 23 | 0.0% |
 | `api-ms-win-core-localization-l1-1-0.dll` | 47 | 0 | 0 | 0 | 0 | 0 | 0 | 47 | 0.0% |
-| `api-ms-win-core-localization-l1-2-0.dll` | 59 | 32 | 0 | 0 | 27 | 0 | 0 | 0 | 100.0% |
+| `api-ms-win-core-localization-l1-2-0.dll` | 59 | 39 | 0 | 0 | 20 | 0 | 0 | 0 | 100.0% |
 | `api-ms-win-core-localregistry-l1-1-0.dll` | 40 | 0 | 0 | 0 | 0 | 0 | 0 | 40 | 0.0% |
 | `api-ms-win-core-memory-l1-1-0.dll` | 16 | 0 | 0 | 0 | 0 | 0 | 0 | 16 | 0.0% |
 | `api-ms-win-core-misc-l1-1-0.dll` | 34 | 0 | 0 | 0 | 0 | 0 | 0 | 34 | 0.0% |
@@ -96,7 +96,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `api-ms-win-crt-utility-l1-1-0.dll` | 30 | 0 | 0 | 0 | 12 | 18 | 0 | 0 | 40.0% |
 | `api-ms-win-downlevel-advapi32-l1-1-0.dll` | 145 | 38 | 0 | 0 | 106 | 1 | 0 | 0 | 99.3% |
 | `api-ms-win-downlevel-advapi32-l2-1-0.dll` | 14 | 4 | 0 | 0 | 10 | 0 | 0 | 0 | 100.0% |
-| `api-ms-win-downlevel-normaliz-l1-1-0.dll` | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 100.0% |
+| `api-ms-win-downlevel-normaliz-l1-1-0.dll` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 100.0% |
 | `api-ms-win-downlevel-ole32-l1-1-0.dll` | 48 | 32 | 0 | 0 | 16 | 0 | 0 | 0 | 100.0% |
 | `api-ms-win-downlevel-shell32-l1-1-0.dll` | 3 | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 100.0% |
 | `api-ms-win-downlevel-shlwapi-l1-1-0.dll` | 155 | 107 | 0 | 0 | 48 | 0 | 0 | 0 | 100.0% |
@@ -519,7 +519,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `cscript.exe` | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0.0% |
 | `csrsrv.dll` | 32 | 0 | 0 | 0 | 27 | 0 | 0 | 5 | 84.4% |
 | `culture.dll` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 100.0% |
-| `d2d1.dll` | 5 | 0 | 0 | 0 | 5 | 0 | 0 | 0 | 100.0% |
+| `d2d1.dll` | 5 | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 100.0% |
 | `d3d10.dll` | 29 | 0 | 0 | 0 | 27 | 0 | 0 | 2 | 93.1% |
 | `d3d10_1.dll` | 29 | 0 | 0 | 0 | 27 | 0 | 0 | 2 | 93.1% |
 | `d3d10_1core.dll` | 40 | 0 | 0 | 0 | 6 | 0 | 0 | 34 | 15.0% |
@@ -643,7 +643,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `dwmapi.dll` | 55 | 2 | 16 | 0 | 37 | 0 | 0 | 0 | 100.0% |
 | `dwmcore.dll` | 54 | 0 | 0 | 0 | 42 | 0 | 0 | 12 | 77.8% |
 | `dwmredir.dll` | 14 | 0 | 0 | 0 | 8 | 0 | 0 | 6 | 57.1% |
-| `dwrite.dll` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 100.0% |
+| `dwrite.dll` | 1 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 100.0% |
 | `dxapi.sys` | 7 | 0 | 0 | 0 | 5 | 0 | 0 | 2 | 71.4% |
 | `dxdiagn.dll` | 4 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 100.0% |
 | `dxg.sys` | 3 | 0 | 0 | 0 | 2 | 0 | 0 | 1 | 66.7% |
@@ -1221,8 +1221,8 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `kdcom.dll` | 9 | 0 | 0 | 0 | 9 | 0 | 0 | 0 | 100.0% |
 | `kdusb.dll` | 9 | 0 | 0 | 0 | 9 | 0 | 0 | 0 | 100.0% |
 | `kerberos.dll` | 10 | 0 | 0 | 0 | 9 | 0 | 0 | 1 | 90.0% |
-| `kernel32.dll` | 1387 | 569 | 67 | 3 | 720 | 4 | 0 | 24 | 98.0% |
-| `kernelbase.dll` | 626 | 351 | 15 | 0 | 248 | 0 | 0 | 12 | 98.1% |
+| `kernel32.dll` | 1387 | 582 | 67 | 3 | 707 | 4 | 0 | 24 | 98.0% |
+| `kernelbase.dll` | 626 | 356 | 15 | 0 | 243 | 0 | 0 | 12 | 98.1% |
 | `keyiso.dll` | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 100.0% |
 | `keymgr.dll` | 10 | 0 | 0 | 0 | 9 | 0 | 0 | 1 | 90.0% |
 | `kmddsp.tsp` | 37 | 0 | 0 | 0 | 37 | 0 | 0 | 0 | 100.0% |
@@ -1538,7 +1538,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `nlscoremig.dll` | 5 | 0 | 0 | 0 | 4 | 0 | 0 | 1 | 80.0% |
 | `nlsdl.dll` | 4 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 100.0% |
 | `nlssorting.dll` | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 100.0% |
-| `normaliz.dll` | 5 | 2 | 0 | 0 | 3 | 0 | 0 | 0 | 100.0% |
+| `normaliz.dll` | 5 | 5 | 0 | 0 | 0 | 0 | 0 | 0 | 100.0% |
 | `normalization.dll` | 3 | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 100.0% |
 | `npmproxy.dll` | 5 | 0 | 0 | 0 | 1 | 0 | 0 | 4 | 20.0% |
 | `nrpsrv.dll` | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 100.0% |
@@ -1575,10 +1575,10 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `odbctrac.dll` | 123 | 0 | 0 | 0 | 121 | 0 | 0 | 2 | 98.4% |
 | `oemhelpins.dll` | 2 | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 50.0% |
 | `ogldrv.dll` | 17 | 0 | 0 | 0 | 13 | 0 | 0 | 4 | 76.5% |
-| `ole32.dll` | 458 | 76 | 0 | 0 | 346 | 0 | 0 | 36 | 92.1% |
+| `ole32.dll` | 458 | 77 | 0 | 0 | 345 | 0 | 0 | 36 | 92.1% |
 | `oleacc.dll` | 24 | 0 | 0 | 0 | 21 | 0 | 3 | 0 | 87.5% |
 | `oleacchooks.dll` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 100.0% |
-| `oleaut32.dll` | 412 | 289 | 0 | 0 | 118 | 0 | 0 | 5 | 98.8% |
+| `oleaut32.dll` | 412 | 337 | 0 | 0 | 70 | 0 | 0 | 5 | 98.8% |
 | `oledlg.dll` | 23 | 0 | 0 | 0 | 23 | 0 | 0 | 0 | 100.0% |
 | `oleprn.dll` | 4 | 0 | 0 | 0 | 2 | 0 | 0 | 2 | 50.0% |
 | `onex.dll` | 28 | 0 | 0 | 0 | 28 | 0 | 0 | 0 | 100.0% |
@@ -1669,7 +1669,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `profapi.dll` | 6 | 0 | 0 | 0 | 6 | 0 | 0 | 0 | 100.0% |
 | `profprov.dll` | 4 | 0 | 0 | 0 | 2 | 0 | 0 | 2 | 50.0% |
 | `profsvc.dll` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 100.0% |
-| `propsys.dll` | 254 | 0 | 0 | 0 | 249 | 0 | 0 | 5 | 98.0% |
+| `propsys.dll` | 254 | 16 | 0 | 0 | 233 | 0 | 0 | 5 | 98.0% |
 | `provsvc.dll` | 3 | 0 | 0 | 0 | 2 | 0 | 0 | 1 | 66.7% |
 | `provthrd.dll` | 954 | 0 | 0 | 0 | 577 | 0 | 3 | 374 | 60.5% |
 | `ps5ui.dll` | 33 | 0 | 0 | 0 | 29 | 0 | 0 | 4 | 87.9% |

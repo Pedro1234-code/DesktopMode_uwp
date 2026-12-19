@@ -18,8 +18,63 @@
 #include <coml2api.h>
 #include <ctxtcall.h>
 #include <propidl.h>
+#include <propsys.h>
+#include <propvarutil.h>
 #include <roapi.h>
 #include <objidl.h>
+#include <oaidl.h>
+
+// Guest Automation vtables omitted by the AppContainer SDK partition.
+#ifndef __IErrorInfo_INTERFACE_DEFINED__
+MIDL_INTERFACE("1CF2B120-547D-101B-8E65-08002B2BD119") IErrorInfo : public IUnknown
+{
+    virtual HRESULT STDMETHODCALLTYPE GetGUID(GUID*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetSource(BSTR*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDescription(BSTR*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetHelpFile(BSTR*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetHelpContext(DWORD*) = 0;
+};
+#endif
+#ifndef __ICreateErrorInfo_INTERFACE_DEFINED__
+MIDL_INTERFACE("22F03340-547D-101B-8E65-08002B2BD119") ICreateErrorInfo : public IUnknown
+{
+    virtual HRESULT STDMETHODCALLTYPE SetGUID(REFGUID) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetSource(LPOLESTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDescription(LPOLESTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetHelpFile(LPOLESTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetHelpContext(DWORD) = 0;
+};
+#endif
+#ifndef __ISupportErrorInfo_INTERFACE_DEFINED__
+MIDL_INTERFACE("DF0B3D60-548F-101B-8E65-08002B2BD119") ISupportErrorInfo : public IUnknown
+{
+    virtual HRESULT STDMETHODCALLTYPE InterfaceSupportsErrorInfo(REFIID) = 0;
+};
+#endif
+#ifndef __ITypeInfo_INTERFACE_DEFINED__
+MIDL_INTERFACE("00020401-0000-0000-C000-000000000046") ITypeInfo : public IUnknown
+{
+    virtual HRESULT STDMETHODCALLTYPE GetTypeAttr(TYPEATTR**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetTypeComp(ITypeComp**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetFuncDesc(UINT, FUNCDESC**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetVarDesc(UINT, VARDESC**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetNames(MEMBERID, BSTR*, UINT, UINT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetRefTypeOfImplType(UINT, HREFTYPE*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetImplTypeFlags(UINT, INT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetIDsOfNames(LPOLESTR*, UINT, MEMBERID*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE Invoke(PVOID, MEMBERID, WORD, DISPPARAMS*, VARIANT*, EXCEPINFO*, UINT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDocumentation(MEMBERID, BSTR*, BSTR*, DWORD*, BSTR*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDllEntry(MEMBERID, INVOKEKIND, BSTR*, BSTR*, WORD*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetRefTypeInfo(HREFTYPE, ITypeInfo**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE AddressOfMember(MEMBERID, INVOKEKIND, PVOID*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE CreateInstance(IUnknown*, REFIID, PVOID*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetMops(MEMBERID, BSTR*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetContainingTypeLib(ITypeLib**, UINT*) = 0;
+    virtual void STDMETHODCALLTYPE ReleaseTypeAttr(TYPEATTR*) = 0;
+    virtual void STDMETHODCALLTYPE ReleaseFuncDesc(FUNCDESC*) = 0;
+    virtual void STDMETHODCALLTYPE ReleaseVarDesc(VARDESC*) = 0;
+};
+#endif
 #include <cstring>
 
 #include <chrono>
@@ -1469,6 +1524,7 @@ ImportResolution Win32Bridge::Bridge::ResolveOleImport(const ImportedSymbol& sym
         else if (Name(symbol.name, L"fmtidtopropstgname")) result.targetAddress = reinterpret_cast<ULONGLONG>(&::FmtIdToPropStgName);
         else if (Name(symbol.name, L"propstgnametofmtid")) result.targetAddress = reinterpret_cast<ULONGLONG>(&::PropStgNameToFmtId);
         else if (Name(symbol.name, L"propvariantcopy")) result.targetAddress = reinterpret_cast<ULONGLONG>(&::PropVariantCopy);
+        else if (Name(symbol.name, L"propvariantchangetype")) result.targetAddress = reinterpret_cast<ULONGLONG>(&::PropVariantChangeType);
         else if (Name(symbol.name, L"propvariantclear")) result.targetAddress = reinterpret_cast<ULONGLONG>(&::PropVariantClear);
         else if (Name(symbol.name, L"freepropvariantarray")) result.targetAddress = reinterpret_cast<ULONGLONG>(&::FreePropVariantArray);
         else if (Name(symbol.name, L"readclassstg")) result.targetAddress = reinterpret_cast<ULONGLONG>(&::ReadClassStg);
@@ -1513,6 +1569,26 @@ ImportResolution Win32Bridge::Bridge::ResolveOleImport(const ImportedSymbol& sym
         else if (Name(symbol.name, L"GetClassFile")) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetClassFile);
         else if (Name(symbol.name, L"isequalguid") || Name(symbol.name, L"isequalclsid") || Name(symbol.name, L"isequaliid")) result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsEqualGuid);
     }
+    else if (Name(symbol.library, L"propsys.dll") && !symbol.importedByOrdinal)
+    {
+        // Only in-memory property data and stores. File handlers require guest VFS routing.
+        if (symbol.name == L"InitPropVariantFromCLSID") result.targetAddress = reinterpret_cast<ULONGLONG>(&::InitPropVariantFromCLSID);
+        else if (symbol.name == L"InitPropVariantFromFileTime") result.targetAddress = reinterpret_cast<ULONGLONG>(&::InitPropVariantFromFileTime);
+        else if (symbol.name == L"InitVariantFromBuffer") result.targetAddress = reinterpret_cast<ULONGLONG>(&::InitVariantFromBuffer);
+        else if (symbol.name == L"PSCreateAdapterFromPropertyStore") result.targetAddress = reinterpret_cast<ULONGLONG>(&::PSCreateAdapterFromPropertyStore);
+        else if (symbol.name == L"PSCreateMemoryPropertyStore") result.targetAddress = reinterpret_cast<ULONGLONG>(&::PSCreateMemoryPropertyStore);
+        else if (symbol.name == L"PSCreatePropertyStoreFromObject") result.targetAddress = reinterpret_cast<ULONGLONG>(&::PSCreatePropertyStoreFromObject);
+        else if (symbol.name == L"PropVariantChangeType") result.targetAddress = reinterpret_cast<ULONGLONG>(&::PropVariantChangeType);
+        else if (symbol.name == L"PropVariantCompareEx") result.targetAddress = reinterpret_cast<ULONGLONG>(&::PropVariantCompareEx);
+        else if (symbol.name == L"PropVariantToBSTR") result.targetAddress = reinterpret_cast<ULONGLONG>(&::PropVariantToBSTR);
+        else if (symbol.name == L"PropVariantToBoolean") result.targetAddress = reinterpret_cast<ULONGLONG>(&::PropVariantToBoolean);
+        else if (symbol.name == L"PropVariantToGUID") result.targetAddress = reinterpret_cast<ULONGLONG>(&::PropVariantToGUID);
+        else if (symbol.name == L"PropVariantToStringAlloc") result.targetAddress = reinterpret_cast<ULONGLONG>(&::PropVariantToStringAlloc);
+        else if (symbol.name == L"PropVariantToStringWithDefault") result.targetAddress = reinterpret_cast<ULONGLONG>(&::PropVariantToStringWithDefault);
+        else if (symbol.name == L"PropVariantToVariant") result.targetAddress = reinterpret_cast<ULONGLONG>(&::PropVariantToVariant);
+        else if (symbol.name == L"VariantToGUID") result.targetAddress = reinterpret_cast<ULONGLONG>(&::VariantToGUID);
+        else if (symbol.name == L"VariantToPropVariant") result.targetAddress = reinterpret_cast<ULONGLONG>(&::VariantToPropVariant);
+    }
     else if (Name(symbol.library, L"oleaut32.dll"))
     {
         ImportedSymbol named = symbol;
@@ -1525,6 +1601,11 @@ ImportResolution Win32Bridge::Bridge::ResolveOleImport(const ImportedSymbol& sym
             else if (named.name == L"SysFreeString") result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSysFreeString);
             else if (named.name == L"SysStringLen") result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSysStringLen);
             else if (named.name == L"SysStringByteLen") result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSysStringByteLen);
+            else if (named.name == L"VarCmp")
+            {
+                using Compare = HRESULT (WINAPI*)(LPVARIANT, LPVARIANT, LCID, ULONG);
+                result.targetAddress = reinterpret_cast<ULONGLONG>(static_cast<Compare>(&::VarCmp));
+            }
             else if (named.name == L"VariantClear") result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeVariantClear);
             else if (named.name == L"VariantCopy") result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeVariantCopy);
             else if (named.name == L"DispGetParam") result.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDispGetParam);

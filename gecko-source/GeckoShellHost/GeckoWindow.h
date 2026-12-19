@@ -15,6 +15,7 @@ struct GeckoWindow : GeckoWindowT<GeckoWindow> {
   uint32_t Error() const;
   uint32_t TextInputState() const;
   bool UpdateFrame();
+  uint64_t BitmapFrameSerial() const noexcept;
   void SetViewport(double width, double height);
   void SetActive(bool active);
   bool OpenUrl(hstring const& url);
@@ -24,6 +25,7 @@ struct GeckoWindow : GeckoWindowT<GeckoWindow> {
   void SendText(hstring const& text);
   int32_t TakeWindowCommand();
   bool ContextAction(hstring const& action);
+  bool LaunchWineExecutable(hstring const& path);
   void RequestClose();
   void Close();
 
@@ -38,6 +40,7 @@ struct GeckoWindow : GeckoWindowT<GeckoWindow> {
   uint64_t frameSerial_ = 0;
   int32_t bitmapWidth_ = 0, bitmapHeight_ = 0;
   bool softwareVisible_ = false;
+  bool softwareBitmapNeedsAttach_ = false;
   Windows::UI::Core::CoreDispatcher dispatcher_{nullptr};
   hstring url_;
   uint64_t id_ = 0;

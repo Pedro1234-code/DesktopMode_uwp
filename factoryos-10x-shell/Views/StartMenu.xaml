@@ -8,6 +8,30 @@
     mc:Ignorable="d">
 
     <Page.Resources>
+        <ResourceDictionary>
+        <ResourceDictionary.ThemeDictionaries>
+            <ResourceDictionary x:Key="Light">
+                <SolidColorBrush x:Key="StartBodyLayer" Color="#40FFFFFF" />
+                <SolidColorBrush x:Key="StartBodyStroke" Color="#0F000000" />
+                <SolidColorBrush x:Key="StartSurfaceStroke" Color="#66757575" />
+                <SolidColorBrush x:Key="StartHover" Color="#B3FFFFFF" />
+                <SolidColorBrush x:Key="StartPressed" Color="#80FFFFFF" />
+            </ResourceDictionary>
+            <ResourceDictionary x:Key="Default">
+                <SolidColorBrush x:Key="StartBodyLayer" Color="#09FFFFFF" />
+                <SolidColorBrush x:Key="StartBodyStroke" Color="#19000000" />
+                <SolidColorBrush x:Key="StartSurfaceStroke" Color="#66757575" />
+                <SolidColorBrush x:Key="StartHover" Color="#0FFFFFFF" />
+                <SolidColorBrush x:Key="StartPressed" Color="#0AFFFFFF" />
+            </ResourceDictionary>
+            <ResourceDictionary x:Key="HighContrast">
+                <SolidColorBrush x:Key="StartBodyLayer" Color="{ThemeResource SystemColorWindowColor}" />
+                <SolidColorBrush x:Key="StartBodyStroke" Color="{ThemeResource SystemColorWindowTextColor}" />
+                <SolidColorBrush x:Key="StartSurfaceStroke" Color="{ThemeResource SystemColorWindowTextColor}" />
+                <SolidColorBrush x:Key="StartHover" Color="{ThemeResource SystemColorHighlightColor}" />
+                <SolidColorBrush x:Key="StartPressed" Color="{ThemeResource SystemColorGrayTextColor}" />
+            </ResourceDictionary>
+        </ResourceDictionary.ThemeDictionaries>
         <Style x:Key="Windows11StartEntryStyle" TargetType="Button">
             <Setter Property="Padding" Value="11,4" />
             <Setter Property="Background" Value="Transparent" />
@@ -22,12 +46,12 @@
                                     <VisualState x:Name="Normal" />
                                     <VisualState x:Name="PointerOver">
                                         <VisualState.Setters>
-                                            <Setter Target="Backplate.Background" Value="{ThemeResource Windows11ItemHoverFill}" />
+                                            <Setter Target="Backplate.Background" Value="{ThemeResource StartHover}" />
                                         </VisualState.Setters>
                                     </VisualState>
                                     <VisualState x:Name="Pressed">
                                         <VisualState.Setters>
-                                            <Setter Target="Backplate.Background" Value="{ThemeResource Windows11ItemPressedFill}" />
+                                            <Setter Target="Backplate.Background" Value="{ThemeResource StartPressed}" />
                                         </VisualState.Setters>
                                     </VisualState>
                                     <VisualState x:Name="Disabled">
@@ -61,6 +85,126 @@
             x:Key="WhiteTintBrushNormal"
             Opacity="0.1"
             Color="Gray" />
+
+        <ItemsPanelTemplate x:Key="ListItemsPanelTemplate">
+            <ItemsStackPanel AreStickyGroupHeadersEnabled="False" />
+        </ItemsPanelTemplate>
+        <ItemsPanelTemplate x:Key="GridItemsPanelTemplate">
+            <ItemsWrapGrid Margin="32,0,0,14" AreStickyGroupHeadersEnabled="False" MaximumRowsOrColumns="8" Orientation="Horizontal" ItemWidth="96" ItemHeight="84" />
+        </ItemsPanelTemplate>
+        <ItemsPanelTemplate x:Key="CategoryItemsPanelTemplate">
+            <ItemsWrapGrid Margin="64,0,0,11" AreStickyGroupHeadersEnabled="False" MaximumRowsOrColumns="4" Orientation="Horizontal" ItemWidth="172" ItemHeight="196" />
+        </ItemsPanelTemplate>
+        <DataTemplate x:Key="AllAppsCategoryViewItemDataTemplateGrid_2511">
+            <Button Style="{StaticResource Windows11StartEntryStyle}" Padding="0" HorizontalAlignment="Left" Click="Category_Click" CornerRadius="8">
+                <StackPanel Width="156" Spacing="6">
+                    <Border Height="156" Background="{ThemeResource StartHover}" CornerRadius="8">
+                        <ItemsControl ItemsSource="{Binding Preview}" VerticalAlignment="Center" HorizontalAlignment="Center">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><VariableSizedWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="3" ItemWidth="46" ItemHeight="46" /></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Width="34" Height="34">
+                                        <FontIcon Glyph="{Binding IconGlyph}" FontSize="24" />
+                                        <Image Source="{Binding IconSource}" Stretch="Uniform" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </Border>
+                    <TextBlock Text="{Binding Title}" TextAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="12" />
+                </StackPanel>
+            </Button>
+        </DataTemplate>
+        <Style x:Key="StartHeaderButtonStyle" TargetType="Button" BasedOn="{StaticResource Windows11StartEntryStyle}">
+            <Setter Property="HorizontalAlignment" Value="Right" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Padding" Value="11,5,9,6" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Margin" Value="0,0,52,0" />
+        </Style>
+        <!-- StartResources.xaml: PinnedListTileStyle, hosted by a UWP Button. -->
+        <Style x:Key="PinnedListTileStyle" TargetType="Button" BasedOn="{StaticResource Windows11StartEntryStyle}">
+            <Setter Property="Width" Value="96" />
+            <Setter Property="Height" Value="84" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid Background="Transparent">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal" />
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters>
+                                            <Setter Target="TilePlate.Background" Value="{ThemeResource StartHover}" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="TilePlate.Background" Value="{ThemeResource StartPressed}" />
+                                        </VisualState.Setters>
+                                        <Storyboard>
+                                            <DoubleAnimationUsingKeyFrames Storyboard.TargetName="LogoContainer" Storyboard.TargetProperty="(UIElement.RenderTransform).(CompositeTransform.ScaleX)">
+                                                <SplineDoubleKeyFrame KeyTime="0:0:0.167" KeySpline="0,0 0,1" Value="0.8" />
+                                            </DoubleAnimationUsingKeyFrames>
+                                            <DoubleAnimationUsingKeyFrames Storyboard.TargetName="LogoContainer" Storyboard.TargetProperty="(UIElement.RenderTransform).(CompositeTransform.ScaleY)">
+                                                <SplineDoubleKeyFrame KeyTime="0:0:0.167" KeySpline="0,0 0,1" Value="0.8" />
+                                            </DoubleAnimationUsingKeyFrames>
+                                        </Storyboard>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <Border x:Name="TilePlate" Background="Transparent" CornerRadius="4">
+                                <Border.BackgroundTransition><BrushTransition Duration="0:0:0.083" /></Border.BackgroundTransition>
+                            </Border>
+                            <StackPanel Padding="0,12,0,0" VerticalAlignment="Top" HorizontalAlignment="Stretch">
+                                <Grid x:Name="LogoContainer" Width="32" Height="32" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                                    <Grid.RenderTransform><CompositeTransform /></Grid.RenderTransform>
+                                    <FontIcon Glyph="{Binding IconGlyph}" FontSize="25" />
+                                    <Image Source="{Binding IconSource}" Stretch="Uniform" />
+                                </Grid>
+                                <TextBlock x:Name="DisplayName" Margin="2,4,2,0" Text="{Binding IconName}" FontSize="12"
+                                           TextAlignment="Center" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <DataTemplate x:Key="PinnedListItemDataTemplate">
+            <Button Style="{StaticResource PinnedListTileStyle}" Click="Windows11App_Click" RightTapped="Windows11App_RightTapped"
+                    AutomationProperties.Name="{Binding IconName}" ToolTipService.ToolTip="{Binding IconName}" />
+        </DataTemplate>
+        <DataTemplate x:Key="StartListEntry">
+            <Button Margin="52,0,54,0" Height="40" Padding="12,0" Style="{StaticResource Windows11StartEntryStyle}" CornerRadius="4"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                    Click="Windows11App_Click" RightTapped="Windows11App_RightTapped">
+                <Grid>
+                    <Grid Width="24" Height="24" HorizontalAlignment="Left">
+                        <FontIcon Glyph="{Binding IconGlyph}" FontSize="19" />
+                        <Image Source="{Binding IconSource}" Stretch="Uniform" />
+                    </Grid>
+                    <TextBlock Text="{Binding IconName}" Margin="44,0,0,0" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                </Grid>
+            </Button>
+        </DataTemplate>
+        <Style x:Key="StartTileContainer" TargetType="GridViewItem">
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="IsTabStop" Value="False" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="GridViewItem">
+                        <ContentPresenter Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        </ResourceDictionary>
     </Page.Resources>
 
     <Grid
@@ -75,11 +219,11 @@
 
         <Border x:Name="Windows10XStartPlate" Grid.RowSpan="2" CornerRadius="4"
                 Background="{ThemeResource TaskbarAcrylicBrush}" IsHitTestVisible="False" />
-        <Border x:Name="Windows11StartPlate" Grid.RowSpan="2" CornerRadius="8" BorderThickness="1"
+        <Border x:Name="Windows11StartPlate" Grid.RowSpan="2" BackgroundSizing="InnerBorderEdge" BorderBrush="{ThemeResource StartSurfaceStroke}" CornerRadius="8" BorderThickness="1"
                 Background="{ThemeResource Windows11StartAcrylic}" IsHitTestVisible="False" Visibility="Collapsed" />
         <Grid Grid.Row="0">
             <Border
-                x:Name="SearchPlate"
+                x:Name="SearchPlate" PointerEntered="SearchHoverChanged" PointerExited="SearchHoverChanged"
                 Height="48"
                 MaxWidth="640"
                 Margin="40,0,40,0"
@@ -97,11 +241,9 @@
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
                     <Border x:Name="Windows11SearchBackground" Grid.RowSpan="2" Grid.ColumnSpan="2"
-                            CornerRadius="4" BorderThickness="1" IsHitTestVisible="False" Visibility="Collapsed" />
-                    <Border x:Name="Windows11SearchUnderline" Grid.RowSpan="2" Grid.ColumnSpan="2"
-                            Height="2" Margin="1,0,1,0" VerticalAlignment="Bottom" CornerRadius="0,0,3,3"
-                            Background="{ThemeResource SystemControlHighlightAccentBrush}"
-                            IsHitTestVisible="False" Visibility="Collapsed" />
+                            CornerRadius="16" BorderThickness="1" IsHitTestVisible="False" Visibility="Collapsed">
+                        <Border.BackgroundTransition><BrushTransition Duration="0:0:0.083" /></Border.BackgroundTransition>
+                    </Border>
                     <TextBlock
                         Grid.RowSpan="2"
                         Grid.Column="0"
@@ -114,7 +256,7 @@
                         Text="&#xE721;" />
                     <TextBox
                         x:Name="AppSearchBox"
-                        GotFocus="AppSearchBox_GotFocus"
+                        GotFocus="AppSearchBox_GotFocus" LostFocus="SearchFocusLost"
                         PointerPressed="AppSearchBox_PointerPressed"
                         Grid.RowSpan="2"
                         Grid.Column="1"
@@ -264,6 +406,16 @@
                             Opacity="0"
                             Text="Recent" />
 
+                        <Button x:Name="LegacyAccountButton" HorizontalAlignment="Center" Height="50"
+                                MaxWidth="240" Background="Transparent" Click="Account_Click">
+                            <StackPanel Orientation="Horizontal" Spacing="9">
+                                <Grid Width="28" Height="28">
+                                    <FontIcon x:Name="LegacyAvatarGlyph" Glyph="&#xE77B;" />
+                                    <Ellipse x:Name="LegacyAvatar" />
+                                </Grid>
+                                <TextBlock x:Name="LegacyAccountName" MaxWidth="180" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                         <Button
                             x:Name="PowerButton"
                             Width="75"
@@ -305,100 +457,106 @@
                 <RowDefinition Height="*" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
-            <Grid Height="42" Margin="63,0,64,0">
-                <TextBlock x:Name="Windows11StartHeading" Text="Pinned" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" />
-                <Button x:Name="Windows11AppsToggle" Click="Windows11AppsToggle_Click"
-                        HorizontalAlignment="Right" VerticalAlignment="Center" MinHeight="0" Padding="7,2,6,4" CornerRadius="4"
-                        AutomationProperties.Name="{Binding Text, ElementName=Windows11AppsToggleLabel}">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <FontIcon x:Name="Windows11BackChevron" Glyph="&#xE76B;" FontSize="10" Margin="0,0,10,-1"
-                                  FontFamily="{ThemeResource SymbolThemeFontFamily}" MirroredWhenRightToLeft="True"
-                                  VerticalAlignment="Center" Visibility="Collapsed" />
-                        <TextBlock x:Name="Windows11AppsToggleLabel" Text="All apps" FontSize="12"
-                                   VerticalAlignment="Center" TextWrapping="NoWrap" />
-                        <FontIcon x:Name="Windows11ForwardChevron" Glyph="&#xE76C;" FontSize="10" Margin="10,0,0,-1"
-                                  FontFamily="{ThemeResource SymbolThemeFontFamily}" MirroredWhenRightToLeft="True"
-                                  VerticalAlignment="Center" />
-                    </StackPanel>
-                </Button>
-            </Grid>
-            <ScrollViewer x:Name="Windows11PinnedScroll" Grid.Row="1" HorizontalScrollMode="Disabled" VerticalScrollBarVisibility="Auto">
-                <StackPanel Margin="32,0,4,16">
-                    <Grid x:Name="Windows11PinsArea" Height="264" Margin="0,3,0,0" Background="Transparent" SizeChanged="Windows11PinsArea_SizeChanged">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="24" />
-                        </Grid.ColumnDefinitions>
-                        <GridView x:Name="Windows11Pins"
-                                   ItemsSource="{x:Bind Windows11PinnedApps}"
-                                   Height="264" SelectionMode="None" Padding="0"
-                                   ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled"
-                                   HorizontalAlignment="Stretch">
-                            <GridView.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <ItemsWrapGrid Orientation="Horizontal" ItemWidth="92" ItemHeight="88" MaximumRowsOrColumns="6" />
-                                </ItemsPanelTemplate>
-                            </GridView.ItemsPanel>
-                            <GridView.ItemTemplate>
-                                <DataTemplate>
-                                    <Button Width="86" Height="76" Padding="0" CornerRadius="6" Style="{StaticResource Windows11StartEntryStyle}"
-                                        Click="Windows11App_Click" RightTapped="Windows11App_RightTapped" ToolTipService.ToolTip="{Binding IconName}">
-                                        <StackPanel Spacing="5" HorizontalAlignment="Center">
-                                            <Grid Width="32" Height="32" HorizontalAlignment="Center">
-                                                <FontIcon Glyph="{Binding IconGlyph}" FontSize="25" />
-                                                <Image Source="{Binding IconSource}" Stretch="Uniform" />
-                                            </Grid>
-                                            <TextBlock Width="72" Text="{Binding IconName}" FontSize="12" TextAlignment="Center" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                    </Button>
-                                </DataTemplate>
-                            </GridView.ItemTemplate>
-                        </GridView>
-                        <StackPanel x:Name="Windows11PinPager" Grid.Column="1" HorizontalAlignment="Center"
-                                    VerticalAlignment="Center" Visibility="Collapsed" />
-                    </Grid>
-                    <StackPanel x:Name="Windows11Recommended" Margin="31,20,59,0">
-                        <TextBlock Text="Recommended" Height="42" FontSize="16" FontWeight="SemiBold" LineHeight="42"
-                                   LineStackingStrategy="BlockLineHeight" />
-                        <TextBlock x:Name="Windows11RecentHint" Text="Apps you open will appear here." Margin="0,3,0,0"
-                                   TextWrapping="Wrap" FontSize="12" Opacity="0.72" />
-                        <GridView ItemsSource="{x:Bind Windows11RecentApps}" SelectionMode="None"
-                                  ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
-                            <GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="2" /></ItemsPanelTemplate></GridView.ItemsPanel>
-                            <GridView.ItemTemplate>
-                                <DataTemplate>
-                                    <Button Style="{StaticResource Windows11StartEntryStyle}" CornerRadius="6" HorizontalAlignment="Stretch"
-                                            HorizontalContentAlignment="Left" Click="Windows11App_Click" RightTapped="Windows11App_RightTapped">
-                                        <StackPanel Width="218" Orientation="Horizontal" Spacing="10">
-                                            <Image Source="{Binding IconSource}" Width="24" Height="24" />
-                                            <TextBlock MaxWidth="170" Text="{Binding IconName}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                                        </StackPanel>
-                                    </Button>
-                                </DataTemplate>
-                            </GridView.ItemTemplate>
-                        </GridView>
-                    </StackPanel>
-                </StackPanel>
-            </ScrollViewer>
-            <ListView x:Name="Windows11AllApps" Grid.Row="1" Margin="52,0,48,0" Padding="0,0,0,16"
-                      Visibility="Collapsed" SelectionMode="None"
+            <!-- StartBlendedFlexFrame: the search and account bands expose the base acrylic. -->
+            <Border x:Name="AcrylicOverlay" Grid.RowSpan="2" Margin="1,-1"
+                    BackgroundSizing="InnerBorderEdge" Background="{ThemeResource StartBodyLayer}"
+                    BorderBrush="{ThemeResource StartBodyStroke}" BorderThickness="0,1" IsHitTestVisible="False" />
+            <Button x:Name="AlphabetBack" Content="Back" Click="AlphabetBack_Click" Visibility="Collapsed" Style="{StaticResource StartHeaderButtonStyle}" />
+            <GridView x:Name="Windows11AllApps" Grid.Row="1" CanDragItems="True"
+                      DragItemsStarting="StartDrag" DragItemsCompleted="EndDrag" SelectionMode="None" Padding="0"
+                      SizeChanged="StartList_SizeChanged" ItemsPanel="{StaticResource ListItemsPanelTemplate}"
+                      ItemTemplate="{StaticResource StartListEntry}"
                       ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                <ListView.ItemsPanel>
-                    <ItemsPanelTemplate>
-                        <ItemsStackPanel AreStickyGroupHeadersEnabled="False" />
-                    </ItemsPanelTemplate>
-                </ListView.ItemsPanel>
-                <ListView.GroupStyle>
+                <GridView.Header>
+                    <StackPanel x:Name="StartHomeHeader">
+                        <Grid x:Name="PinnedListHeaderGrid" Margin="0,23,0,0">
+                            <TextBlock Text="Pinned" Margin="63,6,12,7" FontWeight="SemiBold" />
+                            <Button x:Name="ShowMorePinned" Click="TogglePinned_Click" Style="{StaticResource StartHeaderButtonStyle}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock x:Name="ShowMorePinnedButtonText" Margin="0,0,8,0" />
+                                    <FontIcon x:Name="PinChevron" FontSize="12" Margin="0,0,0,-1" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                        <GridView x:Name="Windows11Pins" AllowDrop="True" DragOver="PinsDragOver" Drop="PinsDrop" Margin="32,9,0,8" Padding="0" SelectionMode="None"
+                                  ItemsSource="{x:Bind Windows11PinnedApps}" ItemTemplate="{StaticResource PinnedListItemDataTemplate}"
+                                  ItemContainerStyle="{StaticResource StartTileContainer}"
+                                  ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                            <GridView.ItemsPanel>
+                                <ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" ItemWidth="96" ItemHeight="84" MaximumRowsOrColumns="8" /></ItemsPanelTemplate>
+                            </GridView.ItemsPanel>
+                            <GridView.ItemContainerTransitions>
+                                <TransitionCollection>
+                                    <AddDeleteThemeTransition />
+                                    <ContentThemeTransition />
+                                    <ReorderThemeTransition />
+                                </TransitionCollection>
+                            </GridView.ItemContainerTransitions>
+                        </GridView>
+                        <StackPanel x:Name="Windows11Recommended">
+                            <Grid x:Name="TopLevelSuggestionsListHeader" Margin="0,23,0,0">
+                                <TextBlock Text="Recent" Margin="63,6,12,7" FontWeight="SemiBold" />
+                                <Button x:Name="ShowMoreSuggestionsButton" Click="ToggleRecent_Click" Style="{StaticResource StartHeaderButtonStyle}">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock x:Name="RecentToggleLabel" Margin="0,0,8,0" />
+                                        <FontIcon x:Name="RecentChevron" FontSize="12" Margin="0,0,0,-1" />
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+                            <GridView x:Name="RecentGrid" Margin="52,9,14,8" Padding="0" ItemsSource="{x:Bind Windows11RecentApps}" SelectionMode="None"
+                                      ItemContainerStyle="{StaticResource StartTileContainer}"
+                                      ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                                <GridView.ItemsPanel>
+                                    <ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="2" ItemHeight="56" Loaded="RecentPanel_Loaded" /></ItemsPanelTemplate>
+                                </GridView.ItemsPanel>
+                                <GridView.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Style="{StaticResource Windows11StartEntryStyle}" CornerRadius="4" Height="56" Margin="0,0,20,0" Padding="12,0" HorizontalAlignment="Stretch"
+                                                HorizontalContentAlignment="Stretch" Click="Windows11App_Click" RightTapped="Windows11App_RightTapped">
+                                            <Grid>
+                                                <Grid Width="32" Height="32" HorizontalAlignment="Left">
+                                                    <FontIcon Glyph="{Binding IconGlyph}" FontSize="24" />
+                                                    <Image Source="{Binding IconSource}" Stretch="Uniform" />
+                                                </Grid>
+                                                <StackPanel Margin="44,0,0,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding IconName}" TextTrimming="CharacterEllipsis" FontSize="12" />
+                                                    <TextBlock Text="Recently opened" Opacity="0.72" FontSize="12" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </GridView.ItemTemplate>
+                            </GridView>
+                        </StackPanel>
+                        <Grid Margin="0,23,0,0">
+                            <TextBlock Text="All" Margin="63,6,12,7" FontWeight="SemiBold" />
+                            <Button x:Name="StartViewButton" Style="{StaticResource StartHeaderButtonStyle}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock x:Name="StartViewLabel" Text="View: List" Margin="0,0,8,0" />
+                                    <FontIcon Glyph="&#xE70D;" FontSize="12" />
+                                </StackPanel>
+                                <Button.Flyout>
+                                    <MenuFlyout Opened="ContextFlyout_Opened" Closed="ContextFlyout_Closed">
+                                        <MenuFlyoutItem Text="List" Tag="List" Click="ChangeStartView_Click" />
+                                        <MenuFlyoutItem Text="Grid" Tag="Grid" Click="ChangeStartView_Click" />
+                                        <MenuFlyoutItem Text="Category" Tag="Category" Click="ChangeStartView_Click" />
+                                    </MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
+                        </Grid>
+                    </StackPanel>
+                </GridView.Header>
+                <GridView.GroupStyle>
                     <GroupStyle>
                         <GroupStyle.HeaderContainerStyle>
-                            <Style TargetType="ListViewHeaderItem">
+                            <Style TargetType="GridViewHeaderItem">
                                 <Setter Property="Padding" Value="0" />
                                 <Setter Property="MinHeight" Value="0" />
                                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                                 <Setter Property="IsTabStop" Value="False" />
                                 <Setter Property="Template">
                                     <Setter.Value>
-                                        <ControlTemplate TargetType="ListViewHeaderItem">
+                                        <ControlTemplate TargetType="GridViewHeaderItem">
                                             <ContentPresenter Content="{TemplateBinding Content}"
                                                               ContentTemplate="{TemplateBinding ContentTemplate}"
                                                               HorizontalAlignment="Stretch" VerticalAlignment="Center" />
@@ -409,26 +567,26 @@
                         </GroupStyle.HeaderContainerStyle>
                         <GroupStyle.HeaderTemplate>
                             <DataTemplate x:DataType="local:Windows11AppGroup">
-                                <Button Tag="{x:Bind Key}" AutomationProperties.Name="{x:Bind Key}"
+                                <Button Margin="{x:Bind HeaderInset}" Padding="12,0" Tag="{x:Bind Key}" AutomationProperties.Name="{x:Bind Key}"
                                         Style="{StaticResource Windows11StartEntryStyle}" HorizontalAlignment="Stretch"
                                         HorizontalContentAlignment="Left" MinHeight="40" CornerRadius="4"
                                         Click="Windows11AlphabetHeader_Click">
-                                    <TextBlock Text="{x:Bind Label}" FontSize="14" FontWeight="Normal"
+                                    <TextBlock Text="{x:Bind Label}" FontSize="13" FontWeight="Normal"
                                                FontFamily="{x:Bind LabelFontFamily}" />
                                 </Button>
                             </DataTemplate>
                         </GroupStyle.HeaderTemplate>
                     </GroupStyle>
-                </ListView.GroupStyle>
-                <ListView.ItemContainerStyle>
-                    <Style TargetType="ListViewItem">
+                </GridView.GroupStyle>
+                <GridView.ItemContainerStyle>
+                    <Style TargetType="GridViewItem">
                         <Setter Property="Padding" Value="0" />
                         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                         <Setter Property="IsTabStop" Value="False" />
                         <Setter Property="MinHeight" Value="0" />
                         <Setter Property="Template">
                             <Setter.Value>
-                                <ControlTemplate TargetType="ListViewItem">
+                                <ControlTemplate TargetType="GridViewItem">
                                     <ContentPresenter Content="{TemplateBinding Content}"
                                                       ContentTemplate="{TemplateBinding ContentTemplate}"
                                                       HorizontalAlignment="Stretch" VerticalAlignment="Center" />
@@ -436,23 +594,26 @@
                             </Setter.Value>
                         </Setter>
                     </Style>
-                </ListView.ItemContainerStyle>
-                <ListView.ItemTemplate>
-                    <DataTemplate>
-                        <Button MinHeight="40" Style="{StaticResource Windows11StartEntryStyle}" CornerRadius="4"
-                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                Click="Windows11App_Click" RightTapped="Windows11App_RightTapped">
-                            <StackPanel Orientation="Horizontal" Spacing="12">
-                                <Grid Width="24" Height="24">
-                                    <FontIcon Glyph="{Binding IconGlyph}" FontSize="19" />
-                                    <Image Source="{Binding IconSource}" Stretch="Uniform" />
-                                </Grid>
-                                <TextBlock Text="{Binding IconName}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                            </StackPanel>
-                        </Button>
-                    </DataTemplate>
-                </ListView.ItemTemplate>
-            </ListView>
+                </GridView.ItemContainerStyle>
+            </GridView>
+            <Grid x:Name="ScrollUpHitTarget" Grid.Row="1" Height="56" VerticalAlignment="Top"
+                  AllowDrop="True" Background="{ThemeResource StartPressed}" CornerRadius="4" Visibility="Collapsed"
+                  DragEnter="EdgeEnter" DragLeave="EdgeLeave">
+                <Grid.BackgroundTransition><BrushTransition Duration="0:0:0.083" /></Grid.BackgroundTransition>
+                <Border x:Name="ScrollUpHot" Background="{ThemeResource StartHover}" CornerRadius="4" IsHitTestVisible="False" Opacity="0" />
+                <FontIcon x:Name="ScrollUpGlyph" Glyph="&#xE70E;" FontSize="16" IsHitTestVisible="False">
+                    <FontIcon.RenderTransform><CompositeTransform /></FontIcon.RenderTransform>
+                </FontIcon>
+            </Grid>
+            <Grid x:Name="ScrollDownHitTarget" Grid.Row="1" Height="56" VerticalAlignment="Bottom"
+                  AllowDrop="True" Background="{ThemeResource StartPressed}" CornerRadius="4" Visibility="Collapsed"
+                  DragEnter="EdgeEnter" DragLeave="EdgeLeave">
+                <Grid.BackgroundTransition><BrushTransition Duration="0:0:0.083" /></Grid.BackgroundTransition>
+                <Border x:Name="ScrollDownHot" Background="{ThemeResource StartHover}" CornerRadius="4" IsHitTestVisible="False" Opacity="0" />
+                <FontIcon x:Name="ScrollDownGlyph" Glyph="&#xE70D;" FontSize="16" IsHitTestVisible="False">
+                    <FontIcon.RenderTransform><CompositeTransform /></FontIcon.RenderTransform>
+                </FontIcon>
+            </Grid>
             <ScrollViewer x:Name="Windows11AlphabetView" Grid.Row="1" Visibility="Collapsed"
                           HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
                           KeyDown="Windows11AlphabetView_KeyDown">
@@ -461,17 +622,18 @@
 
             <TextBlock x:Name="Windows11NoResults" Grid.Row="1" Text="No apps found." Margin="63,12,63,0"
                        VerticalAlignment="Top" IsHitTestVisible="False" Visibility="Collapsed" />
-            <Border x:Name="Windows11BottomBar" Grid.Row="2" Height="64" CornerRadius="0,0,8,8" Padding="54,0">
+            <Border x:Name="Windows11BottomBar" Grid.Row="2" Height="64" CornerRadius="0,0,8,8" Padding="52,0">
                 <Grid>
-                    <Button Style="{StaticResource Windows11StartEntryStyle}" Height="40" CornerRadius="4" Click="SettingsButton_click"
-                            ToolTipService.ToolTip="Settings" HorizontalAlignment="Left" VerticalAlignment="Center">
+                    <Button Style="{StaticResource Windows11StartEntryStyle}" Height="40" CornerRadius="4" Click="Account_Click"
+                            HorizontalAlignment="Left" VerticalAlignment="Center">
                         <StackPanel Orientation="Horizontal" Spacing="9">
                             <Grid Width="32" Height="32">
                                 <Ellipse Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" />
-                                <FontIcon Glyph="&#xE77B;" FontSize="20"
+                                <FontIcon x:Name="AvatarGlyph" Glyph="&#xE77B;" FontSize="20"
                                           Foreground="{ThemeResource SystemControlBackgroundAltHighBrush}" />
+                                <Ellipse x:Name="Avatar" />
                             </Grid>
-                            <TextBlock Text="Desktop Mode" VerticalAlignment="Center" />
+                            <TextBlock x:Name="AccountName" FontSize="12" MaxWidth="240" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
                     <StackPanel HorizontalAlignment="Right" VerticalAlignment="Center" Orientation="Horizontal" Spacing="6">

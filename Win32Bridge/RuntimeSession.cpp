@@ -282,14 +282,16 @@ namespace
             if (resolution.disposition == ImportDisposition::Deferred) ++deferred;
         }
 
-        report += finalBinding ? L"Stage: final process binding.\n" : L"Stage: preliminary binding; unresolved regular imports will be retried at process startup.\n";
+        const bool pe32 = image.machine == IMAGE_FILE_MACHINE_I386;
+        if (pe32) report += L"Stage: PE32 x86 ABI binding.\n";
+        else report += finalBinding ? L"Stage: final process binding.\n" : L"Stage: preliminary binding; unresolved regular imports will be retried at process startup.\n";
         report += L"Delay imports retained for on-demand resolution: " + std::to_wstring(binding.deferred) + L"\n";
-        report += L"x64 PE accepted. " + std::to_wstring(image.imports.size()) +
+        report += (pe32 ? L"x86 PE inspected. " : L"x64 PE accepted. ") + std::to_wstring(image.imports.size()) +
             L" imports; IAT: " + std::to_wstring(binding.bound) + L" bound, " +
             std::to_wstring(binding.unresolved) + L" unresolved. Catalog: " +
             std::to_wstring(adapters) + L" adapter(s), " +
             std::to_wstring(deferred) + L" pending.\n\n";
-        report += L"PE32+ x64\nEntry point RVA (decimal): " +
+        report += (pe32 ? L"PE32 x86\nEntry point RVA (decimal): " : L"PE32+ x64\nEntry point RVA (decimal): ") +
             std::to_wstring(image.entryPointRva) + L"\n\n";
 
         size_t resolutionIndex = 0;
@@ -307,7 +309,7 @@ namespace
             if (resolutionIndex < binding.resolutions.size())
             {
                 const auto& resolution = binding.resolutions[resolutionIndex++];
-                report += !finalBinding && !resolution.targetAddress ? L"DEFERRED" : DispositionLabel(resolution.disposition);
+                report += !pe32 && !finalBinding && !resolution.targetAddress ? L"DEFERRED" : DispositionLabel(resolution.disposition);
                 report += L"] " + symbol.library + L"!";
                 report += symbol.importedByOrdinal
                     ? L"#" + std::to_wstring(symbol.ordinal)

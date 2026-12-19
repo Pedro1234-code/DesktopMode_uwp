@@ -1,5 +1,8 @@
 // Included by Kernel32Shims.cpp so these adapters share its guest last-error
 // state without exporting host KERNEL32 entry points directly to a guest.
+// Some SDK configurations omit these declarations even though WindowsApp.lib exports them.
+extern "C" WINBASEAPI BOOL WINAPI EnumSystemLocalesA(LOCALE_ENUMPROCA, DWORD);
+extern "C" WINBASEAPI BOOL WINAPI EnumSystemLocalesW(LOCALE_ENUMPROCW, DWORD);
 namespace
 {
     // Match the desktop enum ABI without depending on UWP header visibility.
@@ -432,6 +435,84 @@ namespace
         return result;
     }
 
+    int WINAPI BridgeGetCalendarInfoA(LCID locale, CALID calendar, CALTYPE type, LPSTR text, int count, LPDWORD value)
+    {
+        return GuestNlsResult(::GetCalendarInfoA(BridgeConvertDefaultLocale(locale), calendar, type, text, count, value));
+    }
+
+    int WINAPI BridgeGetCalendarInfoW(LCID locale, CALID calendar, CALTYPE type, LPWSTR text, int count, LPDWORD value)
+    {
+        return GuestNlsResult(::GetCalendarInfoW(BridgeConvertDefaultLocale(locale), calendar, type, text, count, value));
+    }
+
+    BOOL WINAPI BridgeGetStringTypeA(LCID locale, DWORD type, LPCSTR source, int count, LPWORD result)
+    {
+        return GuestNlsResult(::GetStringTypeA(BridgeConvertDefaultLocale(locale), type, source, count, result));
+    }
+
+    BOOL WINAPI BridgeIsDBCSLeadByteEx(UINT page, BYTE value)
+    {
+        ::SetLastError(ERROR_SUCCESS);
+        return GuestNlsResult(::IsDBCSLeadByteEx(ResolveGuestCodePage(page), value));
+    }
+
+    int WINAPI BridgeGetStringScripts(DWORD flags, LPCWSTR text, int count, LPWSTR scripts, int capacity)
+    {
+        return GuestNlsResult(::GetStringScripts(flags, text, count, scripts, capacity));
+    }
+
+    BOOL WINAPI BridgeVerifyScripts(DWORD flags, LPCWSTR allowed, int allowedCount, LPCWSTR scripts, int count)
+    {
+        ::SetLastError(ERROR_SUCCESS);
+        return GuestNlsResult(::VerifyScripts(flags, allowed, allowedCount, scripts, count));
+    }
+
+    BOOL WINAPI BridgeIsNLSDefinedString(NLS_FUNCTION function, DWORD flags, LPNLSVERSIONINFO version, LPCWSTR text, int count)
+    {
+        ::SetLastError(ERROR_SUCCESS);
+        return GuestNlsResult(::IsNLSDefinedString(function, flags, version, text, count));
+    }
+
+    BOOL WINAPI BridgeIsDBCSLeadByte(BYTE value)
+    {
+        return BridgeIsDBCSLeadByteEx(CP_ACP, value);
+    }
+
+    #pragma warning(push)
+    #pragma warning(disable : 4996) // NT 6.1 callers supply numeric GeoIDs.
+    int WINAPI BridgeGetGeoInfoW(GEOID id, GEOTYPE type, LPWSTR text, int count, LANGID language)
+    {
+        return GuestNlsResult(::GetGeoInfoW(id, type, text, count,
+            language ? language : BridgeGetUserDefaultLangID()));
+    }
+    #pragma warning(pop)
+
+    int WINAPI BridgeGetGeoInfoA(GEOID id, GEOTYPE type, LPSTR text, int count, LANGID language)
+    {
+        try
+        {
+            return FormatGuestNlsAnsi(GuestAnsiCodePage, text, count, [&](LPWSTR buffer, int size)
+            { return BridgeGetGeoInfoW(id, type, buffer, size, language); });
+        }
+        catch (const std::bad_alloc&)
+        { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    }
+
+    int WINAPI BridgeIdnToAscii(DWORD flags, LPCWSTR source, int count, LPWSTR output, int capacity)
+    {
+        return GuestNlsResult(::IdnToAscii(flags, source, count, output, capacity));
+    }
+
+    int WINAPI BridgeIdnToUnicode(DWORD flags, LPCWSTR source, int count, LPWSTR output, int capacity)
+    {
+        return GuestNlsResult(::IdnToUnicode(flags, source, count, output, capacity));
+    }
+
+    int WINAPI BridgeIdnToNameprepUnicode(DWORD flags, LPCWSTR source, int count, LPWSTR output, int capacity)
+    {
+        return GuestNlsResult(::IdnToNameprepUnicode(flags, source, count, output, capacity));
+    }
+
     int WINAPI BridgeNormalizeString(NORM_FORM form, LPCWSTR source, int count, LPWSTR output, int capacity)
     {
         const int result = ::NormalizeString(form, source, count, output, capacity);
@@ -566,9 +647,7 @@ namespace
     #pragma warning(disable : 4996) // Legacy CPINFOEX is the guest ABI.
     BOOL WINAPI BridgeGetCPInfoExW(UINT codePage, DWORD flags, LPCPINFOEXW info)
     {
-        if (codePage == CP_ACP) codePage = GuestAnsiCodePage;
-        if (codePage == CP_OEMCP) codePage = GuestOemCodePage;
-        return GuestNlsResult(::GetCPInfoExW(codePage, flags, info));
+        return GuestNlsResult(::GetCPInfoExW(ResolveGuestCodePage(codePage), flags, info));
     }
 
     BOOL WINAPI BridgeGetCPInfoExA(UINT codePage, DWORD flags, LPCPINFOEXA info)

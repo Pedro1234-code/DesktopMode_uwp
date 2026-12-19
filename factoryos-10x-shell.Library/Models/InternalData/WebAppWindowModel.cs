@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using Windows.Storage;
 using Windows.UI.Xaml;
 
 namespace factoryos_10x_shell.Library.Models.InternalData
@@ -16,6 +17,7 @@ namespace factoryos_10x_shell.Library.Models.InternalData
         private bool m_isActive;
 
         public WebAppDefinition App { get; set; }
+        public StorageFile WineExecutable { get; set; }
         public System.Func<bool> RequestNativeClose { get; set; }
         public double RestoreLeft { get; set; }
         public double RestoreTop { get; set; }

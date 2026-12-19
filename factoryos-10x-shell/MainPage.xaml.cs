@@ -11,7 +11,6 @@ using Windows.Graphics.Display;
 using Windows.UI.Core;
 using Windows.UI.Xaml;
 using Windows.UI.Input;
-using Windows.UI.Input.Preview.Injection;
 using Windows.UI.Xaml.Media;
 using factoryos_10x_shell.Library.Services.Managers;
 using Microsoft.Extensions.DependencyInjection;
@@ -41,9 +40,6 @@ namespace factoryos_10x_shell
         private const double XboxDesktopScale = 0.70;
         internal double DesktopScale => m_useXboxDesktopScale ? XboxDesktopScale : 1.0;
         private const double MouseCursorPixelSize = 16.0;
-        private const int CursorAbsoluteGraceMilliseconds = 32;
-        private const int CursorMoveConfirmationMilliseconds = 100;
-        private const int CursorActivationMilliseconds = 200;
         private const string CustomCursorEnabledSettingKey = "CoreShell.CustomCursorEnabled";
 
         private readonly IStartManagerService m_startManager;
@@ -60,23 +56,20 @@ namespace factoryos_10x_shell
         private readonly CoreCursor m_resizeVerticalCursor;
         private CoreCursor m_appliedCursor;
         private MouseDevice m_cursorMouseDevice;
-        private InputInjector m_cursorInjector;
-        private InjectedInputMouseInfo[] m_cursorMovePacket;
+        private readonly DispatcherTimer m_cursorTrackingTimer = new DispatcherTimer
+        {
+            Interval = TimeSpan.FromMilliseconds(100)
+        };
         private bool m_customCursorActive;
         private bool m_customCursorPresented;
-        private long m_cursorActivationDeadline;
         private bool m_customCursorReady;
         private bool m_customCursorBlocked;
         private bool m_cursorFramePending;
-        private bool m_cursorPositionDirty;
-        private bool m_cursorMoveAwaitingConfirmation;
+        private bool m_cursorFramePrimed;
+        private bool m_cursorImageReady;
+        private Windows.UI.Composition.CompositionPropertySet m_cursorVisualProperties;
         private long m_lastCursorAbsoluteMoveAt;
-        private long m_cursorMoveDeadline;
         private Point m_cursorPosition;
-        private Point m_cursorActivationOrigin;
-        private Point m_cursorMoveOrigin;
-        private double m_rawCursorDeltaX;
-        private double m_rawCursorDeltaY;
         private Controls.WindowResizeCorner? m_hoveredResizeCorner;
         private DependencyObject m_lastResizePointerSource;
         private readonly bool m_useXboxDesktopScale;
@@ -135,9 +128,8 @@ namespace factoryos_10x_shell
             m_resizeVerticalCursor = new CoreCursor(CoreCursorType.SizeNorthSouth, 0);
             ContentRoot.AddHandler(UIElement.PointerMovedEvent,
                 new PointerEventHandler(ContentRoot_PointerMoved), true);
-            // Temporarily disable the custom cursor for existing installations too.
-            Windows.Storage.ApplicationData.Current.LocalSettings.Values[CustomCursorEnabledSettingKey] = false;
-
+            m_customCursorEnabled = IsCustomCursorEnabled;
+            m_cursorTrackingTimer.Tick += CursorTrackingTimer_Tick;
             // Titlebar
             var coreTitleBar = CoreApplication.GetCurrentView().TitleBar;
             coreTitleBar.ExtendViewIntoTitleBar = true;
@@ -308,13 +300,71 @@ namespace factoryos_10x_shell
             }
         }
 
+        private Frame replayFrame;
+        private TaskCompletionSource<bool> unlock;
+        internal Task WaitForUnlockAsync() => unlock?.Task ?? Task.CompletedTask;
+
+        internal void LockDesktop()
+        {
+            if (unlock != null || replayFrame != null || !LocalProfile.Exists) return;
+            var overlay = new Frame();
+            var pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            unlock = pending;
+            bool enabled = DesktopFrame.IsEnabled;
+            DesktopFrame.IsEnabled = false;
+            DesktopFrame.Visibility = Visibility.Collapsed;
+            ContentRoot.Children.Insert(1, overlay);
+            Action restore = () =>
+            {
+                ContentRoot.Children.Remove(overlay);
+                DesktopFrame.Visibility = Visibility.Visible;
+                DesktopFrame.IsEnabled = enabled;
+                unlock = null;
+                pending.TrySetResult(true);
+            };
+            try
+            {
+                if (overlay.Navigate(typeof(LoginPage), restore)) return;
+            }
+            catch (Exception error)
+            {
+                ShellDiagnostics.RecordException("Desktop lock", error);
+            }
+            restore();
+        }
+
+        internal void ReplayOobe(System.Action onClosed)
+        {
+            if (replayFrame != null) return;
+            var overlay = new Frame();
+            replayFrame = overlay;
+            // Keep the cursor canvas above setup and the running desktop below it.
+            ContentRoot.Children.Insert(1, overlay);
+            bool enabled = DesktopFrame.IsEnabled;
+            DesktopFrame.IsEnabled = false;
+            System.Action close = () =>
+            {
+                ContentRoot.Children.Remove(overlay);
+                replayFrame = null;
+                DesktopFrame.IsEnabled = enabled;
+                onClosed();
+            };
+            try
+            {
+                if (!overlay.Navigate(typeof(OobePage), close)) close();
+            }
+            catch
+            {
+                if (replayFrame == overlay) close();
+                throw;
+            }
+        }
+
         private void MainPage_Unloaded(object sender, RoutedEventArgs e)
         {
             m_mouseInput.InputChanged -= MouseInput_InputChanged;
             if (m_cursorMouseDevice != null) m_cursorMouseDevice.MouseMoved -= CursorMouse_Moved;
             m_cursorMouseDevice = null;
-            m_cursorInjector = null;
-            m_cursorMovePacket = null;
             ResetCursorFrames();
             m_customCursorActive = false;
             m_customCursorPresented = false;
@@ -405,27 +455,19 @@ namespace factoryos_10x_shell
             m_lastMouseX = e.Snapshot.X;
             m_lastMouseY = e.Snapshot.Y;
 
-            if (m_customCursorActive && !m_cursorMoveAwaitingConfirmation &&
-                (m_cursorPosition.X != m_lastMouseX || m_cursorPosition.Y != m_lastMouseY))
+            if (e.Kind == MouseInputChangeKind.Moved && positionChanged)
             {
-                m_lastCursorAbsoluteMoveAt = m_lastMouseInputAt;
-                m_rawCursorDeltaX = 0;
-                m_rawCursorDeltaY = 0;
                 m_cursorPosition = new Point(m_lastMouseX, m_lastMouseY);
-                m_cursorPositionDirty = true;
-                QueueCursorFrame();
-            }
-
-            if (e.Kind == MouseInputChangeKind.Moved && positionChanged &&
-                m_customCursorEnabled && !m_customCursorReady && m_cursorMouseDevice != null)
-            {
-                m_customCursorReady = true;
-                _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
+                m_lastCursorAbsoluteMoveAt = m_lastMouseInputAt;
+                m_cursorTrackingTimer.Stop();
+                if (m_customCursorActive)
+                    PositionCustomCursor(m_cursorPosition.X, m_cursorPosition.Y);
+                else if (m_customCursorEnabled && !m_customCursorReady)
                 {
-                    if (ReferenceEquals(CurrentPage, this)) UpdateCursorPresentation();
-                });
+                    m_customCursorReady = true;
+                    UpdateCursorPresentation();
+                }
             }
-
             // Popup-tree discovery is a compatibility fallback for controls
             // which do not call SetPopupCursorVisibility themselves. Walking
             // that tree continuously caused a visible UI-thread hitch every
@@ -446,21 +488,21 @@ namespace factoryos_10x_shell
             CurrentPage?.SetPopupCursorVisibilityCore(isPopupOpen);
         }
 
-        public static bool IsCustomCursorEnabled => false;
+        public static bool IsCustomCursorEnabled =>
+            Windows.Storage.ApplicationData.Current.LocalSettings.Values.TryGetValue(
+                CustomCursorEnabledSettingKey, out object value) && value is bool enabled && enabled;
 
         public static void SetCustomCursorEnabled(bool enabled)
         {
-            Windows.Storage.ApplicationData.Current.LocalSettings.Values[
-                CustomCursorEnabledSettingKey] = false;
+            Windows.Storage.ApplicationData.Current.LocalSettings.Values[CustomCursorEnabledSettingKey] = enabled;
             if (CurrentPage != null)
             {
-                CurrentPage.m_customCursorEnabled = false;
+                CurrentPage.m_customCursorEnabled = enabled;
                 CurrentPage.m_customCursorReady = false;
                 CurrentPage.m_customCursorBlocked = false;
                 CurrentPage.UpdateCursorPresentation();
             }
         }
-
         private void SetPopupCursorVisibilityCore(bool isPopupOpen)
         {
             m_popupCursorRequests = Math.Max(0, m_popupCursorRequests + (isPopupOpen ? 1 : -1));
@@ -497,26 +539,6 @@ namespace factoryos_10x_shell
 
         private void ContentRoot_PointerMoved(object sender, PointerRoutedEventArgs e)
         {
-            if (m_customCursorActive && (m_cursorMoveAwaitingConfirmation || !m_customCursorPresented) &&
-                e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
-            {
-                Point position = e.GetCurrentPoint(null).Position;
-                Point origin = m_cursorMoveAwaitingConfirmation ? m_cursorMoveOrigin : m_cursorActivationOrigin;
-                if (position.X != origin.X || position.Y != origin.Y)
-                {
-                    m_cursorMoveAwaitingConfirmation = false;
-                    m_cursorPosition = position;
-                    m_cursorPositionDirty = true;
-                    if (!m_customCursorPresented)
-                    {
-                        PositionCustomCursor(position.X, position.Y);
-                        m_customCursorPresented = true;
-                        MouseCursor.Visibility = Visibility.Visible;
-                    }
-                    QueueCursorFrame();
-                }
-            }
-
             var source = e.OriginalSource as DependencyObject;
             if (source != null && ReferenceEquals(source, m_lastResizePointerSource)) return;
             m_lastResizePointerSource = source;
@@ -552,25 +574,16 @@ namespace factoryos_10x_shell
 
             bool showCustom = ReferenceEquals(cursor, m_systemArrowCursor) &&
                 canUseShellCursor && m_popupCursorRequests == 0 && m_customCursorEnabled &&
-                m_customCursorReady && !m_customCursorBlocked && m_cursorMouseDevice != null;
+                m_customCursorReady && m_cursorImageReady && !m_customCursorBlocked &&
+                m_cursorMouseDevice != null;
             var coreWindow = Window.Current.CoreWindow;
 
             if (showCustom)
             {
                 if (m_customCursorActive) return;
-                m_cursorPosition = new Point(m_lastMouseX, m_lastMouseY);
-                m_cursorActivationOrigin = m_cursorPosition;
-                m_lastCursorAbsoluteMoveAt = m_uiResponsivenessClock.ElapsedMilliseconds;
-                m_cursorActivationDeadline = m_lastCursorAbsoluteMoveAt + CursorActivationMilliseconds;
-                try { coreWindow.PointerCursor = null; }
-                catch (Exception)
-                {
-                    m_customCursorBlocked = true;
-                    coreWindow.PointerCursor = m_appliedCursor = m_systemArrowCursor;
-                    return;
-                }
-                m_appliedCursor = null;
+                PositionCustomCursor(m_cursorPosition.X, m_cursorPosition.Y);
                 m_customCursorActive = true;
+                MouseCursor.Visibility = Visibility.Visible;
                 QueueCursorFrame();
                 return;
             }
@@ -591,25 +604,46 @@ namespace factoryos_10x_shell
         private void PositionCustomCursor(double x, double y)
         {
             double scale = m_useXboxDesktopScale ? XboxDesktopScale : 1.0;
-            MouseCursorTransform.X = x / scale;
-            MouseCursorTransform.Y = y / scale;
+            if (m_cursorVisualProperties == null)
+            {
+                Windows.UI.Xaml.Hosting.ElementCompositionPreview.SetIsTranslationEnabled(MouseCursor, true);
+                m_cursorVisualProperties = Windows.UI.Xaml.Hosting.ElementCompositionPreview
+                    .GetElementVisual(MouseCursor).Properties;
+            }
+            m_cursorVisualProperties.InsertVector3("Translation",
+                new System.Numerics.Vector3((float)(x / scale), (float)(y / scale), 0));
+        }
+
+        private void MouseCursor_ImageOpened(object sender, RoutedEventArgs e)
+        {
+            m_cursorImageReady = true;
+            if (m_customCursorReady) UpdateCursorPresentation();
         }
 
         private void CursorMouse_Moved(MouseDevice sender, MouseEventArgs args)
         {
-            if (!m_customCursorActive) return;
-
-            // Ignore raw packets while normal absolute movement is arriving.
-            // This prevents applying the same movement a second time.
-            if (!m_cursorMoveAwaitingConfirmation &&
-                m_uiResponsivenessClock.ElapsedMilliseconds - m_lastCursorAbsoluteMoveAt < CursorAbsoluteGraceMilliseconds)
+            if (!m_customCursorPresented || m_cursorTrackingTimer.IsEnabled ||
+                m_uiResponsivenessClock.ElapsedMilliseconds - m_lastCursorAbsoluteMoveAt < 32)
                 return;
 
             var delta = args.MouseDelta;
-            if (delta.X == 0 && delta.Y == 0) return;
-            m_rawCursorDeltaX += delta.X;
-            m_rawCursorDeltaY += delta.Y;
-            QueueCursorFrame();
+            var bounds = Window.Current.CoreWindow.Bounds;
+            bool canMove = (delta.X < 0 && m_cursorPosition.X > 0) ||
+                           (delta.X > 0 && m_cursorPosition.X < bounds.Width - 1) ||
+                           (delta.Y < 0 && m_cursorPosition.Y > 0) ||
+                           (delta.Y > 0 && m_cursorPosition.Y < bounds.Height - 1);
+            if (canMove) m_cursorTrackingTimer.Start();
+        }
+
+        private void CursorTrackingTimer_Tick(object sender, object args)
+        {
+            m_cursorTrackingTimer.Stop();
+            if (!m_customCursorPresented) return;
+
+            // Raw packets without absolute movement indicate that hiding
+            // the system cursor interrupted the Xbox input path.
+            m_customCursorBlocked = true;
+            UpdateCursorPresentation();
         }
 
         private void QueueCursorFrame()
@@ -624,125 +658,33 @@ namespace factoryos_10x_shell
             CompositionTarget.Rendering -= RenderCursorFrame;
             m_cursorFramePending = false;
             if (!m_customCursorActive) return;
-
-            if (m_cursorPositionDirty && m_customCursorPresented)
+            if (!m_cursorFramePrimed)
             {
-                m_cursorPositionDirty = false;
-                PositionCustomCursor(m_cursorPosition.X, m_cursorPosition.Y);
-            }
-
-            long now = m_uiResponsivenessClock.ElapsedMilliseconds;
-            if (m_cursorMoveAwaitingConfirmation)
-            {
-                if (now < m_cursorMoveDeadline)
-                    QueueCursorFrame();
-                else
-                    RestoreSystemCursor();
+                // Give XAML a frame to show the PNG before removing the system cursor.
+                m_cursorFramePrimed = true;
+                QueueCursorFrame();
                 return;
             }
-
-            if (m_rawCursorDeltaX == 0 && m_rawCursorDeltaY == 0)
-            {
-                if (!m_customCursorPresented)
-                {
-                    if (now < m_cursorActivationDeadline)
-                        QueueCursorFrame();
-                    else
-                    {
-                        m_customCursorReady = false;
-                        UpdateCursorPresentation();
-                    }
-                }
-                return;
-            }
-            double dx = m_rawCursorDeltaX;
-            double dy = m_rawCursorDeltaY;
-            m_rawCursorDeltaX = m_rawCursorDeltaY = 0;
-
             try
             {
-                var coreWindow = Window.Current.CoreWindow;
-                Rect bounds = coreWindow.Bounds;
-                if (bounds.Width < 1 || bounds.Height < 1)
-                {
-                    RestoreSystemCursor();
-                    return;
-                }
-
-                var display = DisplayInformation.GetForCurrentView();
-                double pixelsPerDip = display.RawPixelsPerViewPixel;
-                if (pixelsPerDip <= 0) pixelsPerDip = 1;
-                var target = new Point(
-                    Math.Max(0, Math.Min(bounds.Width - 1, m_cursorPosition.X + dx / pixelsPerDip)),
-                    Math.Max(0, Math.Min(bounds.Height - 1, m_cursorPosition.Y + dy / pixelsPerDip)));
-                if (target.X == m_cursorPosition.X && target.Y == m_cursorPosition.Y)
-                {
-                    if (!m_customCursorPresented) QueueCursorFrame();
-                    return;
-                }
-
-                m_cursorMoveOrigin = m_cursorPosition;
-                m_cursorMoveDeadline = now + CursorMoveConfirmationMilliseconds;
-                m_cursorMoveAwaitingConfirmation = true;
-                // Let the Xbox input stack apply its own mouse scaling and use
-                // the resulting routed XAML position as the source of truth.
-                if (m_useXboxDesktopScale)
-                {
-                    if (!TryInjectCursorMove(target.X != m_cursorPosition.X ? dx : 0,
-                                             target.Y != m_cursorPosition.Y ? dy : 0))
-                    {
-                        RestoreSystemCursor();
-                        return;
-                    }
-                }
-                else
-                {
-                    coreWindow.PointerPosition = new Point(bounds.X + target.X, bounds.Y + target.Y);
-                }
-
-                // Wait for the routed move before showing the new position.
-                QueueCursorFrame();
+                Window.Current.CoreWindow.PointerCursor = null;
+                m_appliedCursor = null;
+                m_customCursorPresented = true;
             }
             catch (Exception)
             {
-                RestoreSystemCursor();
+                m_customCursorBlocked = true;
+                UpdateCursorPresentation();
             }
-        }
-
-        private bool TryInjectCursorMove(double dx, double dy)
-        {
-            if (m_cursorInjector == null)
-            {
-                m_cursorInjector = InputInjector.TryCreate();
-                if (m_cursorInjector == null) return false;
-
-                m_cursorMovePacket = new[]
-                {
-                    new InjectedInputMouseInfo { MouseOptions = InjectedInputMouseOptions.Move }
-                };
-            }
-
-            m_cursorMovePacket[0].DeltaX = (int)dx;
-            m_cursorMovePacket[0].DeltaY = (int)dy;
-            m_cursorInjector.InjectMouseInput(m_cursorMovePacket);
-            return true;
-        }
-
-        private void RestoreSystemCursor()
-        {
-            m_customCursorBlocked = true;
-            UpdateCursorPresentation();
         }
 
         private void ResetCursorFrames()
         {
             if (m_cursorFramePending) CompositionTarget.Rendering -= RenderCursorFrame;
             m_cursorFramePending = false;
-            m_cursorPositionDirty = false;
-            m_cursorMoveAwaitingConfirmation = false;
-            m_rawCursorDeltaX = m_rawCursorDeltaY = 0;
+            m_cursorFramePrimed = false;
+            m_cursorTrackingTimer.Stop();
         }
-
         private CoreCursor GetSystemResizeCursor(Controls.WindowResizeCorner corner)
         {
             switch (corner)
@@ -763,6 +705,7 @@ namespace factoryos_10x_shell
 
         private void Dispatcher_AcceleratorKeyActivated(CoreDispatcher sender, AcceleratorKeyEventArgs args)
         {
+            if (unlock != null) return;
             if (m_altTabHeld && args.VirtualKey == VirtualKey.Tab &&
                 (args.EventType == CoreAcceleratorKeyEventType.KeyUp ||
                  args.EventType == CoreAcceleratorKeyEventType.SystemKeyUp))
@@ -802,6 +745,7 @@ namespace factoryos_10x_shell
 
         private void CoreWindow_KeyDown(CoreWindow sender, KeyEventArgs args)
         {
+            if (unlock != null) return;
             if (args.VirtualKey == Windows.System.VirtualKey.LeftWindows || args.VirtualKey == Windows.System.VirtualKey.RightWindows)
             {
                 m_startManager.RequestStartVisibilityChange(!m_startManager.IsStartOpen);

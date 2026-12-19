@@ -1,6 +1,7 @@
 using factoryos_10x_shell.Library.Models.InternalData;
 using System;
 using System.Collections.ObjectModel;
+using Windows.Storage;
 
 namespace factoryos_10x_shell.Library.Services.WebApps
 {
@@ -13,6 +14,7 @@ namespace factoryos_10x_shell.Library.Services.WebApps
         event EventHandler TaskViewChanged;
         void Open(WebAppDefinition app);
         void OpenNewWindow(WebAppDefinition app);
+        void OpenWithWine(StorageFile executable);
         void ToggleFromTaskbar(WebAppDefinition app);
         void ToggleTaskView();
         void CloseTaskView();

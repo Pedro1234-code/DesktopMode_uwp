@@ -3,6 +3,8 @@
 #include "Bridge/ActivationContext.h"
 #include "Bridge/CommonControlsShims.h"
 #include "Bridge/DialogResources.h"
+#include "Bridge/DirectX/AudioShims.h"
+#include "Bridge/X86/GuestX86.h"
 #include "Bridge\\GuestKernel.h"
 #include "Bridge\\GuestModule.h"
 #include "Bridge/GuestRegistry.h"
@@ -25,6 +27,12 @@
 #include <thread>
 
 using namespace Win32Bridge::Bridge;
+
+Win32Bridge::Bridge::I386::Gui*& Win32Bridge::Bridge::I386::CurrentGui()
+{
+    static thread_local Gui* current = nullptr;
+    return current;
+}
 
 namespace
 {
@@ -489,7 +497,8 @@ struct GuestRuntime::WorkerLease final
         if (!registered) return;
         runtime->m_windows->InterruptGuestThreadMessages(id, true);
         std::lock_guard<std::mutex> guard(runtime->m_threadLock);
-        if (completion)
+        if (callbackWorker) --runtime->m_callbackWorkers;
+        if (completion && !callbackWorker)
         {
             if (runtime->m_processExitRequested) exitCode = runtime->m_processExitCode;
             runtime->m_lastWorkerExitCode = exitCode;
@@ -502,6 +511,7 @@ struct GuestRuntime::WorkerLease final
 
     GuestRuntime* runtime;
     DWORD id;
+    bool callbackWorker = false;
     bool registered = false;
 };
 
@@ -565,6 +575,7 @@ bool GuestRuntime::Prepare(const BYTE* fileBytes, size_t fileSize, const ImportR
     m_runtime.Release();
     m_metadata = PeImageInfo{};
     m_mapped = MappedPeImage{};
+    m_x86Modules.reset();
     m_bindings = BindingReport{};
     std::atomic_store(&m_consoleTransport, std::shared_ptr<GuestKernelContext>{});
     m_kernel.reset();
@@ -595,6 +606,22 @@ bool GuestRuntime::Prepare(const BYTE* fileBytes, size_t fileSize, const ImportR
     {
         RuntimeDiagnostics::Record(L"PREPARE FAILED: PE materialization.");
         return false;
+    }
+    if (m_metadata.machine == IMAGE_FILE_MACHINE_I386)
+    {
+        m_x86Modules = std::make_shared<I386::Modules>();
+        const auto read = [this](const std::wstring& leaf, std::vector<BYTE>& bytes) {
+            if (!m_storage) return false;
+            const auto& path = m_storage->ModulePath();
+            const auto slash = path.find_last_of(L"\\/");
+            DWORD status = ERROR_FILE_NOT_FOUND;
+            if (slash != std::wstring::npos &&
+                m_storage->ReadAllBytes((path.substr(0, slash + 1) + leaf).c_str(), &bytes, &status)) return true;
+            if (status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND) return false;
+            return m_storage->ReadAllBytes((L"C:\\Windows\\SysWOW64\\" + leaf).c_str(), &bytes, &status);
+        };
+        m_ready = PrepareX86(m_mapped, m_metadata, *m_x86Modules, read, m_bindings, error);
+        return m_ready;
     }
     if (!RuntimeImage::Reserve(m_mapped.bytes.size(), m_mapped.preferredImageBase, &m_runtime, error))
     {
@@ -642,7 +669,7 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
     }
     *exitCode = ERROR_PROCESS_ABORTED;
     if (m_mapped.entryPointRva == 0 ||
-        m_mapped.entryPointRva >= m_runtime.Size())
+        m_mapped.entryPointRva >= ImageSize())
     {
         SetError(error, L"The main PE image has no valid executable entry point.");
         RuntimeDiagnostics::Record(L"RUN FAILED: invalid main-image entry point.");
@@ -716,7 +743,7 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
     GuestRegistryScope registryScope(m_registry.get());
     GuestResourceHandleScope resourceHandleScope;
     GuestResourceScope resourceScope(
-        m_runtime.Base(), m_runtime.Size(),
+        ImageBase(), ImageSize(),
         m_resourceSatellite.bytes.empty() ? nullptr : m_resourceSatellite.bytes.data(),
         m_resourceSatellite.bytes.size());
     GuestStorageScope storageScope(m_storage.get());
@@ -742,10 +769,13 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
         { SetError(error, L"Could not register the guest process and its main thread."); return false; }
         rootProcess.SetProcessDetails(mainThread, imagePath, BridgeGetCommandLineW());
     }
-    mainThread.SetThreadStartAddress(reinterpret_cast<ULONG_PTR>(m_runtime.Base() + m_mapped.entryPointRva));
+    const bool x86Guest = m_metadata.machine == IMAGE_FILE_MACHINE_I386;
+    mainThread.SetThreadStartAddress(x86Guest ? static_cast<ULONG_PTR>(m_mapped.preferredImageBase + m_mapped.entryPointRva)
+        : reinterpret_cast<ULONG_PTR>(m_runtime.Base() + m_mapped.entryPointRva));
     mainThread.BindHostThread();
     const GuestProcessRegistration process({ this, m_windows.get(), m_processId, imagePath, m_modules,
-        reinterpret_cast<HMODULE>(m_runtime.Base()), static_cast<DWORD>(m_runtime.Size()), m_metadata.entryPointRva });
+        x86Guest ? reinterpret_cast<HMODULE>(m_mapped.preferredImageBase) : reinterpret_cast<HMODULE>(m_runtime.Base()),
+        static_cast<DWORD>(ImageSize()), m_metadata.entryPointRva });
     {
         std::lock_guard<std::mutex> guard(m_threadLock);
         m_runningMainThreadId = mainThreadId;
@@ -763,6 +793,7 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
         if (m_windows) m_windows->InterruptGuestThreadMessages(mainThreadId, true);
         m_kernel->StopThreadpoolCallbacks();
         WaitForWorkers();
+        StopGuestAudio(m_modules.get());
         cleaned = true;
         {
             std::lock_guard<std::mutex> guard(m_threadLock);
@@ -859,6 +890,14 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
             }
         }
 
+        if (x86Guest)
+        {
+            try { if (bindingObserver) bindingObserver(); } catch (...) { }
+            const bool completed = RunX86(m_mapped, m_metadata, *m_x86Modules, m_stopRequested, exitCode, error);
+            mainThreadExitCode = static_cast<DWORD>(*exitCode);
+            cleanupGuest();
+            return completed;
+        }
         const ImportResolver fullResolver = [this](const ImportedSymbol& symbol)
         {
             return m_modules->ResolveStaticImport(symbol);
@@ -952,13 +991,15 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
         if (guestException.threadExit && !m_stopRequested.load())
         {
             std::unique_lock<std::mutex> guard(m_threadLock);
-            if (!m_workerThreads.empty() && !m_processExitRequested)
+            if (m_workerThreads.size() > m_callbackWorkers && !m_processExitRequested)
             {
                 m_runningMainThreadId = 0;
                 if (m_windows) m_windows->InterruptGuestThreadMessages(mainThreadId, true);
                 kernelScope.AbandonOwnedMutexes();
                 mainThread.Finish(mainThreadExitCode);
-                m_threadsChanged.wait(guard, [&]() { return m_workerThreads.empty(); });
+                // Internal callback workers are drained in cleanupGuest. They
+                // cannot keep a process alive after its last application thread.
+                m_threadsChanged.wait(guard, [&]() { return m_workerThreads.size() == m_callbackWorkers; });
                 *exitCode = static_cast<int>(m_lastWorkerExitCode);
             }
         }
@@ -1331,7 +1372,7 @@ HANDLE GuestRuntime::LaunchThread(
     LPVOID parameter,
     DWORD creationFlags,
     LPDWORD threadId,
-    DWORD* win32Error, bool inheritHandle, DWORD handleAccess)
+    DWORD* win32Error, bool inheritHandle, DWORD handleAccess, std::shared_ptr<void> callbackLifetime)
 {
     if (threadId) *threadId = 0;
     if (!startAddress || !m_kernel || !m_modules || !m_registry ||
@@ -1362,6 +1403,8 @@ HANDLE GuestRuntime::LaunchThread(
                 return nullptr;
             }
             m_workerThreads.insert(assignedThreadId);
+            lease->callbackWorker = !!callbackLifetime;
+            if (lease->callbackWorker) ++m_callbackWorkers;
             lease->registered = true;
         }
         if (!m_kernel->CreateCompletionObject(assignedThreadId, false, &threadCompletion, &completion,
@@ -1392,7 +1435,7 @@ HANDLE GuestRuntime::LaunchThread(
             lease, kernel, modules, registry, storage, windows,
             imageBase, imageSize, resourceSatelliteBase, resourceSatelliteSize,
             commandLine, processId, assignedThreadId, runtime,
-            threadCompletion, startAddress, parameter, startSuspended]()
+            threadCompletion, startAddress, parameter, startSuspended, callbackLifetime]() mutable
         {
             threadCompletion.BindHostThread();
             bool canRun;
@@ -1463,6 +1506,9 @@ HANDLE GuestRuntime::LaunchThread(
                                 exceptionDescription + L".");
                         }
                     }
+                    // Wake any host caller even when guest code raised or
+                    // exited before returning from the callback loop.
+                    callbackLifetime.reset();
                     if (!kernel->IsStopping())
                     {
                         InvokeGuestFlsCallbacksForCurrentThread();

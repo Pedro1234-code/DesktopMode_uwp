@@ -23,6 +23,7 @@ mono_crash.*
 [Rr]eleases/
 x64/
 x86/
+!/Win32Bridge/Bridge/X86/
 [Ww][Ii][Nn]32/
 [Aa][Rr][Mm]/
 [Aa][Rr][Mm]64/
@@ -414,3 +415,16 @@ Contexto Win32Bridge.html
 /XboxAppInstaller
 /Microsoft.WindowsStore_22610.1401.10.0_x64__8wekyb3d8bbwe
 /Win32Bridge/exports_ref
+/tmp
+/HardwareInfoUwp
+Strawfox-Runtime.md
+Strawfox-2026-11-13--2026-12-14.md
+/MSStoreXAML
+/.codex-attachments
+/arm64-probe-mesa-data
+/factoryos-10x-shell/Oobe
+/MSoobe_JS
+/PRI_lockscreen
+tools/XbfTools/
+Obtenção da URL de PWAs pelo catálogo da Microsoft Store.md
+Identificação e filtragem de PWAs no catálogo da Microsoft Store.md

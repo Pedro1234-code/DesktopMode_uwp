@@ -1,9 +1,48 @@
 #include "Bridge\\PeImage.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstring>
 
 using namespace Win32Bridge::Bridge;
+
+namespace
+{
+    template<class Header>
+    bool DecodeOptional(const BYTE* bytes, size_t size, WORD magic, PeOptionalFields& result)
+    {
+        const size_t fixed = offsetof(Header, DataDirectory);
+        if (size < fixed) return false;
+        Header header{};
+        memcpy(&header, bytes, (std::min)(size, sizeof(header)));
+        if (header.Magic != magic || header.NumberOfRvaAndSizes > (size - fixed) / sizeof(IMAGE_DATA_DIRECTORY))
+            return false;
+        result.Magic = magic;
+        result.Subsystem = header.Subsystem;
+        result.SizeOfImage = header.SizeOfImage;
+        result.SizeOfHeaders = header.SizeOfHeaders;
+        result.AddressOfEntryPoint = header.AddressOfEntryPoint;
+        result.SectionAlignment = header.SectionAlignment;
+        result.FileAlignment = header.FileAlignment;
+        result.ImageBase = header.ImageBase;
+        result.NumberOfRvaAndSizes = (std::min<DWORD>)(header.NumberOfRvaAndSizes, IMAGE_NUMBEROF_DIRECTORY_ENTRIES);
+        memcpy(result.DataDirectory, header.DataDirectory, result.NumberOfRvaAndSizes * sizeof(IMAGE_DATA_DIRECTORY));
+        return true;
+    }
+}
+
+bool Win32Bridge::Bridge::ReadPeOptionalFields(const BYTE* bytes, size_t size, size_t offset,
+    const IMAGE_FILE_HEADER& file, PeOptionalFields& result)
+{
+    result = {};
+    if (!bytes || offset > size || file.SizeOfOptionalHeader > size - offset) return false;
+    if (file.Machine == IMAGE_FILE_MACHINE_I386)
+        return DecodeOptional<IMAGE_OPTIONAL_HEADER32>(bytes + offset, file.SizeOfOptionalHeader,
+            IMAGE_NT_OPTIONAL_HDR32_MAGIC, result);
+    return file.Machine == IMAGE_FILE_MACHINE_AMD64 &&
+        DecodeOptional<IMAGE_OPTIONAL_HEADER64>(bytes + offset, file.SizeOfOptionalHeader,
+            IMAGE_NT_OPTIONAL_HDR64_MAGIC, result);
+}
 
 namespace
 {
@@ -58,7 +97,7 @@ namespace
 
     bool RvaToOffset(
         const ImageReader& reader,
-        const IMAGE_OPTIONAL_HEADER64& optionalHeader,
+        const PeOptionalFields& optionalHeader,
         const std::vector<IMAGE_SECTION_HEADER>& sections,
         DWORD rva,
         size_t* offset)
@@ -123,7 +162,7 @@ namespace
     }
 
     IMAGE_DATA_DIRECTORY DataDirectory(
-        const IMAGE_OPTIONAL_HEADER64& optionalHeader,
+        const PeOptionalFields& optionalHeader,
         size_t index)
     {
         if (index >= IMAGE_NUMBEROF_DIRECTORY_ENTRIES ||
@@ -133,7 +172,7 @@ namespace
     }
 
     bool DirectoryFitsImage(
-        const IMAGE_OPTIONAL_HEADER64& optionalHeader,
+        const PeOptionalFields& optionalHeader,
         const IMAGE_DATA_DIRECTORY& directory)
     {
         if (directory.VirtualAddress == 0 || directory.Size == 0) return true;
@@ -178,7 +217,7 @@ namespace
 
     bool AppendImportThunks(
         const ImageReader& reader,
-        const IMAGE_OPTIONAL_HEADER64& optionalHeader,
+        const PeOptionalFields& optionalHeader,
         const std::vector<IMAGE_SECTION_HEADER>& sections,
         const std::wstring& library,
         DWORD lookupTableRva,
@@ -198,53 +237,56 @@ namespace
             return false;
         }
 
-        const size_t maximumLookupEntries =
-            (optionalHeader.SizeOfImage - lookupTableRva) / sizeof(IMAGE_THUNK_DATA64);
-        const size_t maximumAddressEntries =
-            (optionalHeader.SizeOfImage - addressTableRva) / sizeof(ULONGLONG);
+        const bool pe32 = optionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC;
+        const size_t width = pe32 ? sizeof(DWORD) : sizeof(ULONGLONG);
+        const ULONGLONG ordinalFlag = pe32 ? IMAGE_ORDINAL_FLAG32 : IMAGE_ORDINAL_FLAG64;
+        const size_t maximumLookupEntries = (optionalHeader.SizeOfImage - lookupTableRva) / width;
+        const size_t maximumAddressEntries = (optionalHeader.SizeOfImage - addressTableRva) / width;
         const size_t maximumEntries = (std::min)(maximumLookupEntries, maximumAddressEntries);
         for (size_t thunkIndex = 0; thunkIndex < maximumEntries; ++thunkIndex)
         {
-            IMAGE_THUNK_DATA64 thunk{};
+            DWORD narrow = 0;
+            ULONGLONG thunk = 0;
             const ULONGLONG currentLookupRva64 = static_cast<ULONGLONG>(lookupTableRva) +
-                thunkIndex * sizeof(thunk);
+                thunkIndex * width;
             size_t currentThunkOffset = 0;
             if (currentLookupRva64 > MAXDWORD ||
                 !RvaToOffset(reader, optionalHeader, sections,
                     static_cast<DWORD>(currentLookupRva64), &currentThunkOffset) ||
-                !reader.Read(currentThunkOffset, &thunk))
+                !(pe32 ? reader.Read(currentThunkOffset, &narrow) : reader.Read(currentThunkOffset, &thunk)))
             {
                 SetError(result, delayLoaded
                     ? L"A delay-import thunk table is truncated."
                     : L"An import thunk table is truncated.");
                 return false;
             }
-            if (thunk.u1.AddressOfData == 0) return true;
+            if (pe32) thunk = narrow;
+            if (!thunk) return true;
 
             ImportedSymbol symbol{};
             symbol.library = library;
             symbol.delayLoaded = delayLoaded;
             const ULONGLONG iatRva = static_cast<ULONGLONG>(addressTableRva) +
-                thunkIndex * sizeof(ULONGLONG);
+                thunkIndex * width;
             if (iatRva > MAXDWORD)
             {
                 SetError(result, L"An import address table entry exceeds the PE address space.");
                 return false;
             }
             symbol.iatRva = static_cast<DWORD>(iatRva);
-            symbol.importedByOrdinal = (thunk.u1.Ordinal & IMAGE_ORDINAL_FLAG64) != 0;
+            symbol.importedByOrdinal = (thunk & ordinalFlag) != 0;
             if (symbol.importedByOrdinal)
             {
-                if ((thunk.u1.Ordinal & ~(IMAGE_ORDINAL_FLAG64 | 0xffffull)) != 0)
+                if ((thunk & ~(ordinalFlag | 0xffffull)) != 0)
                 {
                     SetError(result, L"An ordinal import thunk contains reserved bits.");
                     return false;
                 }
-                symbol.ordinal = static_cast<WORD>(thunk.u1.Ordinal & 0xffff);
+                symbol.ordinal = static_cast<WORD>(thunk & 0xffff);
             }
             else
             {
-                ULONGLONG nameValue = thunk.u1.AddressOfData;
+                ULONGLONG nameValue = thunk;
                 if (thunkValuesAreVas)
                 {
                     if (nameValue < optionalHeader.ImageBase ||
@@ -311,13 +353,11 @@ bool PeImage::Inspect(const BYTE* bytes, size_t byteCount, PeImageInfo* result)
     }
 
     const size_t optionalOffset = ntOffset + sizeof(signature) + sizeof(fileHeader);
-    WORD optionalMagic = 0;
-    IMAGE_OPTIONAL_HEADER64 optionalHeader{};
-    if (!reader.Read(optionalOffset, &optionalMagic) || optionalMagic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
-        fileHeader.SizeOfOptionalHeader < sizeof(optionalHeader) ||
-        !reader.Read(optionalOffset, &optionalHeader))
+    result->machine = fileHeader.Machine;
+    PeOptionalFields optionalHeader{};
+    if (!ReadPeOptionalFields(bytes, byteCount, optionalOffset, fileHeader, optionalHeader))
     {
-        SetError(result, L"Only complete PE32+ (64-bit) images are supported by this bootstrap.");
+        SetError(result, L"Expected a valid i386 PE32 or AMD64 PE32+ optional header.");
         return false;
     }
     if (optionalHeader.SizeOfImage == 0 ||
@@ -346,15 +386,10 @@ bool PeImage::Inspect(const BYTE* bytes, size_t byteCount, PeImageInfo* result)
         sections.push_back(section);
     }
 
-    result->machine = fileHeader.Machine;
     result->characteristics = fileHeader.Characteristics;
     result->subsystem = optionalHeader.Subsystem;
     result->entryPointRva = optionalHeader.AddressOfEntryPoint;
-    if (fileHeader.Machine != IMAGE_FILE_MACHINE_AMD64)
-    {
-        SetError(result, L"This guest is not x64. Xbox UWP guests must match the x64 host architecture.");
-        return false;
-    }
+    result->tlsDirectory = DataDirectory(optionalHeader, IMAGE_DIRECTORY_ENTRY_TLS);
 
     const IMAGE_DATA_DIRECTORY exportDirectory =
         DataDirectory(optionalHeader, IMAGE_DIRECTORY_ENTRY_EXPORT);

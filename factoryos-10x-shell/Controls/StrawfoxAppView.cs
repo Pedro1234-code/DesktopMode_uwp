@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Windows.Devices.Input;
 using Windows.Gaming.Input;
 using Windows.Foundation;
+using Windows.Storage;
 using Windows.System;
 using Windows.UI.Core;
 using Windows.UI.Input;
@@ -25,7 +26,6 @@ namespace factoryos_10x_shell.Controls
         private readonly WebAppWindowModel model;
         private readonly IWindowManagerService manager;
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-        private readonly DispatcherTimer frameTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         private readonly TextBox textSink = new TextBox {
             Width = 1, Height = 1, Opacity = 0, IsHitTestVisible = false,
             HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
@@ -41,6 +41,11 @@ namespace factoryos_10x_shell.Controls
         private bool viewportSettled;
         private readonly Func<bool> requestClose;
         private GeckoWindow session;
+        private StorageFolder wineStagingFolder;
+        private StorageFile wineStagedFile;
+        private bool wineRequestQueued;
+        private bool wineFileDelivered;
+        private DateTimeOffset wineDeadline;
         private bool disposed, hooked, starting, active, clearing, characterPending, wantsText;
         private uint textState;
         private long textRevision, pendingRevision;
@@ -49,6 +54,9 @@ namespace factoryos_10x_shell.Controls
         private DateTimeOffset nextPendingLog;
         private double loggedWidth = -1, loggedHeight = -1;
         private bool? bitmapFrames;
+        private bool updatingBitmapOnRender;
+        private ulong lastBitmapSerial;
+        private long lastBitmapChange;
         private Point contextMenuPoint;
         private MenuFlyout contextMenu;
         private void ShowContextMenu(int flags)
@@ -86,7 +94,6 @@ namespace factoryos_10x_shell.Controls
             Unloaded += UnloadedView;
             SizeChanged += ViewSizeChanged;
             timer.Tick += Tick;
-            frameTimer.Tick += FrameTick;
         }
 
         private async void LoadedView(object sender, RoutedEventArgs args)
@@ -102,6 +109,24 @@ namespace factoryos_10x_shell.Controls
                     ancestor = VisualTreeHelper.GetParent(ancestor);
                 if (!(ancestor is Views.MainDesktop owner)) throw new InvalidOperationException("The browser window is not attached to the desktop.");
                 desktop = owner;
+                if (model.WineExecutable != null)
+                {
+                    var folder = await ApplicationData.Current.TemporaryFolder.CreateFolderAsync(
+                        "WineExecutable", CreationCollisionOption.GenerateUniqueName);
+                    try
+                    {
+                        if (disposed) return;
+                        wineStagedFile = await model.WineExecutable.CopyAsync(
+                            folder, model.WineExecutable.Name, NameCollisionOption.FailIfExists);
+                        if (disposed) return;
+                        wineStagingFolder = folder;
+                    }
+                    finally
+                    {
+                        if (wineStagingFolder == null) await DeleteWineStagingAsync(folder);
+                    }
+                    Log("wine-file-staged");
+                }
                 var created = await desktop.CreateStrawfoxAppWindowAsync(model.App.StartUri);
                 if (disposed) { created.Close(); return; }
                 session = created;
@@ -123,7 +148,7 @@ namespace factoryos_10x_shell.Controls
         private void UnloadedView(object sender, RoutedEventArgs args)
         {
             timer.Stop();
-            frameTimer.Stop();
+            SetBitmapRendering(false);
             Log("view-unloaded");
             SetInactive();
             UnhookInput();
@@ -177,8 +202,22 @@ namespace factoryos_10x_shell.Controls
                 if (state == 4 || state == 5) { Fail(new InvalidOperationException("Strawfox window creation failed (0x" + session.Error.ToString("X8") + ").")); return; }
                 if (!viewportSettled) { UpdateLayout(); UpdateViewport(); viewportSettled = true; Log("window-ready", "nativeId=" + session?.Id); }
                 if (disposed) return;
+                if (wineStagedFile != null && !wineFileDelivered)
+                {
+                    if (wineDeadline == default) wineDeadline = DateTimeOffset.UtcNow.AddSeconds(45);
+                    if (DateTimeOffset.UtcNow >= wineDeadline)
+                    {
+                        Fail(new TimeoutException("The GEX page did not accept the selected executable in time."));
+                        return;
+                    }
+                    if (!wineRequestQueued && session.LaunchWineExecutable(wineStagedFile.Path))
+                    {
+                        wineRequestQueued = true;
+                        Log("wine-launch-queued", "nativeId=" + session.Id);
+                    }
+                }
                 HookInput();
-                UpdateBitmapFrame();
+                if (!updatingBitmapOnRender) UpdateBitmapFrame();
                 popupSuppressed = model.IsActive && VisualTreeHelper.GetOpenPopups(Window.Current).Count != 0;
                 UpdateActivation();
                 for (int i = 0; i < 16; i++)
@@ -186,6 +225,20 @@ namespace factoryos_10x_shell.Controls
                     int command = session.TakeWindowCommand();
                     if (command == 0) break;
                     if (command >= 100 && command <= 107) { ShowContextMenu(command - 100); continue; }
+                    if (wineRequestQueued && command >= 200 && command <= 203)
+                    {
+                        if (command == 200)
+                        {
+                            wineFileDelivered = true;
+                            Log("wine-file-delivered");
+                            continue;
+                        }
+                        var message = command == 201 ? "GEX needs cross-origin isolation." :
+                            command == 202 ? "GEX needs WebGPU, which is unavailable in this Strawfox window." :
+                            "GEX could not open the selected executable.";
+                        Fail(new InvalidOperationException(message));
+                        return;
+                    }
                     Log("native-command", "command=" + command);
                     if (command == 1) manager.Minimize(model);
                     else if (command == 2 && !model.IsMaximized || command == 3 && model.IsMaximized) manager.ToggleMaximize(model);
@@ -221,9 +274,21 @@ namespace factoryos_10x_shell.Controls
             session.RequestClose();
             return true;
         }
-        private void FrameTick(object sender, object args)
+        private void SetBitmapRendering(bool enabled)
         {
-            if (disposed || session == null || model.Visibility != Visibility.Visible) { frameTimer.Stop(); return; }
+            if (updatingBitmapOnRender == enabled) return;
+            updatingBitmapOnRender = enabled;
+            if (enabled) CompositionTarget.Rendering += RenderBitmapFrame;
+            else CompositionTarget.Rendering -= RenderBitmapFrame;
+        }
+
+        private void RenderBitmapFrame(object sender, object args)
+        {
+            if (disposed || session == null || !IsLoaded || model.Visibility != Visibility.Visible)
+            {
+                SetBitmapRendering(false);
+                return;
+            }
             try { UpdateBitmapFrame(); }
             catch (Exception error) { Fail(error); }
         }
@@ -235,17 +300,32 @@ namespace factoryos_10x_shell.Controls
                 bitmapFrames = bitmap;
                 Log("frame-source", bitmap ? "bitmap" : "direct-or-awaiting-first-frame");
             }
-            if (bitmap)
+            if (!bitmap)
             {
-                if (!frameTimer.IsEnabled) frameTimer.Start();
+                lastBitmapSerial = 0;
+                SetBitmapRendering(false);
+                return;
             }
-            else frameTimer.Stop();
+            ulong serial = session.BitmapFrameSerial;
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (serial != lastBitmapSerial)
+            {
+                lastBitmapSerial = serial;
+                lastBitmapChange = now;
+                SetBitmapRendering(true);
+            }
+            else if (now - lastBitmapChange >= System.Diagnostics.Stopwatch.Frequency / 4)
+            {
+                // The window timer will pick up the next frame after the page
+                // falls idle, without keeping XAML rendering continuously.
+                SetBitmapRendering(false);
+            }
         }
         internal void UpdateActivation()
         {
             if (disposed) return;
             if (IsLoaded && model.Visibility == Visibility.Visible) { if (!timer.IsEnabled) timer.Start(); }
-            else { timer.Stop(); frameTimer.Stop(); }
+            else { timer.Stop(); SetBitmapRendering(false); }
             bool next = model.IsActive && model.Visibility == Visibility.Visible && !popupSuppressed &&
                 desktop?.IsStrawfoxInputBlocked != true;
             // Model changes can arrive repeatedly during startup. A pending
@@ -445,6 +525,14 @@ namespace factoryos_10x_shell.Controls
             Dispose();
             Failed?.Invoke(error);
         }
+
+        private static async Task DeleteWineStagingAsync(StorageFolder folder)
+        {
+            if (folder == null) return;
+            try { await folder.DeleteAsync(StorageDeleteOption.PermanentDelete); }
+            catch (Exception error) { ShellDiagnostics.WriteDebug("Wine staging cleanup: " + error.HResult.ToString("X8")); }
+        }
+
         public void Dispose()
         {
             if (disposed) return;
@@ -455,8 +543,7 @@ namespace factoryos_10x_shell.Controls
             if (ReferenceEquals(model.RequestNativeClose, requestClose)) model.RequestNativeClose = null;
             timer.Stop();
             timer.Tick -= Tick;
-            frameTimer.Stop();
-            frameTimer.Tick -= FrameTick;
+            SetBitmapRendering(false);
             Loaded -= LoadedView;
             Unloaded -= UnloadedView;
             SizeChanged -= ViewSizeChanged;
@@ -474,6 +561,8 @@ namespace factoryos_10x_shell.Controls
             try { session?.Close(); }
             catch (Exception error) { factoryos_10x_shell.Services.Helpers.ShellDiagnostics.WriteDebug("Strawfox session cleanup: " + error.HResult.ToString("X8")); }
             session = null;
+            _ = DeleteWineStagingAsync(wineStagingFolder);
+            wineStagingFolder = null;
             Children.Clear();
             Log("dispose-complete", "inputDetached=" + !hooked);
         }

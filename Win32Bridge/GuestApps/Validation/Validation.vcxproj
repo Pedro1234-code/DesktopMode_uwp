@@ -2,6 +2,7 @@
 <Project DefaultTargets="Build" ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Release|x64"><Configuration>Release</Configuration><Platform>x64</Platform></ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32"><Configuration>Release</Configuration><Platform>Win32</Platform></ProjectConfiguration>
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{CC2710B2-37D2-4BE9-850C-D8F614E8F238}</ProjectGuid>
@@ -11,11 +12,12 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Label="Configuration">
     <ConfigurationType>Application</ConfigurationType><UseDebugLibraries>false</UseDebugLibraries><PlatformToolset>v143</PlatformToolset>
+    <ConfigurationType Condition="'$(ValidationApp)'=='X86Dependency'">DynamicLibrary</ConfigurationType>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <PropertyGroup>
     <TargetName>$(ValidationApp)</TargetName>
-    <OutDir>$(MSBuildProjectDirectory)\x64\Release\$(ValidationApp)\</OutDir>
+    <OutDir>$(MSBuildProjectDirectory)\$(Platform)\Release\$(ValidationApp)\</OutDir>
     <IntDir>$(OutDir)obj\</IntDir>
     <LinkIncremental>false</LinkIncremental>
   </PropertyGroup>
@@ -34,6 +36,40 @@
       <GenerateDebugInformation>false</GenerateDebugInformation>
     </Link>
   </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(ValidationApp)'=='X86Dependency'">
+    <ClCompile><BufferSecurityCheck>false</BufferSecurityCheck><Optimization>MaxSpeed</Optimization></ClCompile>
+    <Link>
+      <EntryPointSymbol>DllMain@12</EntryPointSymbol>
+      <ModuleDefinitionFile>$(MSBuildProjectDirectory)\X86Dependency.def</ModuleDefinitionFile>
+      <ImportLibrary>$(OutDir)X86Dependency.lib</ImportLibrary>
+      <IgnoreAllDefaultLibraries>true</IgnoreAllDefaultLibraries><AdditionalDependencies>kernel32.lib</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(ValidationApp)'=='X86Dependency'">
+    <ClCompile Include="X86Dependency.cpp" />
+  </ItemGroup>
+  <ItemDefinitionGroup Condition="'$(ValidationApp)'=='X86Validation'">
+    <ClCompile><BufferSecurityCheck>false</BufferSecurityCheck><Optimization>MaxSpeed</Optimization></ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem><EntryPointSymbol>GuestMain</EntryPointSymbol>
+      <IgnoreAllDefaultLibraries>true</IgnoreAllDefaultLibraries><AdditionalDependencies>kernel32.lib;$(MSBuildProjectDirectory)\$(Platform)\Release\X86Dependency\X86Dependency.lib</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(ValidationApp)'=='X86Validation'">
+    <ClCompile Include="X86Validation.cpp" />
+  </ItemGroup>
+  <ItemDefinitionGroup Condition="'$(ValidationApp)'=='X86Gallery'">
+    <ClCompile><BufferSecurityCheck>false</BufferSecurityCheck><Optimization>MaxSpeed</Optimization></ClCompile>
+    <Link>
+      <EntryPointSymbol>GuestMain</EntryPointSymbol>
+      <IgnoreAllDefaultLibraries>true</IgnoreAllDefaultLibraries>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup Condition="'$(ValidationApp)'=='X86Gallery'">
+    <ClCompile Include="X86Gallery.cpp" />
+    <ResourceCompile Include="X86Gallery.rc" />
+  </ItemGroup>
   <ItemDefinitionGroup Condition="'$(ValidationApp)'=='GraphicsContracts'">
     <Link><AdditionalDependencies>d3d11.lib;dxgi.lib;%(AdditionalDependencies)</AdditionalDependencies></Link>
   </ItemDefinitionGroup>

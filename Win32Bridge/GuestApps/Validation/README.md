@@ -1,5 +1,11 @@
 # Xbox validation suite
 
+X86Validation exit code 9 indicates a failure in a generated scalar adapter. The checks cover signed MulDiv arguments and return value, last-error preservation and the UTF-8 code page.
+
+Exit code 10 checks generated fixed-layout adapters with performance counters and a UTC conversion from SYSTEMTIME to FILETIME and back.
+
+The Win32 target X86Gallery.exe exercises Unicode window creation, child controls, keyboard input and GDI. Type in the edit field and click **Apply text**. The colored panel should display the new text. **Change color** switches between teal and purple. Resize the window and close it. Check X86Gallery.log in the guest temporary directory for events and errors.
+
 Open `C:\Windows\test_apps` in Desktop Mode Files. Each executable has its own
 menu. The graphical apps use buttons. In ConsoleValidation, enter the test
 number and press Enter. GraphicsContracts opens a renderer for the selected
@@ -8,8 +14,9 @@ and press Escape to return to test selection.
 
 | Executable | Coverage |
 | --- | --- |
+| `X86Validation.exe` | PE32 console startup without CRT initialization, static and dynamic TLS, arithmetic, stdcall and cdecl imports, command lines, last error and standard output. Expect `PE32 x86 PASS` and exit code 0. Code 1 indicates a general contract failure, 2 a console write failure, 3 a process heap failure, 4 an MSVCRT failure, 5 a UCRT failure and 6 a temporary file failure (create, write, flush, seek, read, truncate, close and delete). The UCRT check requires ucrtbase.dll on native Windows. |
 | `CrtValidation.exe` | Dynamic CRT, aligned heap and realloc, format/scan, binary stdio, locale and Unicode, thread-local errno, RTTI, unwind and `exception_ptr`. Uses MSVC's FH3 exception format. |
-| `SystemValidation.exe` | Registry create/reopen/delete, COM memory streams and Automation, virtual memory and environment expansion. |
+| `SystemValidation.exe` | Registry, COM, Automation, memory, environment and separate XAudio2 2.8 and 2.9 playback checks. Use Previous and Next to switch pages. Each audio check submits a quiet 250 ms tone and verifies engine passes, guest process and thread identity, buffer context, event signaling and queue drain. Confirm audible output separately. |
 | `ConsoleValidation.exe` | Cell access when exported, input mode, colors, VT sequences and Unicode through Desktop Mode Terminal. |
 | `Win32Gallery.exe` | Edit, buttons, combo, progress, tabs, tree, ListView, context menus, GDI primitives and DIBs, resource dialog, property-sheet contracts and file picker. |
 | `FileHandleContracts.exe` | File metadata, rename, replacement, locks, mapping and copy-on-write, overlapped and NT I/O, completion ports, loader exports, synchronization and child-process lifecycle. |
@@ -47,8 +54,10 @@ The shell package places the staged executables under
 `LocalState\drive_c\Windows\test_apps` and retains existing files. On desktop
 Windows, the executables use `%TEMP%` for logs when the guest path is absent.
 
-`Build-And-Stage.ps1` rebuilds the six Release x64 executables with Visual Studio
+`Build-And-Stage.ps1` rebuilds the six Release x64 executables, the Win32 x86 probe and its companion DLL with Visual Studio
 2022 and copies them to `GuestApps\Staged\TestApps` for the next shell package.
+
+Keep `X86Dependency.dll` and `X86DependencyLate.dll` beside `X86Validation.exe`. The loader must bind a named export and an ordinal-only export, run the DLL entry point and resolve the DLL's own KERNEL32 import. Exit code 7 indicates that the module handle, process ID or export lookup check failed. A missing static dependency prevents startup before the test can report an exit code. Exit code 8 covers an absent optional library, dynamic loading of the second copy, independent module state and a forwarded KERNEL32 export. Provisioning preserves older copies, so check all three files when retesting an existing installation.
 
 ### Diagnostic stub validation
 

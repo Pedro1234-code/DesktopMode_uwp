@@ -94,6 +94,12 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="Windows11TrayStyle" TargetType="Button" BasedOn="{StaticResource Windows11TaskbarAppStyle}">
+            <Setter Property="Height" Value="48"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="CornerRadius" Value="4"/>
+            <Setter Property="Foreground" Value="{ThemeResource SystemControlForegroundBaseHighBrush}"/>
+        </Style>
         <Style x:Key="Windows11TaskbarSearchStyle" TargetType="local:Windows11SearchButton">
             <Setter Property="Height" Value="48" />
             <Setter Property="VerticalAlignment" Value="Center" />
@@ -449,10 +455,89 @@
                     </Canvas>
                 </Viewbox>
             </Button>
-            <Button x:Name="Windows11StartButton" Visibility="Collapsed" Style="{StaticResource Windows11LaunchButtonStyle}"
-                    AutomationProperties.Name="Start" ToolTipService.ToolTip="Start"
+            <Button x:Name="Windows11StartButton" Visibility="Collapsed" Width="44" Height="48"
+                    Padding="0" BorderThickness="0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
+                    AutomationProperties.Name="Start" AutomationProperties.AutomationId="StartButton"
+                    ToolTipService.ToolTip="Start" ToolTipService.Placement="Top"
                     Command="{x:Bind Mode=OneWay, Path=ViewModel.StartButtonClickedCommand}">
-                <Image Width="24" Height="24" Source="{ThemeResource Windows11StartGlyph}" Stretch="Uniform" />
+                <Button.Template>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter Content="{TemplateBinding Content}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+                    </ControlTemplate>
+                </Button.Template>
+                <Grid Background="Transparent">
+                    <Border x:Name="StartPlate" Margin="2,4" CornerRadius="4" BorderThickness="1" Background="Transparent">
+                        <Border.BackgroundTransition><BrushTransition Duration="0:0:0.083"/></Border.BackgroundTransition>
+                    </Border>
+                    <Canvas x:Name="StartArtwork" Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                        <Canvas.RenderTransform>
+                            <ScaleTransform x:Name="StartIconScale" CenterX="12" CenterY="12"/>
+                        </Canvas.RenderTransform>
+                        <Path x:Name="StartDark0" Opacity="0" Data="M 22.084,24.051 C 23.053,24.035 23.012,23.066 23.012,23.066 L 23.002,13.031 L 12,13.023 L 12.001,23.053 L 12,24.039 C 12,24.039 20.803,24.031 22.084,24.051 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="12.375,13.062" EndPoint="22.625,23.313"><GradientStop Offset="0" Color="#FF3CC4FF"/><GradientStop Offset="0.998" Color="#FF0A9CFF"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartDark1" Opacity="0" Data="M 0.039,22.833 C 0.039,24.067 1.289,24.051 1.289,24.051 L 11.018,24.051 L 11.006,13.063 L 0.051,13.063 C 0.051,13.063 0.039,21.552 0.039,22.833 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="-0.625,13.188" EndPoint="9.875,23.375"><GradientStop Offset="0" Color="#FF57DAFF"/><GradientStop Offset="1" Color="#FF21AEFF"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartDark2" Opacity="0" Data="M 23.043,2.256 C 23.043,1.022 21.793,1.038 21.793,1.038 L 12.062,1.031 L 12.043,12 L 23.037,12.006 C 23.037,12.006 23.043,3.537 23.043,2.256 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="12.375,0.125" EndPoint="23.063,11"><GradientStop Offset="0" Color="#FF61E1FF"/><GradientStop Offset="1" Color="#FF2FB9FF"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartDark3" Opacity="0" Data="M 1.26,1.047 C 0.026,1.047 0.041,2.297 0.041,2.297 L 0.031,11.973 L 11,11.986 L 11,1.064 C 11,1.064 2.541,1.047 1.26,1.047 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="3.25,0.75" EndPoint="11.375,11.875"><GradientStop Offset="0" Color="#FF81DFFF"/><GradientStop Offset="1" Color="#FF52C3FC"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartDark4" Opacity="0" Data="M 1.26,1.047 C 0.026,1.047 0.041,2.297 0.041,2.297 L 0.031,11.973 L 11,11.986 L 11,1.064 C 11,1.064 2.541,1.047 1.26,1.047 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="3.25,0.75" EndPoint="11.375,11.875"><GradientStop Offset="0" Color="#FF77F3FF"/><GradientStop Offset="1" Color="#FF4DD1FF"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartDark5" Opacity="0" Data="M 0.039,22.833 C 0.039,24.067 1.289,24.051 1.289,24.051 L 11.018,24.051 L 11.006,13.063 L 0.051,13.063 C 0.051,13.063 0.039,21.552 0.039,22.833 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="-0.625,13.188" EndPoint="9.875,23.375"><GradientStop Offset="0" Color="#FF77F3FF"/><GradientStop Offset="1" Color="#FF4DD1FF"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartDark6" Opacity="0" Data="M 23.043,2.256 C 23.043,1.022 21.793,1.038 21.793,1.038 L 12.062,1.031 L 12.043,12 L 23.037,12.006 C 23.037,12.006 23.043,3.537 23.043,2.256 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="12.375,0.125" EndPoint="23.063,11"><GradientStop Offset="0" Color="#FF77F3FF"/><GradientStop Offset="1" Color="#FF4DD1FF"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartDark7" Opacity="0" Data="M 22.084,24.051 C 23.053,24.035 23.012,23.066 23.012,23.066 L 23.002,13.031 L 12,13.023 L 12.001,23.053 L 12,24.039 C 12,24.039 20.803,24.031 22.084,24.051 Z" Fill="#FF66E2F8" />
+                        <Path x:Name="StartDark8" Opacity="0" Data="M 0.039,22.833 C 0.039,24.067 1.289,24.051 1.289,24.051 L 11.018,24.051 L 11.006,13.063 L 0.051,13.063 C 0.051,13.063 0.039,21.552 0.039,22.833 Z" Fill="#FF66E2F8" />
+                        <Path x:Name="StartDark9" Opacity="0" Data="M 23.043,2.256 C 23.043,1.022 21.793,1.038 21.793,1.038 L 12.062,1.031 L 12.043,12 L 23.037,12.006 C 23.037,12.006 23.043,3.537 23.043,2.256 Z" Fill="#FF66E2F8" />
+                        <Path x:Name="StartDark10" Opacity="0" Data="M 1.26,1.047 C 0.026,1.047 0.041,2.297 0.041,2.297 L 0.031,11.973 L 11,11.986 L 11,1.064 C 11,1.064 2.541,1.047 1.26,1.047 Z" Fill="#FF66E2F8" />
+                        <Path x:Name="StartDark11" Opacity="0" Data="M 22.084,24.051 C 23.053,24.035 23.012,23.066 23.012,23.066 L 23.002,13.031 L 12,13.023 L 12.001,23.053 L 12,24.039 C 12,24.039 20.803,24.031 22.084,24.051 Z" Fill="#FF0B9BFE" />
+                        <Path x:Name="StartDark12" Opacity="0" Data="M 0.039,22.833 C 0.039,24.067 1.289,24.051 1.289,24.051 L 11.018,24.051 L 11.006,13.063 L 0.051,13.063 C 0.051,13.063 0.039,21.552 0.039,22.833 Z" Fill="#FF0B9BFE" />
+                        <Path x:Name="StartDark13" Opacity="0" Data="M 23.043,2.256 C 23.043,1.022 21.793,1.038 21.793,1.038 L 12.062,1.031 L 12.043,12 L 23.037,12.006 C 23.037,12.006 23.043,3.537 23.043,2.256 Z" Fill="#FF0B9BFE" />
+                        <Path x:Name="StartDark14" Opacity="0" Data="M 1.26,1.047 C 0.026,1.047 0.041,2.297 0.041,2.297 L 0.031,11.973 L 11,11.986 L 11,1.064 C 11,1.064 2.541,1.047 1.26,1.047 Z" Fill="#FF0B9BFE" />
+                        <Path x:Name="StartDark15" Opacity="0" Data="M 0.039,22.833 C 0.039,24.067 1.289,24.051 1.289,24.051 L 11.018,24.051 L 11.006,13.063 L 0.051,13.063 C 0.051,13.063 0.039,21.552 0.039,22.833 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="-0.625,13.188" EndPoint="9.875,23.375"><GradientStop Offset="0" Color="#FF81DFFF"/><GradientStop Offset="1" Color="#FF52C3FC"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartDark16" Opacity="0" Data="M 23.043,2.256 C 23.043,1.022 21.793,1.038 21.793,1.038 L 12.062,1.031 L 12.043,12 L 23.037,12.006 C 23.037,12.006 23.043,3.537 23.043,2.256 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="12.375,0.125" EndPoint="23.063,11"><GradientStop Offset="0" Color="#FF81DFFF"/><GradientStop Offset="1" Color="#FF52C3FC"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartLight0" Opacity="0" Data="M 22.084,24.051 C 23.053,24.035 23.012,23.066 23.012,23.066 L 23.002,13.031 L 12,13.023 L 12.001,23.053 L 12,24.039 C 12,24.039 20.803,24.031 22.084,24.051 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="12.375,13.062" EndPoint="22.625,23.313"><GradientStop Offset="0" Color="#FF0F89DD"/><GradientStop Offset="1" Color="#FF0078D3"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartLight1" Opacity="0" Data="M 0.039,22.77 C 0.039,24.004 1.289,23.988 1.289,23.988 L 11.018,23.988 L 11.006,13 L 0.051,13 C 0.051,13 0.039,21.489 0.039,22.77 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="-0.625,13.125" EndPoint="9.875,23.312"><GradientStop Offset="0" Color="#FF28A7EA"/><GradientStop Offset="1" Color="#FF0078D3"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartLight2" Opacity="0" Data="M 22.98,2.256 C 22.98,1.022 21.73,1.038 21.73,1.038 L 11.999,1.031 L 11.98,12 L 22.974,12.006 C 22.974,12.006 22.98,3.537 22.98,2.256 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="12.312,1.312" EndPoint="23,11"><GradientStop Offset="0" Color="#FF2EAEED"/><GradientStop Offset="1" Color="#FF0D86DB"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartLight3" Opacity="0" Data="M 1.26,1.047 C 0.026,1.047 0.041,2.297 0.041,2.297 L 0.031,11.973 L 11,11.986 L 11,1.064 C 11,1.064 2.541,1.047 1.26,1.047 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="0.438,1.375" EndPoint="11.375,11.875"><GradientStop Offset="0" Color="#FF4DD2FF"/><GradientStop Offset="1" Color="#FF23A1E8"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartLight4" Opacity="0" Data="M 0.039,22.77 C 0.039,24.004 1.289,23.988 1.289,23.988 L 11.018,23.988 L 11.006,13 L 0.051,13 C 0.051,13 0.039,21.489 0.039,22.77 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="-0.625,13.125" EndPoint="9.875,23.312"><GradientStop Offset="0" Color="#FF4DD2FF"/><GradientStop Offset="1" Color="#FF23A1E8"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartLight5" Opacity="0" Data="M 22.98,2.256 C 22.98,1.022 21.73,1.038 21.73,1.038 L 11.999,1.031 L 11.98,12 L 22.974,12.006 C 22.974,12.006 22.98,3.537 22.98,2.256 Z">
+                        <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="12.312,1.312" EndPoint="23,11"><GradientStop Offset="0" Color="#FF4DD2FF"/><GradientStop Offset="1" Color="#FF23A1E8"/></LinearGradientBrush></Path.Fill>
+                    </Path>
+                        <Path x:Name="StartLight6" Opacity="0" Data="M 22.084,24.051 C 23.053,24.035 23.012,23.066 23.012,23.066 L 23.002,13.031 L 12,13.023 L 12.001,23.053 L 12,24.039 C 12,24.039 20.803,24.031 22.084,24.051 Z" Fill="#FF4DD2FF" />
+                        <Path x:Name="StartLight7" Opacity="0" Data="M 0.039,22.833 C 0.039,24.067 1.289,24.051 1.289,24.051 L 11.018,24.051 L 11.006,13.063 L 0.051,13.063 C 0.051,13.063 0.039,21.552 0.039,22.833 Z" Fill="#FF4DD2FF" />
+                        <Path x:Name="StartLight8" Opacity="0" Data="M 23.043,2.256 C 23.043,1.022 21.793,1.038 21.793,1.038 L 12.062,1.031 L 12.043,12 L 23.037,12.006 C 23.037,12.006 23.043,3.537 23.043,2.256 Z" Fill="#FF4DD2FF" />
+                        <Path x:Name="StartLight9" Opacity="0" Data="M 1.26,1.047 C 0.026,1.047 0.041,2.297 0.041,2.297 L 0.031,11.973 L 11,11.986 L 11,1.064 C 11,1.064 2.541,1.047 1.26,1.047 Z" Fill="#FF4DD2FF" />
+                        <Path x:Name="StartLight10" Opacity="0" Data="M 22.084,24.051 C 23.053,24.035 23.012,23.066 23.012,23.066 L 23.002,13.031 L 12,13.023 L 12.001,23.053 L 12,24.039 C 12,24.039 20.803,24.031 22.084,24.051 Z" Fill="#FF0077D2" />
+                        <Path x:Name="StartLight11" Opacity="0" Data="M 0.039,22.833 C 0.039,24.067 1.289,24.051 1.289,24.051 L 11.018,24.051 L 11.006,13.063 L 0.051,13.063 C 0.051,13.063 0.039,21.552 0.039,22.833 Z" Fill="#FF0077D2" />
+                        <Path x:Name="StartLight12" Opacity="0" Data="M 23.043,2.256 C 23.043,1.022 21.793,1.038 21.793,1.038 L 12.062,1.031 L 12.043,12 L 23.037,12.006 C 23.037,12.006 23.043,3.537 23.043,2.256 Z" Fill="#FF0077D2" />
+                        <Path x:Name="StartLight13" Opacity="0" Data="M 1.26,1.047 C 0.026,1.047 0.041,2.297 0.041,2.297 L 0.031,11.973 L 11,11.986 L 11,1.064 C 11,1.064 2.541,1.047 1.26,1.047 Z" Fill="#FF0077D2" />
+                        <Path x:Name="StartLight14" Opacity="0" Data="M 0.039,22.77 C 0.039,24.004 1.289,23.988 1.289,23.988 L 11.018,23.988 L 11.006,13 L 0.051,13 C 0.051,13 0.039,21.489 0.039,22.77 Z" Fill="#FF0077D2" />
+                        <Path x:Name="StartLight15" Opacity="0" Data="M 22.98,2.256 C 22.98,1.022 21.73,1.038 21.73,1.038 L 11.999,1.031 L 11.98,12 L 22.974,12.006 C 22.974,12.006 22.98,3.537 22.98,2.256 Z" Fill="#FF0077D2" />
+                    </Canvas>
+                </Grid>
             </Button>
 
             <local:Windows11SearchButton x:Name="Windows11TaskbarSearch" Visibility="Collapsed"
@@ -500,22 +585,51 @@
             HorizontalAlignment="Right"
             Orientation="Horizontal">
 
-            <Button x:Name="Windows11QuickSettingsButton" Visibility="Collapsed" Height="40" MinWidth="58" VerticalAlignment="Center"
-                    CornerRadius="6" Background="Transparent" BorderThickness="0" Padding="7,0"
-                    ToolTipService.ToolTip="Quick settings"
-                    Command="{x:Bind Mode=OneWay, Path=ViewModel.ActionCenterButtonClickedCommand}">
-                <StackPanel Orientation="Horizontal" Spacing="7">
-                    <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="14"
-                               Foreground="{x:Bind Mode=OneWay, Path=ViewModel.ThemedIconBrush}"
-                               Text="{x:Bind Mode=OneWay, Path=ViewModel.NetworkStatusCharacter}" />
-                    <FontIcon Glyph="&#xE767;" FontSize="14"
-                              Foreground="{x:Bind Mode=OneWay, Path=ViewModel.ThemedIconBrush}" />
-                    <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="14"
-                               Foreground="{x:Bind Mode=OneWay, Path=ViewModel.ThemedIconBrush}"
-                               Text="{x:Bind Mode=OneWay, Path=ViewModel.BatteryStatusCharacter}"
-                               Visibility="{x:Bind Mode=OneWay, Path=ViewModel.BattStatusVisibility}" />
-                </StackPanel>
-            </Button>
+              <StackPanel x:Name="Windows11Tray" Orientation="Horizontal" Height="48" Visibility="Collapsed" VerticalAlignment="Center" Margin="0,0,8,0">
+                <Button Width="32" Style="{StaticResource Windows11TrayStyle}" AutomationProperties.Name="More controls">
+                    <Button.Flyout>
+                        <MenuFlyout Placement="Top">
+                            <MenuFlyoutItem Text="Task View" Click="TaskViewButton_Click"/>
+                            <MenuFlyoutItem Text="Action Center" Command="{x:Bind ViewModel.ActionCenterButtonClickedCommand, Mode=OneWay}"/>
+                        </MenuFlyout>
+                    </Button.Flyout>
+                    <FontIcon Glyph="&#xE70E;" FontSize="12"/>
+                </Button>
+                <Button Width="32" Style="{StaticResource Windows11TrayStyle}" IsTabStop="True"
+                        AllowFocusOnInteraction="False" Click="TrayKeyboard_Click"
+                        AutomationProperties.Name="Touch keyboard" ToolTipService.ToolTip="Touch keyboard">
+                    <FontIcon Glyph="&#xE765;" FontSize="16"/>
+                </Button>
+                <Button Width="38" Style="{StaticResource Windows11TrayStyle}" Click="TrayLanguage_Click" ToolTipService.ToolTip="Language settings">
+                    <TextBlock x:Name="TrayLanguage" TextAlignment="Center" FontSize="12" LineHeight="16" LineStackingStrategy="BlockLineHeight"/>
+                </Button>
+                <Button x:Name="Windows11QuickSettingsButton" Style="{StaticResource Windows11TrayStyle}"
+                        ToolTipService.ToolTip="Quick settings" Command="{x:Bind ViewModel.ActionCenterButtonClickedCommand, Mode=OneWay}">
+                    <StackPanel Orientation="Horizontal" Margin="8,0" Spacing="12" VerticalAlignment="Center">
+                        <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Glyph="{x:Bind ViewModel.NetworkStatusCharacter, Mode=OneWay}"/>
+                        <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE767;" FontSize="16"/>
+                        <StackPanel Orientation="Horizontal" Spacing="4" Visibility="{x:Bind ViewModel.BattStatusVisibility, Mode=OneWay}">
+                            <Grid Width="20" Height="16" VerticalAlignment="Center">
+                                <Border BorderThickness="1" BorderBrush="{Binding Foreground, ElementName=TrayPercent}" CornerRadius="2" Width="18" Height="11" HorizontalAlignment="Left">
+                                    <Grid Margin="1" HorizontalAlignment="Left" Width="{x:Bind ViewModel.TrayBatteryWidth, Mode=OneWay}">
+                                        <Border Background="{Binding Foreground, ElementName=TrayPercent}" Opacity=".72"/>
+                                        <Border Background="#73C989" Visibility="{x:Bind ViewModel.TrayCharging, Mode=OneWay}"/>
+                                    </Grid>
+                                </Border>
+                                <Rectangle Width="1" Height="5" HorizontalAlignment="Right" Fill="{Binding Foreground, ElementName=TrayPercent}"/>
+                                <Path Data="M10,0 L5,8 L9,8 L8,13 L14,5 L10,5 Z" Fill="{Binding Foreground, ElementName=TrayPercent}" Stroke="#88333333" StrokeThickness=".7" Visibility="{x:Bind ViewModel.TrayCharging, Mode=OneWay}"/>
+                            </Grid>
+                            <TextBlock x:Name="TrayPercent" FontSize="12" VerticalAlignment="Center" Text="{x:Bind ViewModel.TrayBatteryPercent, Mode=OneWay}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Button>
+                <Button Style="{StaticResource Windows11TrayStyle}" Command="{x:Bind ViewModel.ActionCenterButtonClickedCommand, Mode=OneWay}">
+                    <StackPanel Margin="6,0" VerticalAlignment="Center">
+                        <TextBlock x:Name="TrayTime" FontSize="12" TextAlignment="Right" LineHeight="16" LineStackingStrategy="BlockLineHeight"/>
+                        <TextBlock x:Name="Windows11TrayDate" FontSize="12" TextAlignment="Right" LineHeight="16" LineStackingStrategy="BlockLineHeight"/>
+                    </StackPanel>
+                </Button>
+              </StackPanel>
             <Button
                 x:Name="ActionCenterButton"
                 Width="75"
@@ -529,8 +643,6 @@
                     Width="75"
                     Height="50"
                     Padding="0">
-                    <TextBlock x:Name="Windows11TrayDate" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                               Margin="0,0,8,5" FontSize="11" Foreground="{x:Bind Mode=OneWay, Path=ViewModel.ThemedIconBrush}" Visibility="Collapsed" />
                     <TextBlock
                         x:Name="ClockText2"
                         Margin="5,5,10,5"

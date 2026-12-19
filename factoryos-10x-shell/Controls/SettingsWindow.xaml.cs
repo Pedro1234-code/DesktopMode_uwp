@@ -79,6 +79,7 @@ namespace factoryos_10x_shell.Controls
             UpdateTaskbarSearchSetting();
             m_initializing = false;
             PopulateDeviceInformation();
+            InitializeModernSettings();
         }
 
         private void UpdateHomeTileLayout()
@@ -101,6 +102,11 @@ namespace factoryos_10x_shell.Controls
             if (opening)
             {
                 UpdateDefaultWallpaperPreview();
+                if (modern && modernPage == null)
+                {
+                    if (modernSection == "Home") RefreshPairedDevices();
+                    if (modernSection == "Home" || modernSection == "System") RefreshConnectionSummary();
+                }
                 BeginPortalLoad();
             }
         }
@@ -140,6 +146,85 @@ namespace factoryos_10x_shell.Controls
         private void Personalization_Click(object sender, RoutedEventArgs e) => OpenPersonalization();
 
         internal void OpenPersonalization() => OpenDetail("Personalization", "Background");
+        private void Accounts_Click(object sender, RoutedEventArgs e)
+        {
+            OpenDetail("Accounts", "Users");
+            AccountStatus.Text = "";
+            RefreshUser();
+        }
+
+        private void ClearPasswords()
+        {
+            CurrentSecret.Password = NewSecret.Password = ConfirmSecret.Password = "";
+        }
+
+        private void RefreshUser()
+        {
+            ClearPasswords();
+            var profile = LocalProfile.Current;
+            bool protectedAccount = profile != null && !LocalProfile.PasswordDisabled(profile);
+            ProfileName.Text = profile?["Name"] as string ?? "Create a profile";
+            ProfilePhoto.Fill = LocalProfile.Photo();
+            ChoosePhoto.Visibility = profile == null ? Visibility.Collapsed : Visibility.Visible;
+            NewUserName.Visibility = profile == null ? Visibility.Visible : Visibility.Collapsed;
+            CurrentSecret.Visibility = DisableSecret.Visibility = protectedAccount ? Visibility.Visible : Visibility.Collapsed;
+            PasswordHeading.Text = protectedAccount ? "Password" : "Set a password";
+            SaveSecret.Content = profile == null ? "Create account" : protectedAccount ? "Change password" : "Set password";
+        }
+
+        private async void ChoosePhoto_Click(object sender, RoutedEventArgs e)
+        {
+            ChoosePhoto.IsEnabled = false;
+            AccountStatus.Text = "";
+            try
+            {
+                var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary };
+                picker.FileTypeFilter.Add(".png");
+                var file = await picker.PickSingleFileAsync();
+                if (file == null) return;
+                await LocalProfile.SetPhotoAsync(file);
+                ProfilePhoto.Fill = LocalProfile.Photo();
+            }
+            catch (Exception) { AccountStatus.Text = "Could not load this picture. Choose a valid PNG file."; }
+            finally { ChoosePhoto.IsEnabled = true; }
+        }
+
+        private async void SaveSecret_Click(object sender, RoutedEventArgs e)
+        {
+            if (!PasswordForm.IsEnabled) return;
+            var profile = LocalProfile.Current;
+            string name = profile?["Name"] as string ?? NewUserName.Text.Trim();
+            string current = CurrentSecret.Password;
+            string password = NewSecret.Password;
+            bool disable = sender == DisableSecret;
+            if (name.Length == 0) { AccountStatus.Text = "Enter a user name."; return; }
+            if (!disable && (password.Length == 0 || password != ConfirmSecret.Password))
+            {
+                AccountStatus.Text = "Enter a new password and confirm it in both fields.";
+                return;
+            }
+            PasswordForm.IsEnabled = false;
+            ClearPasswords();
+            AccountStatus.Text = "Saving…";
+            try
+            {
+                if (profile != null && !LocalProfile.PasswordDisabled(profile) &&
+                    !await System.Threading.Tasks.Task.Run(() => LocalProfile.Verify(profile, current)))
+                {
+                    AccountStatus.Text = "The current password is incorrect.";
+                    return;
+                }
+                var updated = disable
+                    ? new ApplicationDataCompositeValue { ["Name"] = name, ["PasswordDisabled"] = true }
+                    : await System.Threading.Tasks.Task.Run(() => LocalProfile.Create(name, password));
+                LocalProfile.Save(updated);
+                RefreshUser();
+                AccountStatus.Text = disable ? "Password disabled." : "Password saved.";
+            }
+            catch (Exception) { AccountStatus.Text = "Could not save your account settings."; }
+            finally { PasswordForm.IsEnabled = true; }
+        }
+
         private async void Apps_Click(object sender, RoutedEventArgs e)
         {
             await m_webApps.InitializeAsync();
@@ -235,7 +320,9 @@ namespace factoryos_10x_shell.Controls
         private void UpdateSecurity_Click(object sender, RoutedEventArgs e) { OpenDetail("Update & Security", "Windows Update"); }
         private void SettingsBack_Click(object sender, RoutedEventArgs e)
         {
-            ShowHome();
+            if (modern && modernSection != "Home")
+                ShowModernSection(modernPage == null ? "Home" : modernSection);
+            else ShowHome();
         }
         private void ShellSkin_Changed(object sender, SelectionChangedEventArgs e)
         {
@@ -288,6 +375,8 @@ namespace factoryos_10x_shell.Controls
 
         private void ShowHome()
         {
+            ClearPasswords();
+            if (modern) { ShowModernSection("Home"); return; }
             HomePage.Visibility = Visibility.Visible;
             if (Visibility == Visibility.Visible && DetailPage.Visibility == Visibility.Visible)
                 SystemHomeTile.Focus(FocusState.Programmatic);
@@ -298,6 +387,7 @@ namespace factoryos_10x_shell.Controls
         }
         private void OpenDetail(string section, string page)
         {
+            if (modern) ShowModernDetail(section, page);
             bool enteringFromHome = HomePage.Visibility == Visibility.Visible;
             SettingsBackButton.Visibility = Visibility.Visible;
             DetailPage.Visibility = Visibility.Visible;
@@ -308,6 +398,7 @@ namespace factoryos_10x_shell.Controls
             SystemNavigation.Visibility = system ? Visibility.Visible : Visibility.Collapsed;
             NetworkNavigation.Visibility = section == "Network & Internet" ? Visibility.Visible : Visibility.Collapsed;
             UpdateSecurityNavigation.Visibility = updateSecurity ? Visibility.Visible : Visibility.Collapsed;
+            AccountsNavigation.Visibility = section == "Accounts" ? Visibility.Visible : Visibility.Collapsed;
             AppsNavigation.Visibility = section == "Apps" ? Visibility.Visible : Visibility.Collapsed;
             PersonalizationNavigation.Visibility = section == "Personalization" ? Visibility.Visible : Visibility.Collapsed;
             SelectDetail(page);
@@ -347,6 +438,7 @@ namespace factoryos_10x_shell.Controls
         {
             ListView navigation = page == "Home"
                 ? HomeNavigation
+                : page == "Users" ? AccountsNavigation
                 : page == "Apps" ? AppsNavigation
                 : page == "Status" ? NetworkNavigation
                 : page == "About" || page == "Debug" || IsPortalSystemPage(page)
@@ -381,6 +473,7 @@ namespace factoryos_10x_shell.Controls
             if (PersonalizationNavigation != activeNavigation) PersonalizationNavigation.SelectedItem = null;
             if (SystemNavigation != activeNavigation) SystemNavigation.SelectedItem = null;
             if (UpdateSecurityNavigation != activeNavigation) UpdateSecurityNavigation.SelectedItem = null;
+            if (AccountsNavigation != activeNavigation) AccountsNavigation.SelectedItem = null;
             if (AppsNavigation != activeNavigation) AppsNavigation.SelectedItem = null;
             if (NetworkNavigation != activeNavigation) NetworkNavigation.SelectedItem = null;
         }
@@ -396,6 +489,7 @@ namespace factoryos_10x_shell.Controls
             DebugPanel.Visibility = page == "Debug" ? Visibility.Visible : Visibility.Collapsed;
             WindowsUpdatePanel.Visibility = page == "Windows Update" ? Visibility.Visible : Visibility.Collapsed;
             ForDevelopersPanel.Visibility = page == "For developers" ? Visibility.Visible : Visibility.Collapsed;
+            UsersPanel.Visibility = page == "Users" ? Visibility.Visible : Visibility.Collapsed;
             AppsPanel.Visibility = page == "Apps" ? Visibility.Visible : Visibility.Collapsed;
             DetailTitle.Text = page == "Apps" ? "Apps & features" : page;
             UpdatePortalPage(page);
@@ -508,6 +602,22 @@ namespace factoryos_10x_shell.Controls
         private void LauncherSize_Click(object sender, RoutedEventArgs e) => ApplicationData.Current.LocalSettings.Values["CoreShell.LauncherSize"] = (sender as FrameworkElement)?.Tag as string;
         private void BackgroundToggle_Toggled(object sender, RoutedEventArgs e) { if (!m_initializing) { AppState.Instance.IsBgChangeButtonVisible = BackgroundToggle.IsOn; ApplicationData.Current.LocalSettings.Values["IsBgChangeButtonVisible"] = BackgroundToggle.IsOn; } }
         private void CustomCursorToggle_Toggled(object sender, RoutedEventArgs e) { if (!m_initializing) MainPage.SetCustomCursorEnabled(CustomCursorToggle.IsOn); }
+        private void ReplayOobe_Click(object sender, RoutedEventArgs e)
+        {
+            if ((Window.Current.Content as Frame)?.Content is MainPage shell)
+                shell.ReplayOobe(() =>
+                {
+                    m_initializing = true;
+                    ShellSkinCombo.SelectedIndex = AppState.Instance.UseWindows11Skin ? 1 : 0;
+                    ShellColorModeCombo.SelectedIndex = (int)AppState.Instance.ShellColorMode;
+                    TaskbarAlignmentCombo.SelectedIndex = AppState.Instance.TaskbarAlignLeft ? 1 : 0;
+                    m_initializing = false;
+                    UpdateTaskbarSearchSetting();
+                    UpdateDefaultWallpaperPreview();
+                    ReplayOobeButton.Focus(FocusState.Programmatic);
+                });
+        }
+
         private void DisableAllLoggingToggle_Toggled(object sender, RoutedEventArgs e)
         {
             if (!m_initializing) ShellDiagnostics.DisableAllLogging = DisableAllLoggingToggle.IsOn;

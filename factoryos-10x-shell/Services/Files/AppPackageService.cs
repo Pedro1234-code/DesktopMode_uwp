@@ -40,7 +40,7 @@ namespace factoryos_10x_shell.Services.Files
         internal static bool IsPackage(StorageFile file) => file != null &&
             new[] { ".appx", ".appxbundle", ".msix", ".msixbundle" }.Contains(Path.GetExtension(file.Name).ToLowerInvariant());
 
-        internal static Task<AppPackagePreview> ReadAsync(StorageFile file) => Task.Run(async () =>
+        internal static Task<AppPackagePreview> ReadAsync(StorageFile file, bool iconOnly = false) => Task.Run(async () =>
         {
             using (var input = await file.OpenStreamForReadAsync())
             using (var archive = new ZipArchive(input, ZipArchiveMode.Read))
@@ -50,7 +50,7 @@ namespace factoryos_10x_shell.Services.Files
                 {
                     if (AppPackageRepackService.IsBundle(file))
                         throw new InvalidDataException("The bundle manifest is missing.");
-                    return ReadPackage(archive);
+                    return ReadPackage(archive, iconOnly);
                 }
                 var manifest = ReadXml(bundle);
                 var bundleIdentity = manifest.Root.Elements().FirstOrDefault(e => e.Name.LocalName == "Identity");
@@ -65,7 +65,7 @@ namespace factoryos_10x_shell.Services.Files
                 var package = manifest.Descendants().Where(e => e.Name.LocalName == "Package" &&
                     e.Parent?.Name.LocalName == "Packages" &&
                     string.Equals((string)e.Attribute("Type"), "application", StringComparison.OrdinalIgnoreCase))
-                    .Where(e => string.Equals((string)e.Attribute("Architecture") ?? "neutral", architecture, StringComparison.OrdinalIgnoreCase) ||
+                    .Where(e => iconOnly || string.Equals((string)e.Attribute("Architecture") ?? "neutral", architecture, StringComparison.OrdinalIgnoreCase) ||
                         string.Equals((string)e.Attribute("Architecture") ?? "neutral", "neutral", StringComparison.OrdinalIgnoreCase))
                     .OrderByDescending(e => string.Equals((string)e.Attribute("Architecture"), architecture, StringComparison.OrdinalIgnoreCase))
                     .FirstOrDefault();
@@ -83,7 +83,7 @@ namespace factoryos_10x_shell.Services.Files
                     MatchesPayload(input, offset, payload))
                 {
                     using (var slice = new PackageSlice(input, offset, payload.Length))
-                    using (var nested = new ZipArchive(slice, ZipArchiveMode.Read)) return WithBundleIdentity(ReadPackage(nested));
+                    using (var nested = new ZipArchive(slice, ZipArchiveMode.Read)) return WithBundleIdentity(ReadPackage(nested, iconOnly));
                 }
                 var temporary = await ApplicationData.Current.TemporaryFolder.CreateFileAsync("installer-preview.appx", CreationCollisionOption.GenerateUniqueName);
                 try
@@ -92,7 +92,7 @@ namespace factoryos_10x_shell.Services.Files
                     using (var destination = await temporary.OpenStreamForWriteAsync())
                         await source.CopyToAsync(destination);
                     using (var stream = await temporary.OpenStreamForReadAsync())
-                    using (var nested = new ZipArchive(stream, ZipArchiveMode.Read)) return WithBundleIdentity(ReadPackage(nested));
+                    using (var nested = new ZipArchive(stream, ZipArchiveMode.Read)) return WithBundleIdentity(ReadPackage(nested, iconOnly));
                 }
                 finally
                 {
@@ -166,7 +166,7 @@ namespace factoryos_10x_shell.Services.Files
                 return XDocument.Load(reader);
         }
 
-        private static AppPackagePreview ReadPackage(ZipArchive archive)
+        private static AppPackagePreview ReadPackage(ZipArchive archive, bool iconOnly)
         {
             var manifest = ReadXml(Entry(archive, "AppxManifest.xml"));
             var identity = manifest.Root.Elements().FirstOrDefault(e => e.Name.LocalName == "Identity");
@@ -189,6 +189,28 @@ namespace factoryos_10x_shell.Services.Files
             result.Architecture = (string)identity.Attribute("ProcessorArchitecture") ?? "neutral";
             result.Capabilities = string.Join("\n", manifest.Descendants().Where(e => e.Parent?.Name.LocalName == "Capabilities")
                 .Select(e => (string)e.Attribute("Name")).Where(n => !string.IsNullOrWhiteSpace(n)).Distinct());
+            if (iconOnly)
+            {
+                // Only consider artwork referenced by the application manifest.
+                foreach (var path in new[] { (string)visual?.Attribute("Square150x150Logo"), property("Logo"),
+                    (string)visual?.Attribute("Square44x44Logo"), (string)visual?.Attribute("Logo") })
+                {
+                    if (string.IsNullOrWhiteSpace(path)) continue;
+                    string name = path.Replace('\\', '/').TrimStart('/');
+                    if (!name.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) continue;
+                    string prefix = name.Substring(0, name.Length - 3);
+                    var image = archive.Entries.Where(e => e.Length >= 8 && e.Length <= 8 * 1024 * 1024 &&
+                        e.FullName.Replace('\\', '/').StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                        e.FullName.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                        .OrderBy(e => e.FullName.IndexOf("contrast-", StringComparison.OrdinalIgnoreCase) >= 0)
+                        .ThenByDescending(e => e.Length).FirstOrDefault();
+                    if (image == null) continue;
+                    using (var source = image.Open())
+                    using (var memory = new MemoryStream()) { source.CopyTo(memory); result.Logo = memory.ToArray(); }
+                    break;
+                }
+                return result;
+            }
             string logoPath = (string)visual?.Attribute("Square150x150Logo") ?? property("Logo");
             if (!string.IsNullOrWhiteSpace(logoPath) && !logoPath.StartsWith("ms-resource:", StringComparison.OrdinalIgnoreCase))
             {

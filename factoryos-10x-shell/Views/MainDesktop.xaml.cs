@@ -202,8 +202,12 @@ namespace factoryos_10x_shell.Views
             InitActionOpen();
             InitActionClose();
 
-            App.MediaPlayer.Source = MediaSource.CreateFromUri(new Uri("ms-appx:///Assets/Sounds/BootUp.wav"));
-            App.MediaPlayer.Play();
+            if (App.PlayBootSound)
+            {
+                var bootSound = AppState.Instance.UseWindows11Skin ? "BootUp.wav" : "BootUp_10X.wav";
+                App.MediaPlayer.Source = MediaSource.CreateFromUri(new Uri($"ms-appx:///Assets/Sounds/{bootSound}"));
+                App.MediaPlayer.Play();
+            }
 
             AppState.Instance.OnBgChangeButtonVisibilityChanged += UpdateBgChangeButtonVisibility;
             AppState.Instance.OnFilesRequested += FilesRequested;
@@ -321,6 +325,8 @@ namespace factoryos_10x_shell.Views
             Stopwatch clock = Stopwatch.StartNew();
             m_startMenuCreated = true;
             StartMenuFrame.Navigate(typeof(StartMenu));
+            if (StartMenuFrame.Content is StartMenu start)
+                start.OpenRecentFile = (file, folder) => EnsureFilesWindow().OpenFileAsync(file, folder);
             clock.Stop();
             MainPage.RecordUiOperation("Shell.Create.StartMenu", clock.ElapsedMilliseconds);
         }
@@ -1947,9 +1953,22 @@ namespace factoryos_10x_shell.Views
         private void UpdateStartMenuAlignment()
         {
             bool windows11 = AppState.Instance.UseWindows11Skin;
-            StartMenuFrame.MaxWidth = windows11 ? 640 : 810;
+            bool largeStart = MainGrid.ActualWidth >= 1600;
+            StartMenuFrame.MaxWidth = windows11 ? (largeStart ? 834 : 642) : 810;
+            StartMenuFrame.MaxHeight = windows11 ? (largeStart ? 890 : 750) : 685;
             double availableHeight = MainGrid.ActualHeight - StartMenuFrame.Margin.Top - StartMenuFrame.Margin.Bottom;
-            StartMenuFrame.Height = windows11 && availableHeight > 0 ? Math.Min(640, availableHeight) : double.NaN;
+            if (windows11 && availableHeight > 0)
+            {
+                // The measured difference is in physical pixels, including the shell's own scale.
+                const double startHeightCorrectionPx = 27;
+                double scale = Windows.Graphics.Display.DisplayInformation.GetForCurrentView().RawPixelsPerViewPixel
+                    * (MainPage.CurrentPage?.DesktopScale ?? 1.0);
+                double height = Math.Min(StartMenuFrame.MaxHeight, availableHeight);
+                if (scale <= 0) scale = 1;
+                double heightPx = Math.Round(height * scale);
+                StartMenuFrame.Height = Math.Max(0, heightPx - startHeightCorrectionPx) / scale;
+            }
+            else StartMenuFrame.Height = double.NaN;
             bool alignLeft = AppState.Instance.TaskbarAlignLeft;
             StartMenuFrame.HorizontalAlignment = alignLeft
                 ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
@@ -2151,6 +2170,11 @@ namespace factoryos_10x_shell.Views
 
             CloseStartStoryboard = new Storyboard();
             CloseStartStoryboard.Children.Add(slideOutAnimation);
+            CloseStartStoryboard.Completed += (sender, args) =>
+            {
+                if (!m_startManager.IsStartOpen && AppState.Instance.UseWindows11Skin)
+                    StartMenuFrame.Visibility = Visibility.Collapsed;
+            };
         }
 
 
@@ -2176,6 +2200,10 @@ namespace factoryos_10x_shell.Views
             if (e.CurrentVisibility)
             {
                 EnsureStartMenu();
+                StartMenuFrame.Visibility = Visibility.Visible;
+                var slide = (DoubleAnimation)OpenStartStoryboard.Children[0];
+                slide.From = AppState.Instance.UseWindows11Skin
+                    ? StartMenuFrame.MaxHeight + StartMenuFrame.Margin.Bottom : 800;
                 m_startOpening = true;
                 OpenStartStoryboard.Begin();
                 if (StartMenuFrame.Content is StartMenu menu)
@@ -2185,6 +2213,10 @@ namespace factoryos_10x_shell.Views
             {
                 m_startOpening = false;
                 m_taskbarSearchFocusPending = false;
+                (StartMenuFrame.Content as StartMenu)?.ResetStartDrag();
+                var slide = (DoubleAnimation)CloseStartStoryboard.Children[0];
+                slide.To = AppState.Instance.UseWindows11Skin
+                    ? StartMenuFrame.MaxHeight + StartMenuFrame.Margin.Bottom : 800;
                 CloseStartStoryboard.Begin();
             }
 

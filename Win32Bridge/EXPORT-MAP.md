@@ -12,7 +12,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 
 | Library | Direct | Alias / forwarder | Generated typed stub | Existing stub / conditional | Diagnostic stub | No binding identified | Total | Binding % | Release x64 resolution % |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 3066 | 530 | 3 | 338 | 82586 | 34528 | 121051 | 3.0% | 71.5% |
+| **Total** | 3158 | 539 | 3 | 338 | 82485 | 34528 | 121051 | 3.1% | 71.5% |
 | `1394bus.sys` | 0 | 0 | 0 | 0 | 3 | 0 | 3 | 0.0% | 100.0% |
 | `accessibilitycpl.dll` | 0 | 0 | 0 | 0 | 2 | 4 | 6 | 0.0% | 33.3% |
 | `acgenral.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
@@ -59,7 +59,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `api-ms-win-core-io-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 7 | 7 | 0.0% | 0.0% |
 | `api-ms-win-core-libraryloader-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 23 | 23 | 0.0% | 0.0% |
 | `api-ms-win-core-localization-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 47 | 47 | 0.0% | 0.0% |
-| `api-ms-win-core-localization-l1-2-0.dll` | 0 | 32 | 0 | 0 | 27 | 0 | 59 | 54.2% | 100.0% |
+| `api-ms-win-core-localization-l1-2-0.dll` | 0 | 39 | 0 | 0 | 20 | 0 | 59 | 66.1% | 100.0% |
 | `api-ms-win-core-localregistry-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 40 | 40 | 0.0% | 0.0% |
 | `api-ms-win-core-memory-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 16 | 16 | 0.0% | 0.0% |
 | `api-ms-win-core-misc-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 34 | 34 | 0.0% | 0.0% |
@@ -96,7 +96,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `api-ms-win-crt-utility-l1-1-0.dll` | 0 | 0 | 0 | 0 | 12 | 18 | 30 | 0.0% | 40.0% |
 | `api-ms-win-downlevel-advapi32-l1-1-0.dll` | 0 | 38 | 0 | 0 | 106 | 1 | 145 | 26.2% | 99.3% |
 | `api-ms-win-downlevel-advapi32-l2-1-0.dll` | 0 | 4 | 0 | 0 | 10 | 0 | 14 | 28.6% | 100.0% |
-| `api-ms-win-downlevel-normaliz-l1-1-0.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
+| `api-ms-win-downlevel-normaliz-l1-1-0.dll` | 0 | 2 | 0 | 0 | 0 | 0 | 2 | 100.0% | 100.0% |
 | `api-ms-win-downlevel-ole32-l1-1-0.dll` | 0 | 32 | 0 | 0 | 16 | 0 | 48 | 66.7% | 100.0% |
 | `api-ms-win-downlevel-shell32-l1-1-0.dll` | 0 | 0 | 0 | 0 | 3 | 0 | 3 | 0.0% | 100.0% |
 | `api-ms-win-downlevel-shlwapi-l1-1-0.dll` | 0 | 107 | 0 | 0 | 48 | 0 | 155 | 69.0% | 100.0% |
@@ -519,7 +519,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `cscript.exe` | 0 | 0 | 0 | 0 | 0 | 1 | 1 | 0.0% | 0.0% |
 | `csrsrv.dll` | 0 | 0 | 0 | 0 | 27 | 5 | 32 | 0.0% | 84.4% |
 | `culture.dll` | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 0.0% | 100.0% |
-| `d2d1.dll` | 0 | 0 | 0 | 0 | 5 | 0 | 5 | 0.0% | 100.0% |
+| `d2d1.dll` | 5 | 0 | 0 | 0 | 0 | 0 | 5 | 100.0% | 100.0% |
 | `d3d10.dll` | 0 | 0 | 0 | 0 | 27 | 2 | 29 | 0.0% | 93.1% |
 | `d3d10_1.dll` | 0 | 0 | 0 | 0 | 27 | 2 | 29 | 0.0% | 93.1% |
 | `d3d10_1core.dll` | 0 | 0 | 0 | 0 | 6 | 34 | 40 | 0.0% | 15.0% |
@@ -643,7 +643,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `dwmapi.dll` | 2 | 0 | 0 | 16 | 37 | 0 | 55 | 3.6% | 100.0% |
 | `dwmcore.dll` | 0 | 0 | 0 | 0 | 42 | 12 | 54 | 0.0% | 77.8% |
 | `dwmredir.dll` | 0 | 0 | 0 | 0 | 8 | 6 | 14 | 0.0% | 57.1% |
-| `dwrite.dll` | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 0.0% | 100.0% |
+| `dwrite.dll` | 1 | 0 | 0 | 0 | 0 | 0 | 1 | 100.0% | 100.0% |
 | `dxapi.sys` | 0 | 0 | 0 | 0 | 5 | 2 | 7 | 0.0% | 71.4% |
 | `dxdiagn.dll` | 0 | 0 | 0 | 0 | 4 | 0 | 4 | 0.0% | 100.0% |
 | `dxg.sys` | 0 | 0 | 0 | 0 | 2 | 1 | 3 | 0.0% | 66.7% |
@@ -1221,8 +1221,8 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `kdcom.dll` | 0 | 0 | 0 | 0 | 9 | 0 | 9 | 0.0% | 100.0% |
 | `kdusb.dll` | 0 | 0 | 0 | 0 | 9 | 0 | 9 | 0.0% | 100.0% |
 | `kerberos.dll` | 0 | 0 | 0 | 0 | 9 | 1 | 10 | 0.0% | 90.0% |
-| `kernel32.dll` | 566 | 3 | 3 | 67 | 720 | 28 | 1387 | 41.0% | 98.0% |
-| `kernelbase.dll` | 349 | 2 | 0 | 15 | 248 | 12 | 626 | 56.1% | 98.1% |
+| `kernel32.dll` | 579 | 3 | 3 | 67 | 707 | 28 | 1387 | 42.0% | 98.0% |
+| `kernelbase.dll` | 354 | 2 | 0 | 15 | 243 | 12 | 626 | 56.9% | 98.1% |
 | `keyiso.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
 | `keymgr.dll` | 0 | 0 | 0 | 0 | 9 | 1 | 10 | 0.0% | 90.0% |
 | `kmddsp.tsp` | 0 | 0 | 0 | 0 | 37 | 0 | 37 | 0.0% | 100.0% |
@@ -1538,7 +1538,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `nlscoremig.dll` | 0 | 0 | 0 | 0 | 4 | 1 | 5 | 0.0% | 80.0% |
 | `nlsdl.dll` | 0 | 0 | 0 | 0 | 4 | 0 | 4 | 0.0% | 100.0% |
 | `nlssorting.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
-| `normaliz.dll` | 2 | 0 | 0 | 0 | 3 | 0 | 5 | 40.0% | 100.0% |
+| `normaliz.dll` | 5 | 0 | 0 | 0 | 0 | 0 | 5 | 100.0% | 100.0% |
 | `normalization.dll` | 0 | 0 | 0 | 0 | 3 | 0 | 3 | 0.0% | 100.0% |
 | `npmproxy.dll` | 0 | 0 | 0 | 0 | 1 | 4 | 5 | 0.0% | 20.0% |
 | `nrpsrv.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
@@ -1575,10 +1575,10 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `odbctrac.dll` | 0 | 0 | 0 | 0 | 121 | 2 | 123 | 0.0% | 98.4% |
 | `oemhelpins.dll` | 0 | 0 | 0 | 0 | 1 | 1 | 2 | 0.0% | 50.0% |
 | `ogldrv.dll` | 0 | 0 | 0 | 0 | 13 | 4 | 17 | 0.0% | 76.5% |
-| `ole32.dll` | 74 | 2 | 0 | 0 | 346 | 36 | 458 | 16.6% | 92.1% |
+| `ole32.dll` | 75 | 2 | 0 | 0 | 345 | 36 | 458 | 16.8% | 92.1% |
 | `oleacc.dll` | 0 | 0 | 0 | 0 | 21 | 3 | 24 | 0.0% | 87.5% |
 | `oleacchooks.dll` | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 0.0% | 100.0% |
-| `oleaut32.dll` | 289 | 0 | 0 | 0 | 118 | 5 | 412 | 70.1% | 98.8% |
+| `oleaut32.dll` | 337 | 0 | 0 | 0 | 70 | 5 | 412 | 81.8% | 98.8% |
 | `oledlg.dll` | 0 | 0 | 0 | 0 | 23 | 0 | 23 | 0.0% | 100.0% |
 | `oleprn.dll` | 0 | 0 | 0 | 0 | 2 | 2 | 4 | 0.0% | 50.0% |
 | `onex.dll` | 0 | 0 | 0 | 0 | 28 | 0 | 28 | 0.0% | 100.0% |
@@ -1669,7 +1669,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `profapi.dll` | 0 | 0 | 0 | 0 | 6 | 0 | 6 | 0.0% | 100.0% |
 | `profprov.dll` | 0 | 0 | 0 | 0 | 2 | 2 | 4 | 0.0% | 50.0% |
 | `profsvc.dll` | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 0.0% | 100.0% |
-| `propsys.dll` | 0 | 0 | 0 | 0 | 249 | 5 | 254 | 0.0% | 98.0% |
+| `propsys.dll` | 16 | 0 | 0 | 0 | 233 | 5 | 254 | 6.3% | 98.0% |
 | `provsvc.dll` | 0 | 0 | 0 | 0 | 2 | 1 | 3 | 0.0% | 66.7% |
 | `provthrd.dll` | 0 | 0 | 0 | 0 | 577 | 377 | 954 | 0.0% | 60.5% |
 | `ps5ui.dll` | 0 | 0 | 0 | 0 | 29 | 4 | 33 | 0.0% | 87.9% |

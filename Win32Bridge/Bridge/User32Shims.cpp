@@ -5373,6 +5373,15 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeIsDialogMessageW(
     return HandleGuestDialogMessage(dialog, &native);
 }
 
+bool Win32Bridge::Bridge::InvokeX86UserAdapter(LPCWSTR name, const DWORD* a, void* const* buffers, ULONG_PTR& result)
+{
+#define X86_USER(label, words, call, ...) \
+    if (wcscmp(name, label) == 0) { result = static_cast<ULONG_PTR>(call); return true; }
+#include "Bridge/X86/GeneratedScalarAdapters.inl"
+#undef X86_USER
+    return false;
+}
+
 ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& symbol)
 {
     ImportResolution resolution = CompatibilityCatalog::Resolve(symbol);

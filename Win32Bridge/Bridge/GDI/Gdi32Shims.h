@@ -72,6 +72,7 @@ namespace Bridge
     };
     bool CopyGuestBitmapPixels(HBITMAP bitmap, MiniGdi::Surface* image);
 
+    bool InvokeX86GdiAdapter(LPCWSTR name, const DWORD* args, void* const* buffers, ULONG_PTR& result);
     ImportResolution ResolveGdi32Import(const ImportedSymbol& symbol);
 }
 }

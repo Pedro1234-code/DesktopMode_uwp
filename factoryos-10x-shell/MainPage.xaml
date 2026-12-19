@@ -20,11 +20,8 @@
             <Image x:Name="MouseCursor"
                    Source="ms-appx:///Assets/Cursor/aero_arrow_xl_fix.png"
                    Stretch="Uniform"
-                   Visibility="Collapsed">
-                <Image.RenderTransform>
-                    <TranslateTransform x:Name="MouseCursorTransform" />
-                </Image.RenderTransform>
-            </Image>
+                   ImageOpened="MouseCursor_ImageOpened"
+                   Visibility="Collapsed" />
         </Canvas>
     </Grid>
 </Page>

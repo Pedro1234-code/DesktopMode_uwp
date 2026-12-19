@@ -106,6 +106,8 @@ namespace Bridge
         bool NotifyThread(DWORD reason, std::wstring* error);
         void ReleaseThreadTls();
         void ReleaseAll();
+        void BeginAudioShutdown() { m_audioClosing.store(true); }
+        bool AudioClosing() const { return m_audioClosing.load(); }
         bool ReadExecutableBytes(
             LPCWSTR requestedName,
             ExecutableLookup lookup,
@@ -176,6 +178,7 @@ namespace Bridge
         DWORD m_defaultDllDirectoryFlags = 0;
         enum class SearchPathMode { SystemDefault, Unsafe, Safe, PermanentlySafe };
         std::atomic<SearchPathMode> m_searchPathMode{SearchPathMode::SystemDefault};
+        std::atomic<bool> m_audioClosing{false};
         ULONG_PTR m_nextDllDirectoryCookie = 1;
         std::uint64_t m_nextAttachSequence = 1;
     };

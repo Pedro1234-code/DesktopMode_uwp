@@ -66,6 +66,7 @@ namespace Bridge
     BOOL WINAPI BridgeGetOverlappedResultEx(HANDLE file, LPOVERLAPPED overlapped,
         LPDWORD bytesTransferred, DWORD milliseconds, BOOL alertable);
     BOOL WINAPI BridgeCloseHandle(HANDLE object);
+    DWORD WINAPI BridgeGetFileType(HANDLE file);
     BOOL WINAPI BridgeGetFileSizeEx(HANDLE file, PLARGE_INTEGER fileSize);
     DWORD WINAPI BridgeGetFileSize(HANDLE file, LPDWORD fileSizeHigh);
     BOOL WINAPI BridgeSetFilePointerEx(HANDLE file, LARGE_INTEGER distance, PLARGE_INTEGER newPosition, DWORD moveMethod);
@@ -308,6 +309,7 @@ namespace Bridge
     void WINAPI BridgeOutputDebugStringW(LPCWSTR message);
     BOOL WINAPI BridgeIsDebuggerPresent();
     DWORD WINAPI BridgeGetLastError();
+    bool InvokeX86KernelAdapter(LPCWSTR name, const DWORD* args, void* const* buffers, ULONG_PTR& result);
     void WINAPI BridgeSetLastError(DWORD error);
     HANDLE WINAPI BridgeCreateEventW(
         LPSECURITY_ATTRIBUTES eventAttributes,

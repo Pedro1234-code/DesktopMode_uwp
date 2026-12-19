@@ -89,6 +89,19 @@
       <TargetPath>res\%(RecursiveDir)%(Filename)%(Extension)</TargetPath>
     </GeckoRuntimeFile>
 
+    <!-- Use real source timestamps for incremental AppX deployment, not dist symlink dates. -->
+    <GeckoRuntimeFile Remove="$(GeckoW10mBin)\browser\modules\AboutNewTab.sys.mjs" />
+    <GeckoRuntimeFile Include="$(GeckoW10mSource)\browser\modules\AboutNewTab.sys.mjs">
+      <TargetPath>browser\modules\AboutNewTab.sys.mjs</TargetPath>
+    </GeckoRuntimeFile>
+    <GeckoRuntimeFile Remove="$(GeckoW10mBin)\browser\modules\AboutNewTabRedirector.sys.mjs" />
+    <GeckoRuntimeFile Include="$(GeckoW10mSource)\browser\components\newtab\AboutNewTabRedirector.sys.mjs">
+      <TargetPath>browser\modules\AboutNewTabRedirector.sys.mjs</TargetPath>
+    </GeckoRuntimeFile>
+    <GeckoRuntimeFile Remove="$(GeckoW10mBin)\browser\actors\AboutNewTabChild.sys.mjs" />
+    <GeckoRuntimeFile Include="$(GeckoW10mSource)\browser\actors\AboutNewTabChild.sys.mjs">
+      <TargetPath>browser\actors\AboutNewTabChild.sys.mjs</TargetPath>
+    </GeckoRuntimeFile>
     <GeckoRuntimeFile Remove="$(GeckoW10mBin)\browser\chrome\.mkdir.done;$(GeckoW10mBin)\chrome\.mkdir.done;$(GeckoW10mBin)\gmp-clearkey\0.1\.mkdir.done" />
   </ItemGroup>
 </Project>

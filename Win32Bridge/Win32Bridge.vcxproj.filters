@@ -2,6 +2,20 @@
 <Project ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup>
     <None Include="Win32Bridge.def" />
+    <Filter Include="Bridge\X86"><UniqueIdentifier>{09076B2F-7BB2-4ED2-9930-8E7DE571C844}</UniqueIdentifier></Filter>
+    <ClInclude Include="Bridge\X86\GuestX86.h"><Filter>Bridge\X86</Filter></ClInclude>
+    <ClInclude Include="Bridge\X86\GuestX86Tls.h"><Filter>Bridge\X86</Filter></ClInclude>
+    <ClInclude Include="Bridge\X86\GuestX86Heap.h"><Filter>Bridge\X86</Filter></ClInclude>
+    <ClInclude Include="Bridge\X86\GuestX86Files.h"><Filter>Bridge\X86</Filter></ClInclude>
+    <ClInclude Include="Bridge\X86\GuestX86Modules.h"><Filter>Bridge\X86</Filter></ClInclude>
+    <ClInclude Include="Bridge\X86\GuestX86Resources.h"><Filter>Bridge\X86</Filter></ClInclude>
+    <ClInclude Include="Bridge\X86\GuestX86Gui.h"><Filter>Bridge\X86</Filter></ClInclude>
+    <ClInclude Include="Bridge\X86\GuestX86Imports.h"><Filter>Bridge\X86</Filter></ClInclude>
+    <ClInclude Include="Bridge\X86\Tiramisu\x86_cpu.h"><Filter>Bridge\X86</Filter></ClInclude>
+    <ClCompile Include="Bridge\X86\GuestX86.cpp"><Filter>Bridge\X86</Filter></ClCompile>
+    <ClCompile Include="Bridge\X86\Tiramisu\x86_exec.cpp"><Filter>Bridge\X86</Filter></ClCompile>
+    <ClCompile Include="Bridge\X86\Tiramisu\x86_jit.cpp"><Filter>Bridge\X86</Filter></ClCompile>
+    <None Include="Bridge\X86\Tiramisu\LICENSE"><Filter>Bridge\X86</Filter></None>
     <ClInclude Include="RuntimeHost.h" />
     <ClInclude Include="RuntimeSession.h" />
     <Filter Include="Bridge">
@@ -171,6 +185,7 @@
     <ClCompile Include="Bridge\FileStreams.cpp" />
     <ClCompile Include="Bridge\WindowsCodecs.cpp" />
     <ClCompile Include="Bridge\DirectX\GraphicsShims.cpp"><Filter>Bridge\DirectX</Filter></ClCompile>
+    <ClCompile Include="Bridge\DirectX\AudioShims.cpp"><Filter>Bridge\DirectX</Filter></ClCompile>
     <ClCompile Include="Bridge\Shell32Shims.cpp" />
     <ClCompile Include="Bridge\GuestModule.cpp" />
     <ClCompile Include="pch.cpp" />
@@ -220,6 +235,7 @@
     <ClInclude Include="Bridge\FileStreams.h" />
     <ClInclude Include="Bridge\WindowsCodecs.h" />
     <ClInclude Include="Bridge\DirectX\GraphicsShims.h"><Filter>Bridge\DirectX</Filter></ClInclude>
+    <ClInclude Include="Bridge\DirectX\AudioShims.h"><Filter>Bridge\DirectX</Filter></ClInclude>
     <ClInclude Include="Bridge\DirectX\GraphicsDevice.inl"><Filter>Bridge\DirectX</Filter></ClInclude>
     <ClInclude Include="Bridge\DirectX\GraphicsD3D11Context.inl"><Filter>Bridge\DirectX</Filter></ClInclude>
     <ClInclude Include="Bridge\DirectX\GraphicsD3D11Texture.inl"><Filter>Bridge\DirectX</Filter></ClInclude>

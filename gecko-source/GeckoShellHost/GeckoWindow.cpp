@@ -297,6 +297,7 @@ uint32_t GeckoWindow::Error() const {
 uint32_t GeckoWindow::TextInputState() const {
   return active_ && !closing_ && id_ ? api_->textState(id_) : 0;
 }
+uint64_t GeckoWindow::BitmapFrameSerial() const noexcept { return frameSerial_; }
 bool GeckoWindow::UpdateFrame() {
   CheckUIThread();
   if (closing_ || !id_) return false;
@@ -304,20 +305,25 @@ bool GeckoWindow::UpdateFrame() {
   api_->frameCopy(id_, nullptr, 0, &width, &height, nullptr, &source);
   if (source < 0) return softwareVisible_;
   if (source == 0) {
-    softwareSurface_.Visibility(Windows::UI::Xaml::Visibility::Collapsed);
-    softwareSurface_.Source(nullptr);
+    if (softwareVisible_) {
+      softwareSurface_.Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+    }
+    if (softwareBitmap_) softwareSurface_.Source(nullptr);
     softwareBitmap_ = nullptr;
     bitmapWidth_ = bitmapHeight_ = 0;
     frameSerial_ = 0;
     softwareVisible_ = false;
+    softwareBitmapNeedsAttach_ = false;
     return false;
   }
   const int64_t bytes = int64_t(width) * height * 4;
   if (width <= 0 || height <= 0 || bytes > INT32_MAX) return softwareVisible_;
-  if (!softwareBitmap_ || width != bitmapWidth_ || height != bitmapHeight_) {
+  const bool newBitmap = !softwareBitmap_ || width != bitmapWidth_ || height != bitmapHeight_;
+  if (newBitmap) {
     softwareBitmap_ = Windows::UI::Xaml::Media::Imaging::WriteableBitmap(width, height);
     bitmapWidth_ = width; bitmapHeight_ = height;
     frameSerial_ = 0;
+    softwareBitmapNeedsAttach_ = true;
   }
   auto buffer = softwareBitmap_.PixelBuffer();
   uint8_t* pixels = nullptr;
@@ -326,9 +332,14 @@ bool GeckoWindow::UpdateFrame() {
       &width, &height, &frameSerial_, &source);
   if (copied) {
     softwareBitmap_.Invalidate();
-    softwareSurface_.Source(softwareBitmap_);
-    softwareSurface_.Visibility(Windows::UI::Xaml::Visibility::Visible);
-    softwareVisible_ = true;
+    if (softwareBitmapNeedsAttach_) {
+      softwareSurface_.Source(softwareBitmap_);
+      softwareBitmapNeedsAttach_ = false;
+    }
+    if (!softwareVisible_) {
+      softwareSurface_.Visibility(Windows::UI::Xaml::Visibility::Visible);
+      softwareVisible_ = true;
+    }
   }
   return source != 0;
 }
@@ -410,6 +421,12 @@ bool GeckoWindow::ContextAction(hstring const& action) {
   if (action != L"copy" && action != L"paste" && action != L"saveimage" && action != L"dismiss")
     throw hresult_invalid_argument();
   auto command = std::string("desktopmode-context:") + to_string(action);
+  return api_->openUrl(id_, command.c_str()) != 0;
+}
+bool GeckoWindow::LaunchWineExecutable(hstring const& path) {
+  CheckUIThread();
+  if (closing_ || !id_ || State() != 2 || path.empty()) return false;
+  auto command = std::string("desktopmode-wine:") + to_string(path);
   return api_->openUrl(id_, command.c_str()) != 0;
 }
 void GeckoWindow::SendWheel(double x, double y, double dx, double dy) {

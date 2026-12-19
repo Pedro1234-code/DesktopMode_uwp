@@ -5,6 +5,7 @@
 #include <propidl.h>
 #include <psapi.h>
 #include <shlwapi.h>
+#include <xaudio2.h>
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
@@ -2109,6 +2110,99 @@ namespace
         return 0;
     }
 
+    struct AudioProbe final : IXAudio2VoiceCallback, IXAudio2EngineCallback
+    {
+        const DWORD process = GetCurrentProcessId();
+        const DWORD caller = GetCurrentThreadId();
+        HANDLE done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        volatile LONG passes = 0;
+        volatile LONG failed = 0;
+        volatile LONG started = 0;
+        volatile LONG ended = 0;
+        ~AudioProbe() { if (done) CloseHandle(done); }
+        void CheckThread()
+        {
+            if (GetCurrentProcessId() != process || GetCurrentThreadId() == caller)
+                InterlockedExchange(&failed, 1);
+        }
+        void STDMETHODCALLTYPE OnProcessingPassStart() override
+        {
+            CheckThread();
+            InterlockedIncrement(&passes);
+        }
+        void STDMETHODCALLTYPE OnProcessingPassEnd() override {}
+        void STDMETHODCALLTYPE OnCriticalError(HRESULT) override { InterlockedExchange(&failed, 1); }
+        void STDMETHODCALLTYPE OnVoiceProcessingPassStart(UINT32) override {}
+        void STDMETHODCALLTYPE OnVoiceProcessingPassEnd() override {}
+        void STDMETHODCALLTYPE OnStreamEnd() override {}
+        void STDMETHODCALLTYPE OnBufferStart(void* value) override
+        {
+            CheckThread();
+            if (value != this) InterlockedExchange(&failed, 1);
+            InterlockedIncrement(&started);
+        }
+        void STDMETHODCALLTYPE OnBufferEnd(void* value) override
+        {
+            CheckThread();
+            if (value != this) InterlockedExchange(&failed, 1);
+            InterlockedIncrement(&ended);
+            SetEvent(done);
+        }
+        void STDMETHODCALLTYPE OnLoopEnd(void*) override {}
+        void STDMETHODCALLTYPE OnVoiceError(void*, HRESULT) override { InterlockedExchange(&failed, 1); }
+    };
+
+    int AudioPlayback(const wchar_t* library)
+    {
+        const HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        if (FAILED(init) && init != RPC_E_CHANGED_MODE) return init;
+        HMODULE module = LoadLibraryW(library);
+        using Create = HRESULT (WINAPI*)(IXAudio2**, UINT32, XAUDIO2_PROCESSOR);
+        auto create = module ? reinterpret_cast<Create>(GetProcAddress(module, "XAudio2Create")) : nullptr;
+        IXAudio2* engine = nullptr;
+        IXAudio2MasteringVoice* master = nullptr;
+        IXAudio2SourceVoice* source = nullptr;
+        HRESULT hr = create ? create(&engine, 0, XAUDIO2_DEFAULT_PROCESSOR)
+                            : HRESULT_FROM_WIN32(module ? ERROR_PROC_NOT_FOUND : ERROR_MOD_NOT_FOUND);
+        if (SUCCEEDED(hr) && !engine) hr = E_UNEXPECTED;
+        AudioProbe probe;
+        if (SUCCEEDED(hr) && !probe.done) hr = E_FAIL;
+        if (SUCCEEDED(hr)) hr = engine->CreateMasteringVoice(&master);
+        if (SUCCEEDED(hr)) hr = engine->RegisterForCallbacks(&probe);
+        const bool registered = SUCCEEDED(hr);
+        WAVEFORMATEX fmt{WAVE_FORMAT_PCM, 1, 48000, 96000, 2, 16, 0};
+        if (SUCCEEDED(hr)) hr = engine->CreateSourceVoice(&source, &fmt, 0, XAUDIO2_DEFAULT_FREQ_RATIO, &probe);
+        // 250 ms of low-level 480 Hz PCM. Keep the samples alive until DestroyVoice.
+        short samples[12000];
+        for (unsigned i = 0; i < ARRAYSIZE(samples); ++i) samples[i] = i % 100 < 50 ? 900 : -900;
+        XAUDIO2_BUFFER buffer{};
+        buffer.Flags = XAUDIO2_END_OF_STREAM;
+        buffer.AudioBytes = sizeof(samples);
+        buffer.pAudioData = reinterpret_cast<const BYTE*>(samples);
+        buffer.pContext = &probe;
+        if (SUCCEEDED(hr)) hr = source->SubmitSourceBuffer(&buffer);
+        if (SUCCEEDED(hr)) hr = source->Start();
+        if (SUCCEEDED(hr))
+        {
+            const DWORD wait = WaitForSingleObject(probe.done, 2000);
+            if (wait != WAIT_OBJECT_0) hr = HRESULT_FROM_WIN32(wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : ERROR_INVALID_HANDLE);
+            else
+            {
+                XAUDIO2_VOICE_STATE state{};
+                source->GetState(&state);
+                if (state.BuffersQueued) hr = E_FAIL;
+            }
+        }
+        if (source) source->DestroyVoice();
+        if (registered) engine->UnregisterForCallbacks(&probe);
+        if (SUCCEEDED(hr) && (probe.failed || !probe.passes || probe.started != 1 || probe.ended != 1)) hr = E_FAIL;
+        if (master) master->DestroyVoice();
+        if (engine) engine->Release();
+        if (module) FreeLibrary(module);
+        if (SUCCEEDED(init)) CoUninitialize();
+        return FAILED(hr) ? hr : 0;
+    }
+
     int ClockContracts(HWND)
     {
         using NativeCounter = LONG (NTAPI*)(LARGE_INTEGER*, LARGE_INTEGER*);
@@ -3219,6 +3313,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
         {L"Locale, date, time, and calendar enumeration", LocaleEnumeration},
         {L"Thread pool work and one-shot callbacks", ThreadpoolWork},
         {L"Clock and multimedia timing APIs", ClockContracts},
+        {L"XAudio2 2.8 playback (short tone)", [](HWND) { return AudioPlayback(L"xaudio2_8.dll"); }},
+        {L"XAudio2 2.9 playback (short tone)", [](HWND) { return AudioPlayback(L"xaudio2_9.dll"); }},
         {L"Thread pool timers and cancellation", ThreadpoolTimer},
         {L"Registered waits and cancellation", RegisteredWait},
         {L"ANSI file enumeration", AnsiFileEnumeration}};

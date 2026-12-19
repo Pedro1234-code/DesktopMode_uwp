@@ -152,6 +152,7 @@
     <Compile Include="Controls\NotepadWindow.xaml.cs">
       <DependentUpon>NotepadWindow.xaml</DependentUpon>
     </Compile>
+    <Compile Include="Controls\SettingsWindow.Modern.cs" />
     <Compile Include="Controls\SettingsWindow.xaml.cs">
       <DependentUpon>SettingsWindow.xaml</DependentUpon>
     </Compile>
@@ -220,6 +221,7 @@
     <Compile Include="Views\FallbackErrorPage.xaml.cs">
       <DependentUpon>FallbackErrorPage.xaml</DependentUpon>
     </Compile>
+    <Compile Include="Views\Default10xBar.Start.cs" />
     <Compile Include="Views\Default10xBar.xaml.cs">
       <DependentUpon>Default10xBar.xaml</DependentUpon>
     </Compile>
@@ -237,6 +239,15 @@
     </Compile>
     <Compile Include="Helpers\ProcessStart.cs" />
     <Compile Include="Helpers\VisualHelper.cs" />
+    <Compile Include="LocalProfile.cs" />
+    <Compile Include="LoginPage.xaml.cs">
+      <DependentUpon>LoginPage.xaml</DependentUpon>
+    </Compile>
+    <Compile Include="OobePage.cs">
+      <DependentUpon>OobePage.xaml</DependentUpon>
+    </Compile>
+    <Content Include="Oobe\**\*" />
+    <Content Include="Assets\FirstLogonAnim.html" />
     <Compile Include="MainPage.xaml.cs">
       <DependentUpon>MainPage.xaml</DependentUpon>
     </Compile>
@@ -267,8 +278,8 @@
     <Content Include="Assets\Terminal\xterm.js" />
     <Content Include="10x.png" />
     <Content Include="Assets\10x.png" />
-    <Content Include="Assets\UpdateReleasesQr.png" />
-    <Content Include="Assets\LOOPBACK_inst-1024.jpeg" />
+    <Compile Include="Controls\QrCodeImage.cs" />
+    <Compile Include="Controls\LoopbackHelp.cs" />
     <Content Include="Assets\defaultUser.png" />
     <Content Include="Assets\Cursor\aero_arrow_xl_fix.png" />
     <Content Include="Assets\LargeTile.scale-100.png" />
@@ -283,6 +294,7 @@
     <Content Include="Assets\SmallTile.scale-400.png" />
     <Content Include="Assets\Sounds\AlertCharging.wav" />
     <Content Include="Assets\Sounds\BootUp.wav" />
+    <Content Include="Assets\Sounds\BootUp_10X.wav" />
     <Content Include="Assets\Sounds\CalendarReminder.wav" />
     <Content Include="Assets\Sounds\Default.wav" />
     <Content Include="Assets\Sounds\DeviceConnect.wav" />
@@ -349,8 +361,10 @@
     <Content Include="Assets\Wide310x150Logo.scale-200.png" />
     <Content Include="Assets\Files\files.png" />
     <Content Include="Assets\Windows11\*.ico" />
+    <Content Include="Assets\Windows11\Settings\*.png" />
     <Content Include="Assets\Windows11\wallpaper_dark.jpg" />
     <Content Include="Assets\Windows11\wallpaper_white.jpg" />
+    <Content Include="Assets\Windows11\LockScreen.jpg" />
     <Content Include="Assets\Windows11\whitesearch_fordarktheme.png" />
     <Content Include="Assets\Windows11\darksearch_forwhitetheme.png" />
     <Content Include="Assets\Files\FluentIcons\SidebarSections\*.png" />
@@ -362,6 +376,9 @@
     <Content Include="Assets\Firefox\firefox.png" />
     <Content Include="Assets\Firefox\app_mall_512.png" />
     <Content Include="Assets\Notepad\notepad.png" />
+    <Content Include="..\Win32Bridge\Bridge\X86\Tiramisu\LICENSE">
+      <Link>ThirdPartyNotices\Tiramisu-X86.txt</Link>
+    </Content>
     <Content Include="..\Win32Bridge\GuestApps\cmd\cmd.exe">
       <Link>GuestRuntimeDefaults\Windows\System32\cmd.exe</Link>
     </Content>
@@ -374,7 +391,7 @@
     <Content Include="..\Win32Bridge\GuestApps\Staged\GraphicsContracts.exe">
       <Link>GuestRuntimeDefaults\Windows\GraphicsContracts.exe</Link>
     </Content>
-    <Content Include="..\Win32Bridge\GuestApps\Staged\TestApps\*.exe">
+    <Content Include="..\Win32Bridge\GuestApps\Staged\TestApps\*.exe;..\Win32Bridge\GuestApps\Staged\TestApps\X86Dependency*.dll">
       <Link>GuestRuntimeDefaults\Windows\test_apps\%(Filename)%(Extension)</Link>
     </Content>
     <Content Include="..\Win32Bridge\GuestApps\pt-BR\notepad.exe.mui">
@@ -479,12 +496,21 @@
       <SubType>Designer</SubType>
       <Generator>MSBuild:Compile</Generator>
     </Page>
+    <Page Include="LoginPage.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
+    <Page Include="OobePage.xaml">
+      <Generator>MSBuild:Compile</Generator>
+      <SubType>Designer</SubType>
+    </Page>
     <Page Include="MainPage.xaml">
       <Generator>MSBuild:Compile</Generator>
       <SubType>Designer</SubType>
     </Page>
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="QRCoder" Version="1.6.0" />
     <PackageReference Include="CommunityToolkit.Mvvm">
       <Version>8.2.2</Version>
     </PackageReference>

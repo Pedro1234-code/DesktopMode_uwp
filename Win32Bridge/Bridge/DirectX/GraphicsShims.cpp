@@ -7,6 +7,8 @@
 #include "Bridge/GuestWindow.h"
 #include "Bridge/RuntimeDiagnostics.h"
 
+#include <d2d1_3.h>
+#include <dwrite.h>
 #include <d3d11_4.h>
 #include <d3d11on12.h>
 #include <d3d12.h>
@@ -43,6 +45,37 @@ namespace
         if (object && SUCCEEDED(object->QueryInterface(IID_PPV_ARGS(&proxy))))
             return ComPtr<IUnknown>(proxy->NativeObject());
         return ComPtr<IUnknown>(object);
+    }
+
+    // DXGI tear-offs delegate QueryInterface to their owner. Query the underlying
+    // object again for the precise DXGI interface before entering Direct2D.
+    template<class Dxgi, class Target, class Create>
+    HRESULT CreateGuestD2DTarget(Dxgi* source, const D2D1_CREATION_PROPERTIES* properties,
+        Target** target, Create create)
+    {
+        if (!target) return E_POINTER;
+        *target = nullptr;
+        if (!source) return E_INVALIDARG;
+        const auto object = NativeGraphicsObject(source);
+        if (!object) return E_NOINTERFACE;
+        ComPtr<Dxgi> native;
+        const HRESULT status = object.As(&native);
+        if (FAILED(status)) return status;
+        return create(native.Get(), properties, target);
+    }
+
+    HRESULT WINAPI GuestD2D1CreateDevice(IDXGIDevice* device,
+        const D2D1_CREATION_PROPERTIES* properties, ID2D1Device** target)
+    {
+        using Create = HRESULT (WINAPI*)(IDXGIDevice*, const D2D1_CREATION_PROPERTIES*, ID2D1Device**);
+        return CreateGuestD2DTarget(device, properties, target, static_cast<Create>(&::D2D1CreateDevice));
+    }
+
+    HRESULT WINAPI GuestD2D1CreateDeviceContext(IDXGISurface* surface,
+        const D2D1_CREATION_PROPERTIES* properties, ID2D1DeviceContext** target)
+    {
+        using Create = HRESULT (WINAPI*)(IDXGISurface*, const D2D1_CREATION_PROPERTIES*, ID2D1DeviceContext**);
+        return CreateGuestD2DTarget(surface, properties, target, static_cast<Create>(&::D2D1CreateDeviceContext));
     }
 
     template<class Register>
@@ -1072,7 +1105,30 @@ ImportResolution Win32Bridge::Bridge::ResolveGraphicsImport(const ImportedSymbol
     const bool createDeviceOrdinal = symbol.importedByOrdinal && d3d12 && symbol.ordinal == 101;
     if (symbol.importedByOrdinal && !createDeviceOrdinal) return {};
     ULONGLONG address = 0;
-    if (_wcsicmp(symbol.library.c_str(), L"dxgi.dll") == 0)
+    if (_wcsicmp(symbol.library.c_str(), L"dwrite.dll") == 0)
+    {
+        if (symbol.name == L"DWriteCreateFactory")
+            address = reinterpret_cast<ULONGLONG>(&::DWriteCreateFactory);
+    }
+    else if (_wcsicmp(symbol.library.c_str(), L"d2d1.dll") == 0)
+    {
+        using Factory = HRESULT (WINAPI*)(D2D1_FACTORY_TYPE, REFIID, const D2D1_FACTORY_OPTIONS*, void**);
+        if (symbol.name == L"D2D1CreateFactory")
+            address = reinterpret_cast<ULONGLONG>(static_cast<Factory>(&::D2D1CreateFactory));
+        else if (symbol.name == L"D2D1CreateDevice") address = reinterpret_cast<ULONGLONG>(&GuestD2D1CreateDevice);
+        else if (symbol.name == L"D2D1CreateDeviceContext") address = reinterpret_cast<ULONGLONG>(&GuestD2D1CreateDeviceContext);
+        else if (symbol.name == L"D2D1MakeRotateMatrix") address = reinterpret_cast<ULONGLONG>(&::D2D1MakeRotateMatrix);
+        else if (symbol.name == L"D2D1MakeSkewMatrix") address = reinterpret_cast<ULONGLONG>(&::D2D1MakeSkewMatrix);
+        else if (symbol.name == L"D2D1IsMatrixInvertible") address = reinterpret_cast<ULONGLONG>(&::D2D1IsMatrixInvertible);
+        else if (symbol.name == L"D2D1InvertMatrix") address = reinterpret_cast<ULONGLONG>(&::D2D1InvertMatrix);
+        else if (symbol.name == L"D2D1ConvertColorSpace") address = reinterpret_cast<ULONGLONG>(&::D2D1ConvertColorSpace);
+        else if (symbol.name == L"D2D1SinCos") address = reinterpret_cast<ULONGLONG>(&::D2D1SinCos);
+        else if (symbol.name == L"D2D1Tan") address = reinterpret_cast<ULONGLONG>(&::D2D1Tan);
+        else if (symbol.name == L"D2D1Vec3Length") address = reinterpret_cast<ULONGLONG>(&::D2D1Vec3Length);
+        else if (symbol.name == L"D2D1ComputeMaximumScaleFactor") address = reinterpret_cast<ULONGLONG>(&::D2D1ComputeMaximumScaleFactor);
+        else if (symbol.name == L"D2D1GetGradientMeshInteriorPointsFromCoonsPatch") address = reinterpret_cast<ULONGLONG>(&::D2D1GetGradientMeshInteriorPointsFromCoonsPatch);
+    }
+    else if (_wcsicmp(symbol.library.c_str(), L"dxgi.dll") == 0)
     {
         if (symbol.name == L"CreateDXGIFactory" || symbol.name == L"CreateDXGIFactory1")
             address = reinterpret_cast<ULONGLONG>(&GuestCreateDXGIFactory1);
@@ -1112,6 +1168,6 @@ ImportResolution Win32Bridge::Bridge::ResolveGraphicsImport(const ImportedSymbol
         else if (symbol.name == L"D3D12CreateVersionedRootSignatureDeserializer")
             address = reinterpret_cast<ULONGLONG>(FindD3D12Procedure("D3D12CreateVersionedRootSignatureDeserializer"));
     }
-    return address ? ImportResolution{ImportDisposition::NeedsBridge, L"Direct3D host device and guest DXGI presentation.", address}
+    return address ? ImportResolution{ImportDisposition::NeedsBridge, L"Host graphics API or guest DXGI adapter.", address}
         : ImportResolution{};
 }

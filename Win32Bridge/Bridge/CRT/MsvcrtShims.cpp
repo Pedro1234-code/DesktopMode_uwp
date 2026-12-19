@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Bridge/CRT/CrtExceptions.h"
 #include "Bridge/CRT/MsvcrtShims.h"
+#include "Bridge/CRT/X86Io.h"
 #include "Bridge/CRT/CrtData.h"
 #include "Bridge/CRT/CrtFormatting.h"
 #include "Bridge/CRT/CrtScanning.h"
@@ -217,8 +218,22 @@ namespace
 }
 
 #include "Bridge/CRT/CrtStartup.inl"
+
+int Win32Bridge::Bridge::GetCrtStartupView(int mode, wchar_t**& arguments,
+    wchar_t**& environment, const wchar_t*& program)
+{
+    auto state = CurrentCrt();
+    if (!state) return EINVAL;
+    const int status = ConfigureCrtArguments(true, mode);
+    if (status) return status;
+    arguments = state->wideArguments;
+    environment = state->wideEnvironment;
+    program = state->wideProgramName;
+    return 0;
+}
 #include "Bridge/CRT/CrtFileShims.inl"
 #include "Bridge/CRT/CrtStdioShims.inl"
+#include "Bridge/CRT/X86Io.inl"
 #include "Bridge/CRT/CrtFormattingShims.inl"
 #include "Bridge/CRT/CrtScanningShims.inl"
 #include "Bridge/CRT/CrtConsoleProcess.inl"

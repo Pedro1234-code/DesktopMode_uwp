@@ -9,6 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json.Linq;
 using factoryos_10x_shell.Services.Files;
 using factoryos_10x_shell.Services.Store;
+using factoryos_10x_shell.Library.Services.WebApps;
 using Windows.UI.Composition;
 using Windows.UI.Xaml.Hosting;
 using Windows.UI.Xaml.Media;
@@ -183,6 +184,7 @@ namespace factoryos_10x_shell.Controls
 
         private void StoreWindow_Loaded(object sender, RoutedEventArgs e)
         {
+            App.ServiceProvider.GetRequiredService<IWebAppService>().AppsChanged += StoreWebAppsChanged;
             m_workspace = WindowResize.CoordinateSpace(this) as Canvas;
             if (m_workspace == null) return;
             m_workspace.SizeChanged += Workspace_SizeChanged;
@@ -213,7 +215,7 @@ namespace factoryos_10x_shell.Controls
             StoreTitle.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
             Grid.SetColumn(CatalogSearch, wide ? 0 : 1);
             Grid.SetColumnSpan(CatalogSearch, wide ? 2 : 1);
-            CatalogSearch.Margin = wide ? new Thickness(260, 0, 0, 0) : new Thickness(0, 0, 8, 0);
+            CatalogSearch.Margin = wide ? new Thickness(300, 0, 12, 0) : new Thickness(0, 0, 8, 0);
             HeaderGap.Width = new GridLength(wide ? 40 : 0);
             CaptionColumn.Width = new GridLength(wide ? 220 : 138);
             ProfileIcon.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
@@ -222,7 +224,7 @@ namespace factoryos_10x_shell.Controls
 
         private void UpdatePagePadding()
         {
-            double side = m_wideHeader == false ? 16 : 36;
+            double side = m_wideHeader == false ? 16 : m_product == null ? 36 : 80;
             PageContent.Padding = new Thickness(side, m_product == null ? 24 : 0, side, 24);
         }
 
@@ -327,6 +329,7 @@ namespace factoryos_10x_shell.Controls
 
         private void StoreWindow_Unloaded(object sender, RoutedEventArgs e)
         {
+            App.ServiceProvider.GetRequiredService<IWebAppService>().AppsChanged -= StoreWebAppsChanged;
             ClearPreview();
             if (m_workspace != null) m_workspace.SizeChanged -= Workspace_SizeChanged;
             m_workspace = null;
@@ -707,7 +710,10 @@ namespace factoryos_10x_shell.Controls
                 await RepackedAppRegistry.InitializeAsync();
                 if (request != m_detailRequest || m_product != product) return;
                 var record = records.FirstOrDefault(p => (string)p["ProductId"] == product.Id);
-                m_packages[product.Id] = record == null ? null : StoreCatalog.FindPackage(record);
+                var offer = record == null ? null : await StoreCatalog.GetOfferAsync(record, CancellationToken.None);
+                if (StoreCatalog.IsWebApp(offer)) await App.ServiceProvider.GetRequiredService<IWebAppService>().InitializeAsync();
+                if (request != m_detailRequest || m_product != product) return;
+                m_packages[product.Id] = offer;
                 var details = record == null ? null : StoreCatalog.Card(record);
                 if (details != null) m_productDetails[product.Id] = details;
                 if (request == m_detailRequest && m_product == product)
@@ -732,6 +738,19 @@ namespace factoryos_10x_shell.Controls
             return RepackedAppRegistry.InstalledVersion(parts[0], repacked);
         }
 
+        private void StoreWebAppsChanged(object sender, EventArgs e)
+        {
+            if (m_product != null && m_packages.TryGetValue(m_product.Id, out var offer) && StoreCatalog.IsWebApp(offer))
+                UpdateOffer();
+        }
+
+        private static factoryos_10x_shell.Library.Models.InternalData.WebAppDefinition InstalledWebApp(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return null;
+            return App.ServiceProvider.GetRequiredService<IWebAppService>().InstalledApps
+                .FirstOrDefault(app => app.UseStrawfoxWindow && app.StartUri == url);
+        }
+
         private void UpdateOffer()
         {
             CancelFromDownloads.Visibility = m_canCancelDownload ? Visibility.Visible : Visibility.Collapsed;
@@ -739,15 +758,24 @@ namespace factoryos_10x_shell.Controls
             bool selectedOperation = m_operationId == m_product.Id;
             bool installing = m_installing && selectedOperation;
             bool checkedOffer = m_packages.TryGetValue(m_product.Id, out var package);
-            bool repack = RepackAndSignOption.IsChecked == true;
+            bool web = StoreCatalog.IsWebApp(package);
+            string startUri = (string)package?["DesktopModeStartUri"];
+            RepackAndSignOption.Visibility = package != null && !web ? Visibility.Visible : Visibility.Collapsed;
+            PortalOptions.Visibility = web ? Visibility.Collapsed : Visibility.Visible;
+            bool repack = !web && RepackAndSignOption.IsChecked == true;
             var installedVersion = GetInstalledVersion(package, repack, out var offeredVersion);
             bool update = installedVersion != null && offeredVersion > installedVersion;
             bool installed = installedVersion != null ? !update :
                 !repack && m_installedWithoutRepack.Contains(m_product.Id);
-            GetButton.Content = installed ? "Installed" : selectedOperation && m_installFailed ? "Try again" : update ? "Update" : "Get";
+            if (web)
+            {
+                update = false;
+                installed = InstalledWebApp(startUri) != null;
+            }
+            GetButton.Content = installed ? (web ? "Open" : "Installed") : selectedOperation && m_installFailed ? "Try again" : update ? "Update" : "Get";
             bool hadActionFocus = GetButton.FocusState != FocusState.Unfocused ||
                 CancelDownloadButton.FocusState != FocusState.Unfocused || GetProgress.FocusState != FocusState.Unfocused;
-            GetButton.IsEnabled = package != null && !m_installing && !installed;
+            GetButton.IsEnabled = package != null && !m_installing && (web ? startUri != null : !installed);
             RepackAndSignOption.IsEnabled = package != null && !m_installing;
 
             bool showProgress = GetProgressPanel.Visibility == Visibility.Visible;
@@ -756,11 +784,13 @@ namespace factoryos_10x_shell.Controls
             CancelDownloadButton.Visibility = installing && m_canCancelDownload ? Visibility.Visible : Visibility.Collapsed;
             GetProgressText.Text = installing ? DownloadStatus.Text : string.Empty;
             if (installing) GetStatus.Text = string.Empty;
+            else if (web && startUri == null) GetStatus.Text = "The Store did not provide a valid AppWebsiteUrl. Reopen this page to retry.";
             else if (update && !(selectedOperation && m_installFailed)) GetStatus.Text = "Update available.";
             else if (selectedOperation) GetStatus.Text = DownloadStatus.Text;
             else if (installed) GetStatus.Text = "Installed";
             else if (!checkedOffer) GetStatus.Text = "Checking availability…";
             else if (package == null) GetStatus.Text = "No compatible free package is available for this device.";
+            else if (web) GetStatus.Text = "Install as a Strawfox windowed web app · " + startUri;
             else GetStatus.Text = m_installing ? "Another installation is in progress." : string.Empty;
 
             if (hadActionFocus && ProductDetails.Visibility == Visibility.Visible)
@@ -815,6 +845,18 @@ namespace factoryos_10x_shell.Controls
         {
             var product = m_product;
             if (product == null || m_installing || !m_packages.TryGetValue(product.Id, out var package) || package == null) return;
+            if (StoreCatalog.IsWebApp(package))
+            {
+                var existing = InstalledWebApp((string)package["DesktopModeStartUri"]);
+                if (existing != null)
+                {
+                    App.ServiceProvider.GetRequiredService<IWindowManagerService>().Open(existing);
+                    return;
+                }
+                if (package["DesktopModeStartUri"] != null)
+                    await InstallStorePackageAsync(product, package, false, false, "", "", false);
+                return;
+            }
             bool repackAndSign = RepackAndSignOption.IsChecked == true;
             var installedVersion = GetInstalledVersion(package, repackAndSign, out var offeredVersion);
             bool update = installedVersion != null && offeredVersion > installedVersion;
@@ -943,14 +985,25 @@ namespace factoryos_10x_shell.Controls
                     else DownloadProgress.IsIndeterminate = true;
                     if (m_product?.Id == product.Id) GetProgressText.Text = message;
                 });
+                Func<byte[], Task> createWebApp = null;
+                if (StoreCatalog.IsWebApp(package))
+                {
+                    var service = App.ServiceProvider.GetRequiredService<IWebAppService>();
+                    string startUri = (string)package["DesktopModeStartUri"];
+                    createWebApp = async logo =>
+                    {
+                        if (InstalledWebApp(startUri) == null)
+                            await service.InstallAsync(product.Name, startUri, true, true, logo);
+                    };
+                }
                 var notice = await StoreDelivery.InstallAsync(package, username, password, trustLocal, repackAndSign,
                     progress, () =>
                     {
                         m_canCancelDownload = false;
-                        DownloadStatus.Text = repackAndSign ? "Preparing to repack and sign…" : "Preparing installation…";
+                        DownloadStatus.Text = createWebApp != null ? "Creating Strawfox web app…" : repackAndSign ? "Preparing to repack and sign…" : "Preparing installation…";
                         DownloadProgress.IsIndeterminate = true;
                         UpdateOffer();
-                    }, cancellation.Token);
+                    }, cancellation.Token, createWebApp);
                 m_installed[product.Id] = product;
                 if (!repackAndSign) m_installedWithoutRepack.Add(product.Id);
                 reporting = false;
@@ -968,6 +1021,8 @@ namespace factoryos_10x_shell.Controls
             {
                 m_installFailed = true;
                 DownloadStatus.Text = "Installation failed. " + error.Message;
+                if (error is LocalPortalConnectionException)
+                    await LoopbackHelp.ShowAsync();
                 return false;
             }
             finally

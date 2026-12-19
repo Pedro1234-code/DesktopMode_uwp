@@ -4,12 +4,15 @@ using System.Collections.ObjectModel;
 using System;
 using System.ComponentModel;
 using System.Linq;
+using Windows.Storage;
 using Windows.UI.Xaml;
 
 namespace factoryos_10x_shell.Services.WebApps
 {
     public sealed class WindowManagerService : IWindowManagerService
     {
+        internal const string WineWebUri = "https://developer.puter.com/labs/wine-web/";
+
         private int m_nextZIndex;
         private double m_workspaceWidth;
         private double m_workspaceHeight;
@@ -42,9 +45,30 @@ namespace factoryos_10x_shell.Services.WebApps
         public void OpenNewWindow(WebAppDefinition app)
         {
             if (OpenInStrawfox(app)) return;
+            AddWindow(app, null);
+        }
+
+        public void OpenWithWine(StorageFile executable)
+        {
+            if (executable == null || !string.Equals(executable.FileType, ".exe", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Select a Windows executable.", nameof(executable));
+
+            AddWindow(new WebAppDefinition
+            {
+                Id = "wine-" + Guid.NewGuid().ToString("N"),
+                Name = executable.Name + " — Wine",
+                StartUri = WineWebUri,
+                UseStrawfox = true,
+                UseStrawfoxWindow = true
+            }, executable);
+        }
+
+        private void AddWindow(WebAppDefinition app, StorageFile wineExecutable)
+        {
             var window = new WebAppWindowModel
             {
                 App = app,
+                WineExecutable = wineExecutable,
                 Left = 80 + (Windows.Count * 28),
                 Top = 56 + (Windows.Count * 28)
             };
