@@ -33,6 +33,10 @@ and
 
 `CheckNetIsolation.exe LoopbackExempt -a -n="Microsoft.MicrosoftEdge.Gecko_8wekyb3d8bbwe"` 
 
+and
+
+`CheckNetIsolation.exe LoopbackExempt -a -n="Microsoft.MicrosoftEdge.Megler_8wekyb3d8bbwe"` 
+
 
 You must do it every time the console reboots.
 
