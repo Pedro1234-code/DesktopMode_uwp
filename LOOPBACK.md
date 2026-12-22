@@ -40,3 +40,6 @@ and
 
 You must do it every time the console reboots.
 
+------------------------------
+
+You can find SSH companion source in my profile.
