@@ -16,7 +16,7 @@ namespace factoryos_10x_shell.Services.Store
         internal static readonly HttpClient Client = new HttpClient();
         internal static string Family => AnalyticsInfo.VersionInfo.DeviceFamily;
         private static string Market => new GeographicRegion().CodeTwoLetter;
-        private static string Language => ApplicationLanguages.Languages.FirstOrDefault() ?? "en-US";
+        private static string Language => ShellText.LanguageTag;
         internal static async Task<(StorePreviewProduct[] Items, int? NextPage)> CollectionAsync(string media, string ranking, int page)
         {
             string url = "https://apps.microsoft.com/api/Reco/GetComputedProductsList?filteredCategories=AllProducts" +

@@ -64,7 +64,7 @@ namespace factoryos_10x_shell.Controls
             {
                 StatusPanel.Visibility = Visibility.Visible;
                 RuntimeProgress.IsActive = false;
-                m_window.Status = "Terminal navigation failed: " + args.WebErrorStatus;
+                m_window.Status = ShellText.Format("Terminal navigation failed: {0}", args.WebErrorStatus);
             }
         }
 
@@ -209,7 +209,7 @@ namespace factoryos_10x_shell.Controls
                 {
                     factoryos_10x_shell.Services.Helpers.ShellDiagnostics.WriteDebug("Win32 icon unavailable: " + exception.Message);
                 }
-                m_window.Status = "Desktop app";
+                m_window.Status = ShellText.Get("Desktop app");
                 stage = "running the executable";
                 int exitCode = await m_session.RunAsync();
                 StopLogTimer();
@@ -227,7 +227,7 @@ namespace factoryos_10x_shell.Controls
                     m_terminalPending += m_session.DrainConsoleOutput();
                     m_terminalPending += "\r\n[Process exited: " + exitCode + "]\r\n";
                     m_terminalFinished = true;
-                    m_window.Status = "Process exited: " + exitCode;
+                    m_window.Status = ShellText.Format("Process exited: {0}", exitCode);
                     await PumpTerminalAsync();
                     return;
                 }

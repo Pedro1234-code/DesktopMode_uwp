@@ -164,6 +164,16 @@ public:
 
     std::recursive_mutex& ExitMutex() { return m_lock; }
 
+    // MSVCRT startup takes _EXIT_LOCK1 around onexit registration. Keep
+    // recursive entry synchronized with the bridge's own exit callback list.
+    std::recursive_mutex& LegacyLock(int id)
+    {
+        if (id == 8) return ExitMutex();
+        std::lock_guard<std::mutex> guard(m_legacyTableMutex);
+        // std::map keeps references stable while other locks are registered.
+        return m_legacyLocks[id];
+    }
+
     std::atomic<bool> suppressStdioFlush{ false };
     std::atomic<MathErrorHandler> mathErrorHandler{ nullptr };
     int argumentCount = 0;
@@ -186,6 +196,8 @@ public:
     int fileCreationMask = 0;
 
 private:
+    std::mutex m_legacyTableMutex;
+    std::map<int, std::recursive_mutex> m_legacyLocks;
     template<class Character> static Character* MutableData(std::basic_string<Character>& value)
     {
         return const_cast<Character*>(value.c_str());

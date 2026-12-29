@@ -99,6 +99,145 @@ namespace
             VirtualFree(cpu->mem.base + address, size, MEM_DECOMMIT);
         }
 
+        // Cooperative i386 workers share the interpreter and guest address
+        // space. No host thread can outlive the session or race a JIT write.
+        struct Worker
+        {
+            x86_regs regs{};
+            DWORD memory=0, top=0, result=STILL_ACTIVE;
+            ULONGLONG wake=0;
+            bool suspended=false, active=false, finished=false, closed=false, started=false;
+        };
+        static constexpr DWORD WorkerOwner=0x7f110000;
+        std::map<DWORD,Worker> workers;
+        DWORD nextWorker=0x72000000;
+        Worker* current=nullptr;
+        bool yield=false;
+        std::function<bool(Worker&,bool)> notifyWorker;
+        std::vector<StaticTls> threadTemplates;
+
+        DWORD Spawn(const DWORD* a)
+        {
+            auto c=cpu.get();
+            auto fail=[&](DWORD e){ x86_mem_write32(c,c->regs.fs_base+0x34,e);return 0u; };
+            if(a[1] || a[5]&~0x10004u) return fail(ERROR_NOT_SUPPORTED);
+            if(!a[3] || !x86_span_mapped(c,a[3],1) || (a[6]&&!x86_span_mapped(c,a[6],4)))
+                return fail(ERROR_NOACCESS);
+            if(a[2]>0x4000000 || workers.size()>=1024) return fail(ERROR_NOT_ENOUGH_MEMORY);
+            const DWORD stack=((std::max<DWORD>)(65536,a[2]?a[2]:0x100000)+4095)&~4095u;
+            size_t total=stack+12288;
+            for(auto& t:threadTemplates) total+=(size_t(t.size)+16)&~size_t(15);
+            if(total>MAXDWORD) return fail(ERROR_NOT_ENOUGH_MEMORY);
+            auto commit=[&](DWORD p,DWORD length){return Commit(p,length);};
+            DWORD p=heap.Allocate(c,WorkerOwner,DWORD(total),true,commit);
+            if(!p) return fail(ERROR_NOT_ENOUGH_MEMORY);
+            const DWORD token=nextWorker++;
+            Worker& worker=workers[token];
+            worker.memory=p;
+            worker.top=p+stack;
+            worker.suspended=(a[5]&4)!=0;
+            auto& r=worker.regs;
+            r.esp=worker.top-8;r.eip=a[3];r.fs_base=worker.top;
+            r.eflags=0x202;r.fpu_cw=0x37f;r.mxcsr=0x1f80;
+            memset(r.fpu_tags,3,sizeof(r.fpu_tags));
+            x86_mem_write32(c,r.esp,c->seh_sentinel);
+            x86_mem_write32(c,r.esp+4,a[4]);
+            auto set=[&](DWORD offset,DWORD value){x86_mem_write32(c,r.fs_base+offset,value);};
+            set(0,MAXDWORD);set(4,worker.top);set(8,p);set(0x18,r.fs_base);
+            set(0x20,BridgeGetCurrentProcessId());set(0x24,token);set(0x30,Peb);
+            set(0xf94,r.fs_base+4096);set(0x2c,r.fs_base+8192);
+            DWORD block=r.fs_base+12288;
+            for(const auto& t:threadTemplates)
+            {
+                DWORD slot=x86_mem_read32(c,t.index);
+                if(slot>=1024){workers.erase(token);heap.Free(WorkerOwner,p);return fail(ERROR_INVALID_DATA);}
+                x86_mem_write32(c,r.fs_base+8192+slot*4,block);
+                if(t.initialized) memcpy(c->mem.base+block,c->mem.base+t.initial,t.initialized);
+                block+=(t.size+16)&~15u;
+            }
+            if(a[6]) x86_mem_write32(c,a[6],token);
+            return token;
+        }
+
+        void PumpWorkers()
+        {
+            auto c=cpu.get();
+            const DWORD end=nextWorker;
+            for(auto it=workers.begin();it!=workers.end() && it->first<end;)
+            {
+                auto& w=it->second;
+                if(!c->running || cancelled.load() || c->execution!=X86_EXEC_OK) return;
+                if(w.active || w.suspended || w.finished || w.wake>BridgeGetTickCount64()){++it;continue;}
+                const auto saved=c->regs;
+                auto old=current;
+                const auto previousTls=c->tls_array;
+                const auto oldYield=yield;
+                w.active=true;current=&w;c->regs=w.regs;c->tls_array=w.top+8192;
+                if(auto gui=CurrentGui()) gui->SwitchError(w.top+0x34);
+                yield=false;
+                if(!w.started)
+                {
+                    w.started=true;
+                    if(notifyWorker && !notifyWorker(w,true)) c->execution=X86_EXEC_GUEST_ERROR;
+                }
+                for(unsigned i=0;i<256 && !yield && c->running && c->execution==X86_EXEC_OK &&
+                    c->regs.eip!=c->seh_sentinel && !cancelled.load();++i)
+                {
+                    int step=x86_jit_step(c);
+                    if(step<0 || (!step && x86_step(c)<0))
+                    {if(c->execution==X86_EXEC_OK)c->execution=X86_EXEC_BAD_INSTRUCTION;break;}
+                }
+                if(c->regs.eip==c->seh_sentinel && c->execution==X86_EXEC_OK && c->running)
+                {
+                    w.result=c->regs.eax;
+                    w.finished=true;
+                    c->regs.esp=w.top-16;
+                    if(notifyWorker && !notifyWorker(w,false)) c->execution=X86_EXEC_GUEST_ERROR;
+                    heap.Free(WorkerOwner,w.memory);
+                }
+                w.regs=c->regs;w.active=false;current=old;yield=oldYield;
+                c->tls_array=previousTls;
+                if(auto gui=CurrentGui()) gui->SwitchError(saved.fs_base+0x34);
+                if(!c->running || c->execution!=X86_EXEC_OK) return;
+                c->regs=saved;
+                if(w.finished && w.closed) it=workers.erase(it); else ++it;
+            }
+        }
+        DWORD WorkerCall(std::wstring_view name,const DWORD* a)
+        {
+            auto c=cpu.get();
+            auto fail=[&](DWORD e,DWORD result){x86_mem_write32(c,c->regs.fs_base+0x34,e);return result;};
+            if(name==L"CreateThread") return Spawn(a);
+            if(name==L"ExitThread"){c->regs.eip=c->seh_sentinel;return a[1];}
+            auto it=workers.find(a[1]);
+            if(it==workers.end() || it->second.closed)
+                return fail(ERROR_INVALID_HANDLE,name==L"WaitForSingleObject"||name==L"ResumeThread"?MAXDWORD:0);
+            auto& worker=it->second;
+            if(name==L"CloseHandle")
+            {
+                worker.closed=true;
+                if(worker.finished && !worker.active) workers.erase(it);
+                return TRUE;
+            }
+            if(name==L"ResumeThread"){bool old=worker.suspended;worker.suspended=false;return old;}
+            if(name==L"GetExitCodeThread")
+            {
+                if(!a[2]||!x86_span_mapped(c,a[2],4))return fail(ERROR_NOACCESS,0);
+                x86_mem_write32(c,a[2],worker.result);return TRUE;
+            }
+            const auto start=BridgeGetTickCount64();
+            while(!worker.finished)
+            {
+                if(cancelled.load() || !c->running || c->execution!=X86_EXEC_OK) return WAIT_FAILED;
+                if(a[2]!=INFINITE && BridgeGetTickCount64()-start>=a[2]) return WAIT_TIMEOUT;
+                if(worker.active) return fail(ERROR_POSSIBLE_DEADLOCK,WAIT_FAILED);
+                PumpWorkers();
+                if(!workers.count(a[1]))return fail(ERROR_INVALID_HANDLE,WAIT_FAILED);
+                if(worker.suspended || worker.wake>BridgeGetTickCount64()) BridgeSleep(1);
+            }
+            return WAIT_OBJECT_0;
+        }
+
         bool CallCrtCallback(DWORD target, DWORD& result)
         {
             auto c = cpu.get();
@@ -245,7 +384,7 @@ bool Win32Bridge::Bridge::PrepareX86(MappedPeImage& image, const PeImageInfo& in
         bindings.resolutions.push_back({ImportDisposition::NeedsBridge,
             (gate == StreamBase || (gate >= CrtDataBase && gate < CrtDataBase + 128)) ? L"x86 guest CRT data." :
             gate < TrapBase ? L"x86 guest DLL export." :
-            entries[((gate - TrapBase) % UcrtOffset) / 4].crt ? L"x86 cdecl CRT adapter." : L"x86 stdcall adapter.", gate});
+            entries[((gate - TrapBase) % UcrtOffset) / 4].CallerPops() ? L"x86 cdecl adapter." : L"x86 stdcall adapter.", gate});
     }
     return !bindings.unresolved || Fail(error, std::to_wstring(bindings.unresolved) + L" unsupported x86 imports. See import log.");
 }
@@ -262,7 +401,17 @@ int x86_trap_dispatch(x86_context* cpu)
     const auto& args = frame.args;
     const std::wstring_view name(entry->name);
     auto commit = [&](uint32_t address, uint32_t size) { return session.Commit(address, size); };
-    if (entry->generated)
+    if (name==L"CreateThread" || name==L"ExitThread" || name==L"ResumeThread" || name==L"GetExitCodeThread" ||
+        ((name==L"CloseHandle" || name==L"WaitForSingleObject") && session.workers.count(args[1])))
+        r.eax=session.WorkerCall(name,args);
+    else if (entry->desktop)
+    {
+        auto gui = CurrentGui();
+        if (!gui) { cpu->execution = X86_EXEC_UNHANDLED_TRAP; return -1; }
+        const DWORD result = gui->DesktopCall(*entry, args, session.files, session.heap, commit);
+        if (cpu->running && cpu->execution == X86_EXEC_OK) r.eax = result;
+    }
+    else if (entry->generated)
     {
         static_assert(sizeof(RECT) == 16 && sizeof(POINT) == 8 && sizeof(SYSTEMTIME) == 16 &&
             sizeof(FILETIME) == 8 && sizeof(LARGE_INTEGER) == 8 && sizeof(MEMORYSTATUSEX) == 64 &&
@@ -284,7 +433,7 @@ int x86_trap_dispatch(x86_context* cpu)
                 if (!gui || !(buffers[i] = gui->DecodeHandle(field, args[i+1])))
                 {
                     const bool window = field == WindowHandle || field == OptionalWindowHandle;
-                    x86_mem_write32(cpu, Teb + 0x34, window ? ERROR_INVALID_WINDOW_HANDLE : ERROR_INVALID_HANDLE);
+                    x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, window ? ERROR_INVALID_WINDOW_HANDLE : ERROR_INVALID_HANDLE);
                     r.eax = name == L"GetPixel" || name == L"GetBkColor" || name == L"GetTextColor" ||
                         name == L"GetNearestColor" || name == L"GetTextAlign" || name == L"SetTextAlign" ||
                         name == L"GetDlgCtrlID" ? MAXDWORD : 0;
@@ -296,7 +445,7 @@ int x86_trap_dispatch(x86_context* cpu)
             if (!args[i+1] || size > sizeof(values[i].data) || !x86_span_mapped(cpu, args[i+1], size))
             {
                 r.eax = name == L"GetTimeZoneInformation" ? MAXDWORD : 0;
-                x86_mem_write32(cpu, Teb + 0x34, ERROR_NOACCESS);
+                x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_NOACCESS);
                 return 1;
             }
             buffers[i] = values[i].data;
@@ -305,7 +454,7 @@ int x86_trap_dispatch(x86_context* cpu)
         const auto invoke = entry->module == GdiToken ? InvokeX86GdiAdapter :
             entry->module == UserToken ? InvokeX86UserAdapter : InvokeX86KernelAdapter;
         const DWORD previous = BridgeGetLastError();
-        BridgeSetLastError(x86_mem_read32(cpu, Teb + 0x34));
+        BridgeSetLastError(x86_mem_read32(cpu, cpu->regs.fs_base + 0x34));
         ULONG_PTR result = 0;
         const bool handled = invoke(entry->name, args, buffers, result);
         const DWORD status = BridgeGetLastError();
@@ -320,12 +469,12 @@ int x86_trap_dispatch(x86_context* cpu)
                 memcpy(cpu->mem.base + args[i+1], buffers[i], size);
                 NoteWrite(cpu, args[i+1], size);
             }
-            x86_mem_write32(cpu, Teb + 0x34, status);
+            x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, status);
             r.eax = entry->returnKind ? gui->EncodeHandle(entry->returnKind, result) : static_cast<DWORD>(result);
         }
     }
     else if (name == L"LoadStringW" || name == L"LoadStringA" || name.find(L"Resource") != std::wstring_view::npos)
-        r.eax = session.resources.Call(cpu, session.modules, name, args, Teb + 0x34);
+        r.eax = session.resources.Call(cpu, session.modules, name, args, cpu->regs.fs_base + 0x34);
     else if (entry->module == UserToken || entry->module == GdiToken)
     {
         auto gui = CurrentGui();
@@ -386,7 +535,7 @@ int x86_trap_dispatch(x86_context* cpu)
     else if (name == L"TerminateProcess")
     {
         if (args[1] == MAXDWORD) { r.eax = args[2]; cpu->running = 0; }
-        else { r.eax = FALSE; x86_mem_write32(cpu, Teb + 0x34, ERROR_INVALID_HANDLE); }
+        else { r.eax = FALSE; x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_INVALID_HANDLE); }
     }
     else if (name == L"SetUnhandledExceptionFilter")
     {
@@ -420,19 +569,19 @@ int x86_trap_dispatch(x86_context* cpu)
     {
         // HeapEnableTerminationOnCorruption is a process policy. Leave host policy unchanged.
         r.eax = args[2] == 1 && !args[3] && !args[4] && (!args[1] || args[1] == ProcessHeapToken);
-        if (!r.eax) x86_mem_write32(cpu, Teb + 0x34, args[2] == 1 ? ERROR_INVALID_PARAMETER : ERROR_NOT_SUPPORTED);
+        if (!r.eax) x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, args[2] == 1 ? ERROR_INVALID_PARAMETER : ERROR_NOT_SUPPORTED);
     }
     else if (name == L"FormatMessageW" || name == L"FormatMessageA")
         r.eax = I386::Messages::Format(cpu, session.modules, session.resources, session.heap, commit,
-            LocalHeapToken, Teb + 0x34, args, name.back() == L'A');
+            LocalHeapToken, cpu->regs.fs_base + 0x34, args, name.back() == L'A');
     else if (name == L"LocalAlloc")
     {
         if (args[1] & ~0x40u)
-        { r.eax = 0; x86_mem_write32(cpu, Teb + 0x34, ERROR_NOT_SUPPORTED); }
+        { r.eax = 0; x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_NOT_SUPPORTED); }
         else
         {
             r.eax = session.heap.Allocate(cpu, LocalHeapToken, args[2], (args[1] & 0x40) != 0, commit);
-            if (!r.eax) x86_mem_write32(cpu, Teb + 0x34, ERROR_NOT_ENOUGH_MEMORY);
+            if (!r.eax) x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_NOT_ENOUGH_MEMORY);
         }
     }
     else if (name == L"LocalFree" || name == L"LocalSize")
@@ -441,7 +590,7 @@ int x86_trap_dispatch(x86_context* cpu)
         const bool release = name == L"LocalFree";
         if (bytes == MAXDWORD && !(release && !args[1]))
         {
-            x86_mem_write32(cpu, Teb + 0x34, ERROR_INVALID_HANDLE);
+            x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_INVALID_HANDLE);
             r.eax = release ? args[1] : 0;
         }
         else if (release) { session.heap.Free(LocalHeapToken, args[1]); r.eax = 0; }
@@ -457,7 +606,7 @@ int x86_trap_dispatch(x86_context* cpu)
         if (args[1] != ProcessHeapToken || (flags & ~allowed))
         {
             r.eax = name == L"HeapSize" ? MAXDWORD : 0;
-            x86_mem_write32(cpu, Teb + 0x34, args[1] != ProcessHeapToken ? ERROR_INVALID_HANDLE : ERROR_NOT_SUPPORTED);
+            x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, args[1] != ProcessHeapToken ? ERROR_INVALID_HANDLE : ERROR_NOT_SUPPORTED);
         }
         else if (name == L"HeapAlloc")
             r.eax = session.heap.Allocate(cpu, args[1], args[3], !!(flags & HEAP_ZERO_MEMORY), commit);
@@ -470,7 +619,7 @@ int x86_trap_dispatch(x86_context* cpu)
     }
     else if (name == L"ExitProcess") { r.eax = args[1]; cpu->running = 0; }
     else if (name == L"GetCurrentProcessId") r.eax = BridgeGetCurrentProcessId();
-    else if (name == L"GetCurrentThreadId") r.eax = BridgeGetCurrentThreadId();
+    else if (name == L"GetCurrentThreadId") r.eax = session.current?x86_mem_read32(cpu,r.fs_base+0x24):BridgeGetCurrentThreadId();
     else if (name == L"GetCurrentProcess") r.eax = 0xffffffffu;
     else if (name == L"GetCurrentThread") r.eax = 0xfffffffeu;
     else if (name == L"GetTickCount") r.eax = BridgeGetTickCount();
@@ -480,22 +629,22 @@ int x86_trap_dispatch(x86_context* cpu)
         r.eax = static_cast<DWORD>(ticks);
         r.edx = static_cast<DWORD>(ticks >> 32);
     }
-    else if (name == L"GetLastError") r.eax = x86_mem_read32(cpu, Teb + 0x34);
-    else if (name == L"SetLastError") x86_mem_write32(cpu, Teb + 0x34, args[1]);
+    else if (name == L"GetLastError") r.eax = x86_mem_read32(cpu, cpu->regs.fs_base + 0x34);
+    else if (name == L"SetLastError") x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, args[1]);
     else if (name == L"GetModuleHandleA" || name == L"GetModuleHandleW" ||
              name == L"LoadLibraryA" || name == L"LoadLibraryW" ||
              name == L"LoadLibraryExA" || name == L"LoadLibraryExW")
     {
         std::wstring library;
         r.eax = 0;
-        if (args[2] || args[3]) x86_mem_write32(cpu, Teb + 0x34, ERROR_NOT_SUPPORTED);
+        if (args[2] || args[3]) x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_NOT_SUPPORTED);
         else if (!args[1] && name.front() == L'G') r.eax = cpu->image_va;
         else if (!args[1] || !ReadName(cpu, args[1], name.back() == L'W', library))
-            x86_mem_write32(cpu, Teb + 0x34, ERROR_INVALID_PARAMETER);
+            x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_INVALID_PARAMETER);
         else if (!(r.eax = SystemModule(library)) && !(r.eax = session.modules.Handle(library)))
         {
             if (name.front() == L'L') r.eax = session.resolve(library, 0, 0, true);
-            else x86_mem_write32(cpu, Teb + 0x34, ERROR_MOD_NOT_FOUND);
+            else x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_MOD_NOT_FOUND);
         }
     }
     else if (name == L"FreeLibrary")
@@ -503,8 +652,10 @@ int x86_trap_dispatch(x86_context* cpu)
         // Built-in modules stay resident for the entire process.
         r.eax = args[1] == Kernel32Token || args[1] == KernelBaseToken ||
             args[1] == UserToken || args[1] == GdiToken ||
+            args[1] == AdvapiToken || args[1] == OleToken ||
+            args[1] == ShellToken || args[1] == ControlsToken ||
             args[1] == MsvcrtToken || args[1] == UcrtToken || session.modules.Contains(args[1]);
-        if (!r.eax) x86_mem_write32(cpu, Teb + 0x34, ERROR_INVALID_HANDLE);
+        if (!r.eax) x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_INVALID_HANDLE);
     }
     else if (name == L"GetProcAddress")
     {
@@ -513,7 +664,7 @@ int x86_trap_dispatch(x86_context* cpu)
         r.eax = 0;
         if (!ordinal && !ReadName(cpu, args[2], false, proc))
         {
-            x86_mem_write32(cpu, Teb + 0x34, ERROR_NOACCESS);
+            x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_NOACCESS);
             return 1;
         }
         if (args[1] == cpu->image_va)
@@ -530,12 +681,12 @@ int x86_trap_dispatch(x86_context* cpu)
         else if (session.modules.Contains(args[1]))
             r.eax = session.resolve(proc, args[1], ordinal ? args[2] : MAXDWORD, false);
         else if (!ordinal) r.eax = Gate(args[1], proc);
-        if (!r.eax) x86_mem_write32(cpu, Teb + 0x34, ERROR_PROC_NOT_FOUND);
+        if (!r.eax) x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_PROC_NOT_FOUND);
     }
     else if (name == L"TlsAlloc")
     {
         r.eax = session.slots.Allocate(cpu);
-        if (r.eax == TLS_OUT_OF_INDEXES) x86_mem_write32(cpu, Teb + 0x34, ERROR_NO_MORE_ITEMS);
+        if (r.eax == TLS_OUT_OF_INDEXES) x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_NO_MORE_ITEMS);
     }
     else if (name == L"TlsGetValue" || name == L"TlsSetValue" || name == L"TlsFree")
     {
@@ -543,12 +694,12 @@ int x86_trap_dispatch(x86_context* cpu)
         if (!session.slots.Valid(slot))
         {
             r.eax = 0;
-            x86_mem_write32(cpu, Teb + 0x34, ERROR_INVALID_PARAMETER);
+            x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_INVALID_PARAMETER);
         }
         else if (name == L"TlsGetValue")
         {
             r.eax = x86_mem_read32(cpu, session.slots.Address(cpu, slot));
-            x86_mem_write32(cpu, Teb + 0x34, ERROR_SUCCESS);
+            x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, ERROR_SUCCESS);
         }
         else
         {
@@ -565,7 +716,7 @@ int x86_trap_dispatch(x86_context* cpu)
     {
         const bool wideInput = name == L"WideCharToMultiByte";
         const DWORD sourceWidth = wideInput ? 2 : 1, destWidth = wideInput ? 1 : 2;
-        auto fail = [&](DWORD code) { r.eax = 0; x86_mem_write32(cpu, Teb + 0x34, code); return 1; };
+        auto fail = [&](DWORD code) { r.eax = 0; x86_mem_write32(cpu, cpu->regs.fs_base + 0x34, code); return 1; };
         if (!args[4] || (args[4] > INT_MAX && args[4] != MAXDWORD) || args[6] > INT_MAX)
             return fail(ERROR_INVALID_PARAMETER);
         DWORD count = args[4];
@@ -601,16 +752,31 @@ int x86_trap_dispatch(x86_context* cpu)
     else if (name == L"GetOEMCP") r.eax = BridgeGetOEMCP();
     else if (name == L"GetConsoleCP") r.eax = BridgeGetConsoleCP();
     else if (name == L"GetConsoleOutputCP") r.eax = BridgeGetConsoleOutputCP();
+    else if (name == L"Sleep" && session.current)
+    {
+        session.current->wake=args[1]==INFINITE?UINT64_MAX:BridgeGetTickCount64()+args[1];
+        session.yield=true;
+    }
     else if (name == L"Sleep")
     {
         DWORD left = args[1];
         do {
             const DWORD slice = (std::min<DWORD>)(left, 25);
+            if(!session.workers.empty()) session.PumpWorkers();
             BridgeSleep(slice);
             if (args[1] != INFINITE) left -= slice;
         } while (left && !session.cancelled.load());
     }
-    else r.eax = FileCall(cpu, session.files, name, args, Teb + 0x34);
+    else
+    {
+        const DWORD errorCell = cpu->regs.fs_base + 0x34;
+        r.eax = FileCall(cpu, session.files, name, args, errorCell);
+        const bool failed = ((name == L"CreateFileW" || name == L"CreateFileA") && r.eax == MAXDWORD) ||
+            ((name == L"GetTempPathW" || name == L"WriteFile") && r.eax == 0);
+        if (failed)
+            RuntimeDiagnostics::Record(L"PE32: " + std::wstring(name) +
+                L" failed, Win32 error " + std::to_wstring(x86_mem_read32(cpu, errorCell)));
+    }
     return 1;
 }
 
@@ -708,6 +874,19 @@ bool Win32Bridge::Bridge::RunX86(const MappedPeImage& image, const PeImageInfo& 
     extraTls.reserve(256);
     const auto& extra = runtime.InitializationOrder();
     bool loading = false;
+    if(tls.index) session.threadTemplates.push_back(tls);
+    for(auto& t:dllTls) if(t.index) session.threadTemplates.push_back(t);
+    session.notifyWorker=[&](Session::Worker&,bool attach){
+        const DWORD reason=attach?DLL_THREAD_ATTACH:DLL_THREAD_DETACH;
+        const size_t count=active.size();
+        if(!attach && !I386::Notify(c,tls,reason,cancelled)) return false;
+        for(size_t i=0;i<count;++i)
+        {
+            const auto dll=active[attach?i:count-1-i];
+            if(!notifyDll(*dll.dll,*dll.data,reason,0)) return false;
+        }
+        return !attach || I386::Notify(c,tls,reason,cancelled);
+    };
     session.resolve = [&](const std::wstring& text, DWORD base, DWORD ordinal, bool load) -> DWORD {
         // The linker's delay helper calls LoadLibrary and GetProcAddress here.
         // Do not recursively map another graph during an in-flight attach.
@@ -721,7 +900,7 @@ bool Win32Bridge::Bridge::RunX86(const MappedPeImage& image, const PeImageInfo& 
                         item.forwarder.empty() && item.rva && item.rva < dll->image.bytes.size())
                         return base + item.rva;
             }
-            x86_mem_write32(c, Teb + 0x34, ERROR_BUSY);
+            x86_mem_write32(c, c->regs.fs_base + 0x34, ERROR_BUSY);
             return 0;
         }
         loading = true;
@@ -775,7 +954,7 @@ bool Win32Bridge::Bridge::RunX86(const MappedPeImage& image, const PeImageInfo& 
             while (slot > firstSlot) x86_mem_write32(c, TlsVector + 4 * --slot, 0);
             extraTls.resize(checkpoint);
             runtime.Rollback(checkpoint);
-            x86_mem_write32(c, Teb + 0x34, status);
+            x86_mem_write32(c, c->regs.fs_base + 0x34, status);
             if (load) RuntimeDiagnostics::Record(L"PE32: LoadLibrary failed for " + text + L". " + runtime.Error());
         }
         else if (extra.size() > checkpoint)
@@ -799,7 +978,17 @@ bool Win32Bridge::Bridge::RunX86(const MappedPeImage& image, const PeImageInfo& 
         }
     }
     const bool attached = rejected.empty() && c->running && I386::Notify(c, tls, DLL_PROCESS_ATTACH, cancelled) && c->running;
-    if (attached) I386::Execute(c, cancelled);
+    if (attached)
+    {
+        unsigned quantum=0;
+        while(c->running && c->execution==X86_EXEC_OK && c->regs.eip!=c->seh_sentinel && !cancelled.load())
+        {
+            const int step=x86_jit_step(c);
+            if(step<0 || (!step && x86_step(c)<0))
+            { if(c->execution==X86_EXEC_OK)c->execution=X86_EXEC_BAD_INSTRUCTION;break; }
+            if(++quantum==256){quantum=0;if(!session.workers.empty())session.PumpWorkers();}
+        }
+    }
     const DWORD result = c->regs.eax;
     if (!cancelled.load() && c->execution == X86_EXEC_OK)
     {

@@ -68,7 +68,7 @@ namespace factoryos_10x_shell.Services.Managers
                         AppName = entry.DisplayInfo.DisplayName,
                         IconSource = bitmapImage,
                         NotificationId = notif.Id,
-                        NotificationTime = DateTime.Now.ToString("t"),
+                        NotificationTime = DateTime.Now.ToString("t", ShellText.FormattingCulture),
                         NotificationMainContent = mainContent,
                         NotificationSecondaryContent = secondaryContent
                     });

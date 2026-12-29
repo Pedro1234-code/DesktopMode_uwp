@@ -13,6 +13,7 @@
     <ClInclude Include="Bridge\X86\GuestX86Imports.h"><Filter>Bridge\X86</Filter></ClInclude>
     <ClInclude Include="Bridge\X86\Tiramisu\x86_cpu.h"><Filter>Bridge\X86</Filter></ClInclude>
     <ClCompile Include="Bridge\X86\GuestX86.cpp"><Filter>Bridge\X86</Filter></ClCompile>
+    <ClCompile Include="Bridge\X86\GuestX86Desktop.cpp"><Filter>Bridge\X86</Filter></ClCompile>
     <ClCompile Include="Bridge\X86\Tiramisu\x86_exec.cpp"><Filter>Bridge\X86</Filter></ClCompile>
     <ClCompile Include="Bridge\X86\Tiramisu\x86_jit.cpp"><Filter>Bridge\X86</Filter></ClCompile>
     <None Include="Bridge\X86\Tiramisu\LICENSE"><Filter>Bridge\X86</Filter></None>

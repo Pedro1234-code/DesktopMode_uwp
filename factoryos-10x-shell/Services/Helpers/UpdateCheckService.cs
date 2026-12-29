@@ -104,7 +104,7 @@ namespace factoryos_10x_shell.Services.Helpers
         {
             var dialog = new ContentDialog
             {
-                Title = "Update available",
+                Title = ShellText.Get("Update available."),
                 Content = new StackPanel
                 {
                     Spacing = 16,
@@ -112,10 +112,10 @@ namespace factoryos_10x_shell.Services.Helpers
                     {
                         QrCodeImage.Create(
                             "https://github.com/Pedro1234-code/DesktopMode_uwp/releases/latest",
-                            "Desktop Mode latest release"),
+                            ShellText.Get("Download update")),
                         new TextBlock
                         {
-                            Text = "Scan this QR from your phone or PC or open Desktop Mode releases page on your browser to download the update",
+                            Text = ShellText.Get("Scan the QR code or open the Desktop Mode releases page in your browser to download the update."),
                             TextWrapping = Windows.UI.Xaml.TextWrapping.Wrap,
                             MaxWidth = 360
                         }

@@ -689,12 +689,80 @@ LONG WINAPI GuestNtRemoveIoCompletionEx(HANDLE port, GuestIoCompletionEntry* out
 
 void NativeIoResult(GuestIoStatus* output,LONG status,ULONG_PTR information=0){if(output){GuestIoStatus result{status,information};CopyConsoleBytes(output,&result,sizeof(result));}}
 ULONG WINAPI GuestEventRegister(const GUID* id,void*,void*,ULONGLONG* handle){
-    if(!id||!handle)return ERROR_INVALID_PARAMETER;*handle=0;GUID copy{};if(!CopyConsoleBytes(&copy,id,sizeof(copy)))return ERROR_NOACCESS;
-    auto kernel=CurrentGuestKernelContext();return kernel?kernel->RegisterTraceProvider(copy,handle):ERROR_INVALID_HANDLE;
+    if(!id||!handle)return ERROR_INVALID_PARAMETER;
+    GUID copy{};
+    if(!CopyConsoleBytes(&copy,id,sizeof(copy)))return ERROR_NOACCESS;
+    auto kernel=CurrentGuestKernelContext();
+    if (!kernel) return ERROR_INVALID_HANDLE;
+    ULONGLONG token = 0;
+    const ULONG status = kernel->RegisterTraceProvider(copy, &token);
+    if (!CopyConsoleBytes(handle, &token, sizeof(token)))
+    {
+        if (!status) kernel->UnregisterTraceProvider(token);
+        return ERROR_NOACCESS;
+    }
+    return status;
 }
 ULONG WINAPI GuestEventUnregister(ULONGLONG handle){auto kernel=CurrentGuestKernelContext();return kernel?kernel->UnregisterTraceProvider(handle):ERROR_INVALID_HANDLE;}
 ULONG WINAPI GuestEventWriteTransfer(ULONGLONG handle,const void* descriptor,const GUID*,const GUID*,ULONG count,const void* data){
     if(!descriptor||(count&&!data))return ERROR_INVALID_PARAMETER;auto kernel=CurrentGuestKernelContext();return kernel?kernel->WriteTraceEvent(handle):ERROR_INVALID_HANDLE;
+}
+// Guest providers have no active trace controller. Never forward guest
+// callbacks, logger handles or event payloads to a host tracing session.
+struct GuestTraceGuid { const GUID* id; HANDLE registration; };
+ULONG WINAPI GuestRegisterTrace(void* callback, void* context, const GUID* id, ULONG count,
+    GuestTraceGuid* entries, const void*, const void*, ULONGLONG* output)
+{
+    if (!callback || !output || (count && !entries)) return ERROR_INVALID_PARAMETER;
+    ULONGLONG token = 0;
+    ULONG status = GuestEventRegister(id, callback, context, &token);
+    if (status) return status;
+    static std::atomic<ULONGLONG> nextClass{0x723000000000ull};
+    for (ULONG i = 0; i < count; ++i)
+    {
+        const auto value = nextClass.fetch_add(1);
+        if (!CopyConsoleBytes(&entries[i].registration, &value, sizeof(value)))
+        { status = ERROR_NOACCESS; break; }
+    }
+    if (!status && !CopyConsoleBytes(output, &token, sizeof(token))) status = ERROR_NOACCESS;
+    if (status) GuestEventUnregister(token);
+    return status;
+}
+ULONGLONG WINAPI GuestTraceLogger(void*) { SetGuestLastError(ERROR_INVALID_HANDLE); return ~0ULL; }
+ULONG WINAPI GuestTraceFlags(ULONGLONG) { SetGuestLastError(ERROR_INVALID_HANDLE); return 0; }
+BYTE WINAPI GuestTraceLevel(ULONGLONG) { SetGuestLastError(ERROR_INVALID_HANDLE); return 0; }
+ULONG __cdecl GuestTraceMessage(ULONGLONG, ULONG, const GUID*, USHORT, ...) { return ERROR_INVALID_HANDLE; }
+ULONG WINAPI GuestTraceMessageVa(ULONGLONG, ULONG, const GUID*, USHORT, va_list) { return ERROR_INVALID_HANDLE; }
+BOOLEAN WINAPI GuestEventEnabled(ULONGLONG, const void*) { return FALSE; }
+BOOLEAN WINAPI GuestProviderEnabled(ULONGLONG, BYTE, ULONGLONG) { return FALSE; }
+ULONG WINAPI GuestEventWrite(ULONGLONG h, const void* desc, ULONG count, const void* data)
+{
+    return GuestEventWriteTransfer(h, desc, nullptr, nullptr, count, data);
+}
+ULONG WINAPI GuestEventString(ULONGLONG h, BYTE, ULONGLONG, LPCWSTR message)
+{
+    return GuestEventWrite(h, message, 0, nullptr);
+}
+ULONG WINAPI GuestEventWriteEx(ULONGLONG h, const void* desc, ULONGLONG, ULONG,
+    const GUID* activity, const GUID* related, ULONG count, const void* data)
+{
+    return GuestEventWriteTransfer(h, desc, activity, related, count, data);
+}
+ULONG WINAPI GuestEventActivity(ULONG control, GUID* value)
+{
+    if (!value || control < 1 || control > 5) return ERROR_INVALID_PARAMETER;
+    GUID next{};
+    if ((control == 2 || control == 4) && !CopyConsoleBytes(&next, value, sizeof(next)))
+        return ERROR_NOACCESS;
+    if (control == 3 || control == 5)
+    {
+        const HRESULT hr = ::CoCreateGuid(&next);
+        if (FAILED(hr)) return HRESULT_CODE(hr);
+    }
+    const GUID result = control == 3 ? next : g_guestActivity;
+    if (control != 2 && !CopyConsoleBytes(value, &result, sizeof(result))) return ERROR_NOACCESS;
+    if (control == 2 || control == 4 || control == 5) g_guestActivity = next;
+    return ERROR_SUCCESS;
 }
 ULONG WINAPI GuestEventSetInformation(ULONGLONG handle,ULONG kind,void* information,ULONG length){
     if(length>65535||(!information&&length))return ERROR_INVALID_PARAMETER;std::vector<BYTE> copy(length);
@@ -1552,6 +1620,63 @@ LONG WINAPI GuestLdrDisableThreadCalloutsForDll(HMODULE module)
 }
 
 struct GuestAnsiString { USHORT length, maximumLength; const char* buffer; };
+
+// NT counted strings use byte counts even for UTF-16. See ReactOS
+// sdk/lib/rtl/unicode.c for exact-fit and empty-source behavior.
+template<class String, class Char>
+LONG NTAPI GuestInitCountedEx(String* out, const Char* source)
+{
+    if (!out) return NtInvalidParameter;
+    if (!source) { *out = {}; return 0; }
+    const size_t count = std::char_traits<Char>::length(source);
+    if (count >= 65535 / sizeof(Char)) return static_cast<LONG>(0xc0000106u);
+    *out = {static_cast<USHORT>(count * sizeof(Char)),
+        static_cast<USHORT>((count + 1) * sizeof(Char)), const_cast<Char*>(source)};
+    return 0;
+}
+
+void NTAPI GuestInitAnsi(GuestAnsiString* out, const char* source)
+{
+    if (out && GuestInitCountedEx(out, source) != 0) *out = {65534, 65535, source};
+}
+
+template<class String>
+LONG WriteGuestCounted(String* out, const void* source, size_t bytes, bool append)
+{
+    if (!out) return NtInvalidParameter;
+    if (append && !bytes) return 0;
+    const size_t start = append ? out->length : 0;
+    if (append && (start > out->maximumLength || bytes > out->maximumLength - start))
+        return NtBufferTooSmall;
+    if (!append && bytes > out->maximumLength) bytes = out->maximumLength;
+    auto dest = static_cast<BYTE*>(const_cast<void*>(static_cast<const void*>(out->buffer)));
+    if (bytes && (!dest || !source)) return NtInvalidParameter;
+    if (bytes) memmove(dest + start, source, bytes);
+    out->length = static_cast<USHORT>(start + bytes);
+    if (sizeof(*out->buffer) == 2 && dest && out->maximumLength - out->length >= 2)
+        memset(dest + out->length, 0, 2);
+    return 0;
+}
+
+template<class String>
+void NTAPI GuestCopyCounted(String* out, const String* source)
+{
+    if (!source) { if (out) out->length = 0; return; }
+    WriteGuestCounted(out, source->buffer, source->length, false);
+}
+
+template<class String>
+LONG NTAPI GuestAppendCounted(String* out, const String* source)
+{
+    return source ? WriteGuestCounted(out, source->buffer, source->length, true) : NtInvalidParameter;
+}
+
+template<class String, class Char>
+LONG NTAPI GuestAppendTerminated(String* out, const Char* source)
+{
+    return source ? WriteGuestCounted(out, source,
+        std::char_traits<Char>::length(source) * sizeof(Char), true) : 0;
+}
 static_assert(sizeof(GuestAnsiString) == 16, "ANSI_STRING x64 ABI");
 
 LONG WINAPI GuestLdrGetProcedureAddress(HMODULE module, const GuestAnsiString* name,
@@ -2372,6 +2497,130 @@ ULONG WINAPI GuestRtlNtStatusToDosError(LONG status){
     case 0xc0000120u:return ERROR_OPERATION_ABORTED;case 0xc0000225u:return ERROR_NOT_FOUND;
     default:return ERROR_MR_MID_NOT_FOUND;}
 }
+// Counted conversions include the terminator in the allocation, never in Length.
+// Embedded NULs are payload. Use the guest code page rather than the host ACP.
+constexpr LONG NtStringOverflow = static_cast<LONG>(0x80000005u);
+constexpr LONG NtStringNoMemory = static_cast<LONG>(0xc0000017u);
+constexpr LONG NtStringTooLong = static_cast<LONG>(0xc00000f0u);
+
+ULONG NTAPI GuestAnsiToUnicodeSize(const GuestAnsiString* input)
+{
+    if (!input || (input->length && !input->buffer)) return 0;
+    if (!input->length) return sizeof(wchar_t);
+    const int n = ::MultiByteToWideChar(GuestAnsiCodePage, 0, input->buffer, input->length, nullptr, 0);
+    return n ? static_cast<ULONG>((n + 1) * sizeof(wchar_t)) : 0;
+}
+
+ULONG NTAPI GuestUnicodeToAnsiSize(const GuestUnicodeString* input)
+{
+    if (!input || (input->length & 1) || (input->length && !input->buffer)) return 0;
+    if (!input->length) return 1;
+    const int n = ::WideCharToMultiByte(GuestAnsiCodePage, 0, input->buffer, input->length / 2,
+        nullptr, 0, nullptr, nullptr);
+    return n ? n + 1 : 0;
+}
+
+LONG NTAPI GuestAnsiToUnicode(GuestUnicodeString* out, const GuestAnsiString* input, BOOLEAN allocate)
+{
+    const PreserveNativeLastError preserve;
+    const ULONG size = GuestAnsiToUnicodeSize(input);
+    if (!out || !size) return NtInvalidParameter;
+    if (size > 65535) return NtStringTooLong;
+    out->length = static_cast<USHORT>(size - 2);
+    if (allocate)
+    {
+        out->maximumLength = static_cast<USHORT>(size);
+        out->buffer = static_cast<wchar_t*>(BridgeHeapAlloc(BridgeGetProcessHeap(), 0, size));
+        if (!out->buffer) return NtStringNoMemory;
+    }
+    if (size > out->maximumLength) return NtStringOverflow;
+    if (!out->buffer) return NtInvalidParameter;
+    if (input->length && !::MultiByteToWideChar(GuestAnsiCodePage, 0, input->buffer,
+        input->length, out->buffer, out->length / 2))
+    {
+        if (allocate) { BridgeHeapFree(BridgeGetProcessHeap(), 0, out->buffer); *out = {}; }
+        return NtInvalidParameter;
+    }
+    out->buffer[out->length / 2] = 0;
+    return 0;
+}
+
+void NTAPI GuestFreeAnsi(GuestAnsiString* text)
+{
+    const PreserveNativeLastError preserve;
+    if (!text) return;
+    if (text->buffer) BridgeHeapFree(BridgeGetProcessHeap(), 0, const_cast<char*>(text->buffer));
+    *text = {};
+}
+
+LONG NTAPI GuestUnicodeToAnsi(GuestAnsiString* out, const GuestUnicodeString* input, BOOLEAN allocate)
+{
+    const PreserveNativeLastError preserve;
+    const ULONG size = GuestUnicodeToAnsiSize(input);
+    if (!out || !size) return NtInvalidParameter;
+    if (size > 65535) return NtStringTooLong;
+    out->length = static_cast<USHORT>(size - 1);
+    if (allocate)
+    {
+        out->maximumLength = static_cast<USHORT>(size);
+        out->buffer = static_cast<char*>(BridgeHeapAlloc(BridgeGetProcessHeap(), 0, size));
+        if (!out->buffer) return NtStringNoMemory;
+    }
+    if (!out->maximumLength) return NtStringOverflow;
+    auto buffer = const_cast<char*>(out->buffer);
+    if (!buffer) return NtInvalidParameter;
+    int units = input->length / 2;
+    if (size > out->maximumLength)
+    {
+        // Find the longest complete prefix that still leaves room for NUL.
+        int low = 0, high = units;
+        while (low < high)
+        {
+            const int mid = (low + high + 1) / 2;
+            const int bytes = ::WideCharToMultiByte(GuestAnsiCodePage, 0, input->buffer, mid,
+                nullptr, 0, nullptr, nullptr);
+            if (bytes && bytes < out->maximumLength) low = mid;
+            else high = mid - 1;
+        }
+        units = low;
+        if (units && IS_HIGH_SURROGATE(input->buffer[units - 1]) &&
+            units < input->length / 2 && IS_LOW_SURROGATE(input->buffer[units])) --units;
+    }
+    const int n = units ? ::WideCharToMultiByte(GuestAnsiCodePage, 0, input->buffer,
+        units, buffer, out->maximumLength - 1, nullptr, nullptr) : 0;
+    if (units && !n)
+    {
+        if (allocate) GuestFreeAnsi(out);
+        return NtInvalidParameter;
+    }
+    buffer[n] = 0;
+    out->length = static_cast<USHORT>(n);
+    return size > out->maximumLength ? NtStringOverflow : 0;
+}
+
+LONG NTAPI GuestDuplicateUnicode(ULONG flags, const GuestUnicodeString* input, GuestUnicodeString* out)
+{
+    const PreserveNativeLastError preserve;
+    if (!input || !out || flags == 2 || flags > 3 || (input->length & 1) ||
+        input->length > input->maximumLength || (input->maximumLength && !input->buffer))
+        return NtInvalidParameter;
+    if (!input->length && flags != 3) { *out = {}; return 0; }
+    const ULONG size = input->length + ((flags & 1) ? 2u : 0u);
+    if (size > 65535) return NtStringTooLong;
+    auto copy = static_cast<wchar_t*>(BridgeHeapAlloc(BridgeGetProcessHeap(), 0, size));
+    if (!copy) return NtStringNoMemory;
+    if (input->length) memcpy(copy, input->buffer, input->length);
+    if (flags & 1) copy[input->length / 2] = 0;
+    *out = {input->length, static_cast<USHORT>(size), copy};
+    return 0;
+}
+
+BOOLEAN NTAPI GuestCreateUnicode(GuestUnicodeString* out, const wchar_t* source)
+{
+    GuestUnicodeString input{};
+    return source && !GuestInitCountedEx(&input, source) && !GuestDuplicateUnicode(3, &input, out);
+}
+
 BOOLEAN WINAPI GuestRtlCreateUnicodeStringFromAsciiz(GuestUnicodeString* output,const char* text){
     if(!output||!text)return FALSE;*output={};const int length=BridgeMultiByteToWideChar(CP_ACP,0,text,-1,nullptr,0);
     if(length<=0||length>32767)return FALSE;
@@ -2379,7 +2628,13 @@ BOOLEAN WINAPI GuestRtlCreateUnicodeStringFromAsciiz(GuestUnicodeString* output,
     if(!BridgeMultiByteToWideChar(CP_ACP,0,text,-1,buffer,length)){BridgeHeapFree(BridgeGetProcessHeap(),0,buffer);return FALSE;}
     *output={static_cast<USHORT>((length-1)*2),static_cast<USHORT>(length*2),buffer};return TRUE;
 }
-void WINAPI GuestRtlFreeUnicodeString(GuestUnicodeString* text){if(text){if(text->buffer)BridgeHeapFree(BridgeGetProcessHeap(),0,text->buffer);*text={};}}
+void WINAPI GuestRtlFreeUnicodeString(GuestUnicodeString* text)
+{
+    const PreserveNativeLastError preserve;
+    if (!text) return;
+    if (text->buffer) BridgeHeapFree(BridgeGetProcessHeap(), 0, text->buffer);
+    *text = {};
+}
 LONG CaptureNativeDosPath(const wchar_t* input, std::wstring& path, bool allowEmpty = false)
 {
     if (!input) return NtInvalidParameter;
@@ -3048,7 +3303,7 @@ LONG NTAPI GuestNtQueryDirectoryFile(HANDLE handle, HANDLE event, GuestNativeIoA
     const ULONG nameOffset = DirectoryNameOffset(kind);
     if (!nameOffset) return NtInvalidInfoClass;
     const ULONG alignment = kind == GuestDirectoryInfoClass::Names ? 4 : 8;
-    const ULONG minimum = (nameOffset + sizeof(wchar_t) + alignment - 1) & ~(alignment - 1);
+    const ULONG minimum = (nameOffset + static_cast<ULONG>(sizeof(wchar_t)) + alignment - 1) & ~(alignment - 1);
     if (length < minimum) return NtLengthMismatch;
     const auto storage = CurrentGuestStorageContext();
     const auto kernel = CurrentGuestKernelContext();
@@ -4083,6 +4338,20 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
     if(symbol.importedByOrdinal)return result;
     if(_wcsicmp(symbol.library.c_str(),L"advapi32.dll")==0) {
         if(symbol.name==L"EventRegister")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestEventRegister);
+        else if(symbol.name==L"RegisterTraceGuidsW")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestRegisterTrace);
+        else if(symbol.name==L"RegisterTraceGuidsA")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestRegisterTrace);
+        else if(symbol.name==L"UnregisterTraceGuids")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestEventUnregister);
+        else if(symbol.name==L"GetTraceLoggerHandle")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestTraceLogger);
+        else if(symbol.name==L"GetTraceEnableLevel")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestTraceLevel);
+        else if(symbol.name==L"GetTraceEnableFlags")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestTraceFlags);
+        else if(symbol.name==L"TraceMessage")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestTraceMessage);
+        else if(symbol.name==L"TraceMessageVa")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestTraceMessageVa);
+        else if(symbol.name==L"EventActivityIdControl")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestEventActivity);
+        else if(symbol.name==L"EventEnabled")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestEventEnabled);
+        else if(symbol.name==L"EventProviderEnabled")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestProviderEnabled);
+        else if(symbol.name==L"EventWrite")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestEventWrite);
+        else if(symbol.name==L"EventWriteString")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestEventString);
+        else if(symbol.name==L"EventWriteEx")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestEventWriteEx);
         else if(symbol.name==L"EventUnregister")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestEventUnregister);
         else if(symbol.name==L"EventWriteTransfer")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestEventWriteTransfer);
         else if(symbol.name==L"EventSetInformation")result.targetAddress=reinterpret_cast<ULONGLONG>(&GuestEventSetInformation);
@@ -4094,6 +4363,24 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
     if(_wcsicmp(symbol.library.c_str(),L"ntdll.dll"))return result;
     static const struct { const wchar_t* name; ULONGLONG address; } exports[] = {
 #define NATIVE_EXPORT(exportName,function) {L##exportName, reinterpret_cast<ULONGLONG>(&function)},
+    NATIVE_EXPORT("EtwRegisterTraceGuidsW",GuestRegisterTrace)
+    NATIVE_EXPORT("EtwRegisterTraceGuidsA",GuestRegisterTrace)
+    NATIVE_EXPORT("EtwUnregisterTraceGuids",GuestEventUnregister)
+    NATIVE_EXPORT("EtwGetTraceLoggerHandle",GuestTraceLogger)
+    NATIVE_EXPORT("EtwGetTraceEnableLevel",GuestTraceLevel)
+    NATIVE_EXPORT("EtwGetTraceEnableFlags",GuestTraceFlags)
+    NATIVE_EXPORT("EtwTraceMessage",GuestTraceMessage)
+    NATIVE_EXPORT("EtwTraceMessageVa",GuestTraceMessageVa)
+    NATIVE_EXPORT("EtwEventActivityIdControl",GuestEventActivity)
+    NATIVE_EXPORT("EtwEventEnabled",GuestEventEnabled)
+    NATIVE_EXPORT("EtwEventProviderEnabled",GuestProviderEnabled)
+    NATIVE_EXPORT("EtwEventWrite",GuestEventWrite)
+    NATIVE_EXPORT("EtwEventWriteString",GuestEventString)
+    NATIVE_EXPORT("EtwEventWriteEx",GuestEventWriteEx)
+    NATIVE_EXPORT("EtwEventRegister",GuestEventRegister)
+    NATIVE_EXPORT("EtwEventUnregister",GuestEventUnregister)
+    NATIVE_EXPORT("EtwEventWriteTransfer",GuestEventWriteTransfer)
+    NATIVE_EXPORT("EtwEventSetInformation",GuestEventSetInformation)
     NATIVE_EXPORT("RtlDetermineDosPathNameType_U",GuestRtlDetermineDosPathNameTypeU)
     NATIVE_EXPORT("RtlGetFullPathName_U",GuestRtlGetFullPathNameU)
     NATIVE_EXPORT("RtlGetFullPathName_UEx",GuestRtlGetFullPathNameUEx)
@@ -4248,6 +4535,17 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
     NATIVE_EXPORT("RtlWakeAllConditionVariable",BridgeWakeAllConditionVariable)
     NATIVE_EXPORT("RtlSleepConditionVariableCS",GuestRtlSleepConditionVariableCS)
     NATIVE_EXPORT("RtlSleepConditionVariableSRW",GuestRtlSleepConditionVariableSRW)
+    NATIVE_EXPORT("RtlGetVersion",GuestRtlGetVersion)
+    NATIVE_EXPORT("RtlGetNtVersionNumbers",GuestRtlGetNtVersionNumbers)
+    NATIVE_EXPORT("RtlVerifyVersionInfo",GuestRtlVerifyVersionInfo)
+    NATIVE_EXPORT("VerSetConditionMask",GuestVerSetConditionMask)
+    NATIVE_EXPORT("RtlInitializeSListHead",BridgeInitializeSListHead)
+    NATIVE_EXPORT("RtlInterlockedFlushSList",BridgeInterlockedFlushSList)
+    NATIVE_EXPORT("RtlInterlockedPopEntrySList",InterlockedPopEntrySList)
+    NATIVE_EXPORT("RtlInterlockedPushEntrySList",InterlockedPushEntrySList)
+    NATIVE_EXPORT("RtlInterlockedPushListSList",InterlockedPushListSListEx)
+    NATIVE_EXPORT("RtlInterlockedPushListSListEx",InterlockedPushListSListEx)
+    NATIVE_EXPORT("RtlQueryDepthSList",QueryDepthSList)
     NATIVE_EXPORT("RtlInitializeCriticalSection",GuestRtlInitializeCriticalSection)
     NATIVE_EXPORT("RtlInitializeCriticalSectionAndSpinCount",GuestRtlInitializeCriticalSectionAndSpinCount)
     NATIVE_EXPORT("RtlInitializeCriticalSectionEx",GuestRtlInitializeCriticalSectionEx)
@@ -4271,6 +4569,25 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
     NATIVE_EXPORT("LdrUnloadDll",GuestLdrUnloadDll)
     NATIVE_EXPORT("LdrDisableThreadCalloutsForDll",GuestLdrDisableThreadCalloutsForDll)
     NATIVE_EXPORT("LdrGetProcedureAddress",GuestLdrGetProcedureAddress)
+    NATIVE_EXPORT("RtlInitString",GuestInitAnsi)
+    NATIVE_EXPORT("RtlInitAnsiString",GuestInitAnsi)
+    NATIVE_EXPORT("RtlInitAnsiStringEx",(GuestInitCountedEx<GuestAnsiString, char>))
+    NATIVE_EXPORT("RtlInitUnicodeStringEx",(GuestInitCountedEx<GuestUnicodeString, wchar_t>))
+    NATIVE_EXPORT("RtlCopyString",GuestCopyCounted<GuestAnsiString>)
+    NATIVE_EXPORT("RtlCopyUnicodeString",GuestCopyCounted<GuestUnicodeString>)
+    NATIVE_EXPORT("RtlAppendStringToString",GuestAppendCounted<GuestAnsiString>)
+    NATIVE_EXPORT("RtlAppendUnicodeStringToString",GuestAppendCounted<GuestUnicodeString>)
+    NATIVE_EXPORT("RtlAppendAsciizToString",(GuestAppendTerminated<GuestAnsiString, char>))
+    NATIVE_EXPORT("RtlAppendUnicodeToString",(GuestAppendTerminated<GuestUnicodeString, wchar_t>))
+    NATIVE_EXPORT("RtlAnsiStringToUnicodeSize",GuestAnsiToUnicodeSize)
+    NATIVE_EXPORT("RtlxAnsiStringToUnicodeSize",GuestAnsiToUnicodeSize)
+    NATIVE_EXPORT("RtlUnicodeStringToAnsiSize",GuestUnicodeToAnsiSize)
+    NATIVE_EXPORT("RtlxUnicodeStringToAnsiSize",GuestUnicodeToAnsiSize)
+    NATIVE_EXPORT("RtlAnsiStringToUnicodeString",GuestAnsiToUnicode)
+    NATIVE_EXPORT("RtlUnicodeStringToAnsiString",GuestUnicodeToAnsi)
+    NATIVE_EXPORT("RtlFreeAnsiString",GuestFreeAnsi)
+    NATIVE_EXPORT("RtlDuplicateUnicodeString",GuestDuplicateUnicode)
+    NATIVE_EXPORT("RtlCreateUnicodeString",GuestCreateUnicode)
     NATIVE_EXPORT("RtlCreateUnicodeStringFromAsciiz",GuestRtlCreateUnicodeStringFromAsciiz)
     NATIVE_EXPORT("RtlFreeUnicodeString",GuestRtlFreeUnicodeString)
     NATIVE_EXPORT("RtlDosPathNameToNtPathName_U",GuestRtlDosPathNameToNtPathName_U)

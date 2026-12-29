@@ -13,6 +13,45 @@
 
 namespace
 {
+    int LegacyExceptions(HWND)
+    {
+        HMODULE crt = LoadLibraryW(L"msvcrt.dll");
+        if (!crt) return __LINE__;
+        struct Release { HMODULE handle; ~Release() { FreeLibrary(handle); } } release{crt};
+        using Default = void* (__cdecl*)(void*);
+        using Message = void* (__cdecl*)(void*, const char* const*);
+        using Borrow = void* (__cdecl*)(void*, const char* const*, int);
+        using Copy = void* (__cdecl*)(void*, const void*);
+        using Destroy = void (__cdecl*)(void*);
+        using What = const char* (__cdecl*)(const void*);
+        auto init = reinterpret_cast<Default>(GetProcAddress(crt, "??0exception@@QEAA@XZ"));
+        auto message = reinterpret_cast<Message>(GetProcAddress(crt, "??0exception@@QEAA@AEBQEBD@Z"));
+        auto borrow = reinterpret_cast<Borrow>(GetProcAddress(crt, "??0exception@@QEAA@AEBQEBDH@Z"));
+        auto copy = reinterpret_cast<Copy>(GetProcAddress(crt, "??0exception@@QEAA@AEBV0@@Z"));
+        auto assign = reinterpret_cast<Copy>(GetProcAddress(crt, "??4exception@@QEAAAEAV0@AEBV0@@Z"));
+        auto destroy = reinterpret_cast<Destroy>(GetProcAddress(crt, "??1exception@@UEAA@XZ"));
+        auto what = reinterpret_cast<What>(GetProcAddress(crt, "?what@exception@@UEBAPEBDXZ"));
+        if (!init || !message || !borrow || !copy || !assign || !destroy || !what) return __LINE__;
+        struct alignas(8) Storage { unsigned char bytes[24]; };
+        Storage a{}, b{}, c{};
+        char text[] = "original";
+        const char* ptr = text;
+        message(&a, &ptr);
+        copy(&b, &a);
+        init(&c);
+        bool ok = what(&c) && assign(&c, &b) == &c && assign(&c, &c) == &c;
+        text[0] = 'X';
+        destroy(&a);
+        ok = ok && !std::strcmp(what(&b), "original");
+        destroy(&b);
+        ok = ok && !std::strcmp(what(&c), "original");
+        destroy(&c);
+        borrow(&a, &ptr, 1);
+        ok = ok && what(&a) == ptr;
+        destroy(&a);
+        return ok ? 0 : __LINE__;
+    }
+
     int Heap(HWND)
     {
         auto block = static_cast<unsigned char*>(std::calloc(64, 1));
@@ -125,6 +164,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     Validation::Log log(L"CrtValidation");
     const Validation::Button choices[] = {{L"Heap and alignment", Heap}, {L"Formatting and scanning", Formatting},
         {L"Binary stdio", Stdio}, {L"C++ exceptions and unwind", Exceptions}, {L"RTTI and dynamic_cast", Rtti},
+        {L"Legacy MSVCRT exception objects", LegacyExceptions},
         {L"Locale and Unicode", Locale}, {L"CRT thread-local state", ThreadState}};
     Validation::Panel(instance, log, choices, ARRAYSIZE(choices)).Show(L"CRT validation");
     return 0;

@@ -98,17 +98,67 @@ namespace factoryos_10x_shell.Services.Helpers
             }
         }
 
-        internal double TaskbarHeightInPixels
+        // Windows 11 has separate preferences so switching skins preserves 10X sizing.
+        internal static readonly int[] TaskbarScaleOptions = { 0, 100, 125, 150, 175, 200, 225, 250, 300, -1 };
+
+        internal int TaskbarScalePercent
         {
             get
             {
-                var size = TaskbarSize;
-                if (!UseWindows11Skin)
-                    return size == TaskbarSizeMode.Small ? 45 : size == TaskbarSizeMode.Big ? 69 : 57;
-
-                double scale = size == TaskbarSizeMode.Small ? 1 : size == TaskbarSizeMode.Big ? 1.5 : 1.25;
-                return 48 * scale;
+                int value = ApplicationData.Current.LocalSettings.Values["Windows11TaskbarScale"] as int? ?? 0;
+                return Array.IndexOf(TaskbarScaleOptions, value) >= 0 ? value : 0;
             }
+            set
+            {
+                if (Array.IndexOf(TaskbarScaleOptions, value) < 0 || value == TaskbarScalePercent) return;
+                ApplicationData.Current.LocalSettings.Values["Windows11TaskbarScale"] = value;
+                RefreshTaskbarMetrics();
+            }
+        }
+
+        internal int CustomTaskbarScale
+        {
+            get => Math.Max(75, Math.Min(300, ApplicationData.Current.LocalSettings.Values["Windows11TaskbarCustomScale"] as int? ?? 125));
+            set
+            {
+                value = Math.Max(75, Math.Min(300, value));
+                if (value == CustomTaskbarScale) return;
+                ApplicationData.Current.LocalSettings.Values["Windows11TaskbarCustomScale"] = value;
+                RefreshTaskbarMetrics();
+            }
+        }
+
+        internal bool CompactTaskbar
+        {
+            get => ApplicationData.Current.LocalSettings.Values["Windows11TaskbarCompact"] as bool? ?? false;
+            set
+            {
+                if (value == CompactTaskbar) return;
+                ApplicationData.Current.LocalSettings.Values["Windows11TaskbarCompact"] = value;
+                RefreshTaskbarMetrics();
+            }
+        }
+
+        internal void RefreshTaskbarMetrics() => TaskbarPreferencesChanged?.Invoke();
+
+        internal double TaskbarPixelsPerUnit =>
+            Windows.Graphics.Display.DisplayInformation.GetForCurrentView().RawPixelsPerViewPixel *
+            (MainPage.CurrentPage?.DesktopScale ?? 1.0);
+
+        internal double TaskbarHeightInPixels => GetTaskbarHeightInPixels(TaskbarPixelsPerUnit);
+
+        internal double GetTaskbarHeightInPixels(double pixelsPerUnit)
+        {
+            if (!UseWindows11Skin)
+            {
+                var size = TaskbarSize;
+                return size == TaskbarSizeMode.Small ? 45 : size == TaskbarSizeMode.Big ? 69 : 57;
+            }
+
+            // Manual percentages target physical pixels regardless of the outer Xbox transform.
+            int percent = TaskbarScalePercent;
+            double scale = percent == 0 ? pixelsPerUnit : (percent < 0 ? CustomTaskbarScale : percent) / 100.0;
+            return Math.Round((CompactTaskbar ? 36 : 48) * scale, MidpointRounding.AwayFromZero);
         }
 
         internal TaskbarSearchMode Windows11TaskbarSearchMode

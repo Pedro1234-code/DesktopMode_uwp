@@ -152,6 +152,7 @@ namespace factoryos_10x_shell.Controls
             AppState.Instance.SetStoreWindowState(true, false);
             AppState.Instance.ActivateStore();
             if (firstOpen && m_workspace != null) PlayPageEntrance();
+            RefreshCollectionPage();
             EnsureCatalogLoaded();
         }
 
@@ -329,6 +330,7 @@ namespace factoryos_10x_shell.Controls
 
         private void StoreWindow_Unloaded(object sender, RoutedEventArgs e)
         {
+            CloseWebApps();
             App.ServiceProvider.GetRequiredService<IWebAppService>().AppsChanged -= StoreWebAppsChanged;
             ClearPreview();
             if (m_workspace != null) m_workspace.SizeChanged -= Workspace_SizeChanged;
@@ -440,7 +442,7 @@ namespace factoryos_10x_shell.Controls
             m_query = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
             m_searchRequest?.Cancel();
             m_results = Array.Empty<StorePreviewProduct>();
-            m_searchMessage = "Searching…";
+            m_searchMessage = ShellText.Get("Searching…");
             RenderPage();
             if (m_query == null) return;
             var request = new CancellationTokenSource();
@@ -450,9 +452,13 @@ namespace factoryos_10x_shell.Controls
                 var results = await StoreCatalog.SearchAsync(m_query, request.Token);
                 if (request.IsCancellationRequested) return;
                 m_results = results;
-                m_searchMessage = results.Length == 0 ? "No results found." : string.Empty;
+                m_searchMessage = results.Length == 0 ? ShellText.Get("No results found.") : string.Empty;
             }
-            catch (Exception error) { if (!request.IsCancellationRequested) m_searchMessage = "Search failed. " + error.Message; }
+            catch (Exception error)
+            {
+                if (!request.IsCancellationRequested)
+                    m_searchMessage = ShellText.Get("Search failed.") + " " + error.Message;
+            }
             finally
             {
                 if (m_searchRequest == request) m_searchRequest = null;
@@ -502,7 +508,7 @@ namespace factoryos_10x_shell.Controls
                 (SelectedSection == "Home" && ranking == "TopFree" ||
                  (SelectedSection == "Apps" || SelectedSection == "Gaming") &&
                  MediaFor(SelectedSection) == media && SelectedRanking == ranking);
-            if (IsCurrentPage()) RenderPage(false, resetScroll: false);
+            if (IsCurrentPage()) RefreshCollectionPage();
             try
             {
                 bool firstPage = collection.NextPage == 1;
@@ -513,6 +519,7 @@ namespace factoryos_10x_shell.Controls
                 if (firstPage && ranking == "TopFree")
                 {
                     collection.Preview = collection.Items.Take(6).ToArray();
+                    ClearPreview();
                     UpdateHighlights();
                 }
             }
@@ -522,7 +529,22 @@ namespace factoryos_10x_shell.Controls
                 ShellDiagnostics.RecordException("Loading a Store collection", error);
             }
             finally { collection.IsLoading = false; }
-            if (IsCurrentPage()) RenderPage(false, resetScroll: false);
+            if (IsCurrentPage()) RefreshCollectionPage();
+        }
+
+        private void RefreshCollectionPage()
+        {
+            if (!IsLoaded || Visibility != Visibility.Visible) return;
+            ClearPreview();
+            try
+            {
+                RenderPage(false, resetScroll: false);
+            }
+            catch (Exception error) when (error is System.Runtime.InteropServices.COMException ||
+                                          error is InvalidOperationException || error is ArgumentException)
+            {
+                ShellDiagnostics.RecordException("Store catalog page refresh", error);
+            }
         }
 
         private void UpdateHighlights()
@@ -724,7 +746,8 @@ namespace factoryos_10x_shell.Controls
             }
             catch (Exception error)
             {
-                if (request == m_detailRequest && m_product == product) GetStatus.Text = "Could not check availability. " + error.Message;
+                if (request == m_detailRequest && m_product == product)
+                    GetStatus.Text = ShellText.Get("Could not check availability.") + " " + error.Message;
             }
         }
 
@@ -772,7 +795,8 @@ namespace factoryos_10x_shell.Controls
                 update = false;
                 installed = InstalledWebApp(startUri) != null;
             }
-            GetButton.Content = installed ? (web ? "Open" : "Installed") : selectedOperation && m_installFailed ? "Try again" : update ? "Update" : "Get";
+            GetButton.Content = ShellText.Get(installed ? (web ? "Open" : "Installed")
+                : selectedOperation && m_installFailed ? "Try again" : update ? "Update" : "Get");
             bool hadActionFocus = GetButton.FocusState != FocusState.Unfocused ||
                 CancelDownloadButton.FocusState != FocusState.Unfocused || GetProgress.FocusState != FocusState.Unfocused;
             GetButton.IsEnabled = package != null && !m_installing && (web ? startUri != null : !installed);
@@ -784,14 +808,14 @@ namespace factoryos_10x_shell.Controls
             CancelDownloadButton.Visibility = installing && m_canCancelDownload ? Visibility.Visible : Visibility.Collapsed;
             GetProgressText.Text = installing ? DownloadStatus.Text : string.Empty;
             if (installing) GetStatus.Text = string.Empty;
-            else if (web && startUri == null) GetStatus.Text = "The Store did not provide a valid AppWebsiteUrl. Reopen this page to retry.";
-            else if (update && !(selectedOperation && m_installFailed)) GetStatus.Text = "Update available.";
+            else if (web && startUri == null) GetStatus.Text = ShellText.Get("The Store did not provide a valid AppWebsiteUrl. Reopen this page to retry.");
+            else if (update && !(selectedOperation && m_installFailed)) GetStatus.Text = ShellText.Get("Update available.");
             else if (selectedOperation) GetStatus.Text = DownloadStatus.Text;
-            else if (installed) GetStatus.Text = "Installed";
-            else if (!checkedOffer) GetStatus.Text = "Checking availability…";
-            else if (package == null) GetStatus.Text = "No compatible free package is available for this device.";
-            else if (web) GetStatus.Text = "Install as a Strawfox windowed web app · " + startUri;
-            else GetStatus.Text = m_installing ? "Another installation is in progress." : string.Empty;
+            else if (installed) GetStatus.Text = ShellText.Get("Installed");
+            else if (!checkedOffer) GetStatus.Text = ShellText.Get("Checking availability…");
+            else if (package == null) GetStatus.Text = ShellText.Get("No compatible free package is available for this device.");
+            else if (web) GetStatus.Text = ShellText.Get("Install as a Strawfox windowed web app") + " · " + startUri;
+            else GetStatus.Text = m_installing ? ShellText.Get("Another installation is in progress.") : string.Empty;
 
             if (hadActionFocus && ProductDetails.Visibility == Visibility.Visible)
             {
@@ -836,7 +860,7 @@ namespace factoryos_10x_shell.Controls
         {
             if (!m_canCancelDownload) return;
             m_canCancelDownload = false;
-            DownloadStatus.Text = "Canceling download…";
+            DownloadStatus.Text = ShellText.Get("Canceling download…");
             m_downloadCancellation.Cancel();
             UpdateOffer();
         }
@@ -872,7 +896,7 @@ namespace factoryos_10x_shell.Controls
             CheckUpdates.IsEnabled = false;
             m_availableUpdates.Clear();
             AvailableUpdates.ItemsSource = m_availableUpdates;
-            UpdateCheckStatus.Text = "Checking for updates…";
+            UpdateCheckStatus.Text = ShellText.Get("Checking for updates…");
             try
             {
                 await RepackedAppRegistry.InitializeAsync();
@@ -927,13 +951,13 @@ namespace factoryos_10x_shell.Controls
                         }
                     }
                 }
-                UpdateCheckStatus.Text = unresolved > 0 ? "Some installed packages could not be checked." :
-                    m_availableUpdates.Count == 0 ? "No updates found." : string.Empty;
+                UpdateCheckStatus.Text = unresolved > 0 ? ShellText.Get("Some installed packages could not be checked.") :
+                    m_availableUpdates.Count == 0 ? ShellText.Get("No updates found.") : string.Empty;
             }
             catch (Exception error)
             {
                 ShellDiagnostics.RecordException("Checking for Store updates", error);
-                UpdateCheckStatus.Text = "Could not check for updates.";
+                UpdateCheckStatus.Text = ShellText.Get("Could not check for updates.");
             }
             finally { CheckUpdates.IsEnabled = !m_installing; }
         }
@@ -964,7 +988,7 @@ namespace factoryos_10x_shell.Controls
             m_downloadCancellation = cancellation;
             m_operationId = product.Id;
             DownloadName.Text = product.Name;
-            DownloadStatus.Text = "Preparing download…";
+            DownloadStatus.Text = ShellText.Get("Preparing download…");
             DownloadProgress.Visibility = Visibility.Visible;
             DownloadProgress.Value = 0;
             DownloadProgress.IsIndeterminate = true;
@@ -1000,27 +1024,28 @@ namespace factoryos_10x_shell.Controls
                     progress, () =>
                     {
                         m_canCancelDownload = false;
-                        DownloadStatus.Text = createWebApp != null ? "Creating Strawfox web app…" : repackAndSign ? "Preparing to repack and sign…" : "Preparing installation…";
+                        DownloadStatus.Text = createWebApp != null ? ShellText.Get("Creating Strawfox web app…")
+                            : repackAndSign ? ShellText.Get("Preparing to repack and sign…") : ShellText.Get("Preparing installation…");
                         DownloadProgress.IsIndeterminate = true;
                         UpdateOffer();
                     }, cancellation.Token, createWebApp);
                 m_installed[product.Id] = product;
                 if (!repackAndSign) m_installedWithoutRepack.Add(product.Id);
                 reporting = false;
-                DownloadStatus.Text = string.IsNullOrEmpty(notice) ? (update ? "Updated." : "Installed.") : notice;
+                DownloadStatus.Text = string.IsNullOrEmpty(notice) ? (update ? ShellText.Get("Updated.") : ShellText.Get("Installed.")) : notice;
                 try { await App.ServiceProvider.GetRequiredService<AppHelper>().LoadAppsAsync(); }
                 catch { DownloadStatus.Text += " Could not refresh the Start menu."; }
                 return true;
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
-                DownloadStatus.Text = "Download canceled.";
+                DownloadStatus.Text = ShellText.Get("Download canceled.");
                 return false;
             }
             catch (Exception error)
             {
                 m_installFailed = true;
-                DownloadStatus.Text = "Installation failed. " + error.Message;
+                DownloadStatus.Text = ShellText.Get("Installation failed.") + " " + error.Message;
                 if (error is LocalPortalConnectionException)
                     await LoopbackHelp.ShowAsync();
                 return false;
@@ -1079,6 +1104,20 @@ namespace factoryos_10x_shell.Controls
         private void PreviewTimer_Tick(object sender, object e)
         {
             m_previewTimer.Stop();
+            try
+            {
+                ShowCardPreview();
+            }
+            catch (Exception error) when (error is System.Runtime.InteropServices.COMException ||
+                                          error is InvalidOperationException || error is ArgumentException)
+            {
+                ShellDiagnostics.RecordException("Store hover preview", error);
+                ClearPreview();
+            }
+        }
+
+        private void ShowCardPreview()
+        {
             if (m_dismissPreview || !(m_previewAnchor?.DataContext is StorePreviewProduct product) ||
                 !m_previewAnchor.IsLoaded || Visibility != Visibility.Visible || PreviewLayer.ActualWidth <= 0)
             {
@@ -1091,7 +1130,7 @@ namespace factoryos_10x_shell.Controls
             PreviewPoster.Source = poster ? product.Cover : null;
             PreviewTile.Source = product.Tile;
             PreviewTitle.Text = product.Name;
-            PreviewCategory.Text = product.Category;
+            PreviewCategory.Text = product.CategoryLabel;
             PreviewDescription.Text = product.Description;
             AutomationProperties.SetName(CardPreview, product.Name);
             double width = Math.Min(PreviewLayer.ActualWidth, Math.Max(m_previewAnchor.ActualWidth, 288));
@@ -1254,11 +1293,151 @@ namespace factoryos_10x_shell.Controls
             finally { m_syncingPager = false; }
         }
 
+        private muxc.WebView2 m_webAppsBrowser;
+        private CancellationTokenSource m_webAppsStartup;
+        private DispatcherTimer m_webAppsTimeout;
+        private ulong m_webAppsNavigation;
+        private Microsoft.Web.WebView2.Core.CoreWebView2 m_storeCore;
+
+        private async void StoreProcessFailed(Microsoft.Web.WebView2.Core.CoreWebView2 sender,
+            Microsoft.Web.WebView2.Core.CoreWebView2ProcessFailedEventArgs args)
+        {
+            var kind = args.ProcessFailedKind;
+            if (kind != Microsoft.Web.WebView2.Core.CoreWebView2ProcessFailedKind.BrowserProcessExited &&
+                kind != Microsoft.Web.WebView2.Core.CoreWebView2ProcessFailedKind.RenderProcessExited) return;
+            // Close the control after returning from the WebView2 callback.
+            await Task.Yield();
+            if (sender == m_storeCore) FailWebApps("process failed: " + kind);
+        }
+
+        private void WebAppsTimedOut(object sender, object args)
+        {
+            if (sender != m_webAppsTimeout) return;
+            if (m_storeCore == null)
+            {
+                FailWebApps("startup timed out");
+                return;
+            }
+            m_webAppsTimeout.Stop();
+            RetryWebApps.Visibility = Visibility.Visible;
+        }
+
+        private void StoreDomReady(Microsoft.Web.WebView2.Core.CoreWebView2 sender,
+            Microsoft.Web.WebView2.Core.CoreWebView2DOMContentLoadedEventArgs args)
+        {
+            if (sender != m_storeCore || args.NavigationId != m_webAppsNavigation) return;
+            m_webAppsTimeout.Stop();
+            RetryWebApps.Visibility = Visibility.Collapsed;
+        }
+
+        private void FailWebApps(string reason)
+        {
+            factoryos_10x_shell.Services.WebApps.WebAppDiagnostics.Write(null, "Store.WebApps", reason);
+            CloseWebApps();
+            RetryWebApps.Visibility = Visibility.Visible;
+        }
+
+        private void CloseWebApps()
+        {
+            var browser = m_webAppsBrowser;
+            m_webAppsTimeout?.Stop();
+            m_webAppsTimeout = null;
+            m_webAppsStartup?.Cancel();
+            if (browser == null) return;
+            m_webAppsBrowser = null;
+            var core = m_storeCore;
+            m_storeCore = null;
+            if (core != null)
+            {
+                try
+                {
+                    core.ProcessFailed -= StoreProcessFailed;
+                    core.DOMContentLoaded -= StoreDomReady;
+                }
+                catch (Exception error) { System.Diagnostics.Debug.WriteLine(error); }
+            }
+            WebAppsHost.Children.Remove(browser);
+            try { browser.Close(); }
+            catch (Exception error) { System.Diagnostics.Debug.WriteLine(error); }
+        }
+
+        private void RetryWebApps_Click(object sender, RoutedEventArgs e)
+        {
+            CloseWebApps();
+            OpenWebApps();
+        }
+
+        private async void OpenWebApps()
+        {
+            if (m_webAppsBrowser != null) return;
+            RetryWebApps.Visibility = Visibility.Collapsed;
+            muxc.WebView2 browser = null;
+            try
+            {
+                browser = new muxc.WebView2();
+                m_webAppsBrowser = browser;
+                m_webAppsTimeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(60) };
+                m_webAppsTimeout.Tick += WebAppsTimedOut;
+                m_webAppsTimeout.Start();
+                WebAppsHost.Children.Insert(0, browser);
+                using (var startup = new CancellationTokenSource())
+                {
+                    m_webAppsStartup = startup;
+                    try { await WebViewStartup.InitializeAsync(browser, startup.Token); }
+                    finally { if (m_webAppsStartup == startup) m_webAppsStartup = null; }
+                }
+                if (browser != m_webAppsBrowser) return;
+                m_storeCore = browser.CoreWebView2;
+                m_storeCore.ProcessFailed += StoreProcessFailed;
+                m_storeCore.DOMContentLoaded += StoreDomReady;
+                browser.NavigationStarting += (sender, args) =>
+                {
+                    if (sender == m_webAppsBrowser) m_webAppsNavigation = args.NavigationId;
+                };
+                browser.NavigationCompleted += async (sender, args) =>
+                {
+                    if (sender != m_webAppsBrowser || args.NavigationId != m_webAppsNavigation) return;
+                    if (args.IsSuccess)
+                    {
+                        m_webAppsTimeout.Stop();
+                        RetryWebApps.Visibility = Visibility.Collapsed;
+                        return;
+                    }
+                    var status = args.WebErrorStatus;
+                    if (status == Microsoft.Web.WebView2.Core.CoreWebView2WebErrorStatus.OperationCanceled) return;
+                    ulong id = args.NavigationId;
+                    await Task.Yield();
+                    if (sender == m_webAppsBrowser && id == m_webAppsNavigation)
+                        FailWebApps("navigation failed: " + status);
+                };
+                m_webAppsTimeout.Stop();
+                m_webAppsTimeout.Start();
+                browser.CoreWebView2.Navigate("https://discover.apps.chrome/");
+            }
+            catch (Exception ex)
+            {
+                if (browser != m_webAppsBrowser) return;
+                FailWebApps($"initialization failed: HRESULT=0x{ex.HResult:X8}");
+            }
+        }
+
         private void RenderPage(bool animate = true, bool backward = false, bool resetScroll = true)
         {
             ClearPreview();
             string section = SelectedSection;
             bool browsing = m_product == null && m_query == null;
+            bool webApps = browsing && section == "Web Apps";
+            WebAppsHost.Visibility = webApps ? Visibility.Visible : Visibility.Collapsed;
+            PageScroll.Visibility = webApps ? Visibility.Collapsed : Visibility.Visible;
+            if (webApps)
+            {
+                if (RetryWebApps.Visibility != Visibility.Visible) OpenWebApps();
+            }
+            else
+            {
+                RetryWebApps.Visibility = Visibility.Collapsed;
+                CloseWebApps();
+            }
             bool home = browsing && section == "Home";
             bool ranked = browsing && (section == "Apps" || section == "Gaming");
             Feature.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
@@ -1281,19 +1460,19 @@ namespace factoryos_10x_shell.Controls
                 ShowProductMetadata(m_product);
                 DetailCover.Source = m_product.Cover;
                 PageMessage.Text = string.Empty;
-                DetailCategory.Text = m_product.Category;
+                DetailCategory.Text = m_product.CategoryLabel;
                 DetailIcon.Source = m_product.Tile;
                 UpdateOffer();
             }
             else if (m_query != null)
             {
-                PageTitle.Text = "Search results";
+                PageTitle.Text = ShellText.Get("Search results");
                 products = m_results;
                 PageMessage.Text = m_searchMessage;
             }
             else
             {
-                PageTitle.Text = home ? "Discover" : section;
+                PageTitle.Text = ShellText.Get(home ? "Discover" : section);
                 if (home)
                 {
                     var apps = Collection("apps", "TopFree");
@@ -1302,10 +1481,10 @@ namespace factoryos_10x_shell.Controls
                     if (games.Preview != null && HomeGames.ItemsSource != games.Preview) HomeGames.ItemsSource = games.Preview;
                     bool loading = apps.IsLoading || games.IsLoading;
                     bool failed = apps.Failed || games.Failed;
-                    PageMessage.Text = loading ? "Loading collections…" : failed ? "Some collections couldn’t load." : string.Empty;
+                    PageMessage.Text = loading ? ShellText.Get("Loading…") : failed ? ShellText.Get("Some collections couldn’t load.") : string.Empty;
                     if (failed && !loading)
                     {
-                        MoreCatalogItems.Content = "Try again";
+                        MoreCatalogItems.Content = ShellText.Get("Try again");
                         MoreCatalogItems.IsEnabled = true;
                         MoreCatalogItems.Visibility = Visibility.Visible;
                     }
@@ -1314,17 +1493,17 @@ namespace factoryos_10x_shell.Controls
                 {
                     var collection = Collection(MediaFor(section), SelectedRanking);
                     products = collection.Items;
-                    PageMessage.Text = collection.IsLoading && products.Count == 0 ? "Loading collection…" :
-                        collection.Failed ? "Couldn’t load this collection." :
-                        products.Count == 0 && !collection.NextPage.HasValue ? "No products found." : string.Empty;
-                    MoreCatalogItems.Content = collection.IsLoading ? "Loading…" : collection.Failed ? "Try again" : "Load more";
+                    PageMessage.Text = collection.IsLoading && products.Count == 0 ? ShellText.Get("Loading…") :
+                        collection.Failed ? ShellText.Get("Couldn’t load this collection.") :
+                        products.Count == 0 && !collection.NextPage.HasValue ? ShellText.Get("No products found.") : string.Empty;
+                    MoreCatalogItems.Content = collection.IsLoading ? ShellText.Get("Loading…") : collection.Failed ? ShellText.Get("Try again") : ShellText.Get("Load more");
                     MoreCatalogItems.IsEnabled = !collection.IsLoading;
                     MoreCatalogItems.Visibility = collection.NextPage.HasValue ? Visibility.Visible : Visibility.Collapsed;
                 }
                 else if (section == "Library")
                 {
                     products = m_installed.Values.ToArray();
-                    PageMessage.Text = products.Count == 0 ? "No apps installed in this session." : string.Empty;
+                    PageMessage.Text = products.Count == 0 ? ShellText.Get("No apps installed in this session.") : string.Empty;
                 }
                 else
                     PageMessage.Text = string.Empty;
@@ -1399,6 +1578,7 @@ namespace factoryos_10x_shell.Controls
 
         public string Name { get; }
         public string Category { get; }
+        public string CategoryLabel => ShellText.Get(Category);
         public BitmapImage Tile { get; }
         public BitmapImage Cover => m_cover ?? (m_cover = new BitmapImage { DecodePixelWidth = 800, UriSource = m_coverUri });
         public string Description { get; }

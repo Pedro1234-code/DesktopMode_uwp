@@ -1,6 +1,7 @@
 ﻿<ContentDialog
     x:Class="factoryos_10x_shell.Views.DebugMenu"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:i18n="using:factoryos_10x_shell"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:factoryos_10x_shell.Views"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -10,10 +11,10 @@
     mc:Ignorable="d"
     Background="{ThemeResource SystemControlAcrylicElementBrush}"
     CornerRadius="8"
-    Title="Debug">
+    Title="{i18n:Translate Text='Debug'}">
 
     <Grid>
-        <Button VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,-36,0,0" Height="30" Width="30" Padding="0" ToolTipService.ToolTip="Close" Click="CloseButton_Click">
+        <Button VerticalAlignment="Top" HorizontalAlignment="Right" Margin="0,-36,0,0" Height="30" Width="30" Padding="0" ToolTipService.ToolTip="{i18n:Translate Text='Close'}" Click="CloseButton_Click">
             <TextBlock Text="&#xECC9;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center" HorizontalAlignment="Center"/>
         </Button>
 

@@ -27,6 +27,9 @@ namespace Bridge
         std::wstring m_previous;
         DWORD m_previousProcessId;
         DWORD m_previousThreadId;
+        std::vector<wchar_t> m_previousUiSnapshot;
+        bool m_previousUiScope;
+        GUID m_previousActivity;
     };
 
     void ResetGuestResourceHandles();

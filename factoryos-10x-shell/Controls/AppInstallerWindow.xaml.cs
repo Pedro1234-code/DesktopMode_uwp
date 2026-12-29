@@ -21,7 +21,7 @@ namespace factoryos_10x_shell.Controls
         internal static event Action<StorageFile> OpenRequested;
         internal static void RequestOpen(StorageFile file) => OpenRequested?.Invoke(file);
         internal event Action Changed, ActivationRequested, CloseRequested;
-        internal string PackageTitle { get; private set; } = "App Installer";
+        internal string PackageTitle { get; private set; } = ShellText.Get("App Installer");
         private readonly StorageFile m_package;
         private IReadOnlyList<StorageFile> m_dependencies = new List<StorageFile>();
         private bool m_running, m_ready, m_closed, m_installed, m_dragging;
@@ -49,8 +49,8 @@ namespace factoryos_10x_shell.Controls
         {
             if (!m_ready || m_running || m_installed) return;
             bool update = HasUpdate(RepackAndSign.IsChecked == true);
-            InstallButton.Content = update ? "Update" : "Install";
-            Heading.Text = (update ? "Update " : "Install ") + PackageTitle;
+            InstallButton.Content = ShellText.Get(update ? "Update" : "Install");
+            Heading.Text = update ? ShellText.Format("Update {0}", PackageTitle) : ShellText.Format("Install {0}", PackageTitle);
         }
         internal AppInstallerWindow(StorageFile package) : this()
         {
@@ -68,19 +68,19 @@ namespace factoryos_10x_shell.Controls
                 catch (Exception error)
                 {
                     ShellDiagnostics.RecordException("Reading repacked app versions", error);
-                    Status.Text = "Could not read the repacked app history.";
+                    Status.Text = ShellText.Get("Could not read the repacked app history.");
                 }
                 if (m_closed) return;
                 m_preview = preview;
                 PackageTitle = preview.Name;
-                Heading.Text = "Install " + preview.Name;
+                Heading.Text = ShellText.Format("Install {0}", preview.Name);
                 if (!HasUpdate(repacked: false) && HasUpdate(repacked: true)) RepackAndSign.IsChecked = true;
-                Publisher.Text = "Publisher: " + preview.Publisher;
-                VersionText.Text = "Version: " + preview.Version;
+                Publisher.Text = ShellText.Format("Publisher: {0}", preview.Publisher);
+                VersionText.Text = ShellText.Format("Version: {0}", preview.Version);
                 Description.Text = preview.Description;
                 Description.Visibility = string.IsNullOrWhiteSpace(preview.Description) ? Visibility.Collapsed : Visibility.Visible;
-                SourceText.Text = "Source: " + m_package.Name;
-                Capabilities.Text = string.IsNullOrEmpty(preview.Capabilities) ? "None declared" :
+                SourceText.Text = ShellText.Format("Source: {0}", m_package.Name);
+                Capabilities.Text = string.IsNullOrEmpty(preview.Capabilities) ? ShellText.Get("None declared") :
                     string.Join("\n", preview.Capabilities.Split('\n').Select(name => "• " + CapabilityLabel(name)));
                 LaunchWhenReady.IsEnabled = !string.IsNullOrEmpty(preview.ApplicationId);
                 LaunchWhenReady.IsChecked = LaunchWhenReady.IsEnabled;
@@ -99,7 +99,7 @@ namespace factoryos_10x_shell.Controls
                             LogoFallback.Visibility = Visibility.Collapsed;
                         }
                     }
-                    catch { Status.Text = "The package logo could not be displayed."; }
+                    catch { Status.Text = ShellText.Get("The package logo could not be displayed."); }
                 }
                 m_ready = true;
                 InstallButton.IsEnabled = true;
@@ -108,7 +108,7 @@ namespace factoryos_10x_shell.Controls
             }
             catch (Exception error)
             {
-                Heading.Text = "Unable to open this app package";
+                Heading.Text = ShellText.Get("Unable to open this app package");
                 Status.Text = error.Message + " (" + error.GetType().Name + ", 0x" + error.HResult.ToString("X8") + ")";
             }
             finally { InstallProgress.Visibility = Visibility.Collapsed; }
@@ -138,13 +138,13 @@ namespace factoryos_10x_shell.Controls
             RepackAndSign.IsEnabled = false;
 
             PackageDetailsScroll.Visibility = Visibility.Visible;
-            CancelButton.Content = "Hide";
+            CancelButton.Content = ShellText.Get("Hide");
             LaunchWhenReady.IsEnabled = false;
             InstallButton.IsEnabled = false;
             SetInstallOptionsEnabled(false);
             InstallProgress.Visibility = Visibility.Visible;
-            Heading.Text = (update ? "Updating " : "Installing ") + PackageTitle;
-            if (repackAndSign) Status.Text = "Preparing to repack and sign…";
+            Heading.Text = update ? ShellText.Format("Updating {0}", PackageTitle) : ShellText.Format("Installing {0}", PackageTitle);
+            if (repackAndSign) Status.Text = ShellText.Get("Preparing to repack and sign…");
             try
             {
                 string launchNotice = await AppPackageService.InstallAsync(m_package, m_dependencies, Username.Text, Password.Password,
@@ -154,9 +154,9 @@ namespace factoryos_10x_shell.Controls
                     m_preview.OriginalFamilyName);
                 m_installed = true;
                 CancelButton.Visibility = Visibility.Collapsed;
-                Heading.Text = PackageTitle + (update ? " was updated!" : " is installed!");
-                Status.Text = string.IsNullOrEmpty(launchNotice) ? "Installation completed successfully." : launchNotice;
-                InstallButton.Content = "Close";
+                Heading.Text = update ? ShellText.Format("{0} was updated!", PackageTitle) : ShellText.Format("{0} is installed!", PackageTitle);
+                Status.Text = string.IsNullOrEmpty(launchNotice) ? ShellText.Get("Installation completed successfully.") : launchNotice;
+                InstallButton.Content = ShellText.Get("Close");
                 try
                 {
                     await App.ServiceProvider.GetRequiredService<AppHelper>().LoadAppsAsync();
@@ -173,12 +173,12 @@ namespace factoryos_10x_shell.Controls
                 {
 
                     await LoopbackHelp.ShowAsync();
-                    Status.Text = "Could not connect to localhost";
-                    InstallButton.Content = "Try again";
+                    Status.Text = ShellText.Get("Could not connect to localhost");
+                    InstallButton.Content = ShellText.Get("Try again");
                 }
                 else
                 {
-                Heading.Text = "Couldn't install " + PackageTitle;
+                Heading.Text = ShellText.Format("Couldn't install {0}", PackageTitle);
                 Status.Text = error.Message + " (0x" + error.HResult.ToString("X8") + ")";
                 if (error is UnauthorizedAccessException) { InstallOptions.Visibility = Visibility.Visible; ConnectionOptions.IsOn = true; }
                 }
@@ -187,7 +187,7 @@ namespace factoryos_10x_shell.Controls
             {
                 Password.Password = string.Empty;
                 m_running = false;
-                CancelButton.Content = "Close";
+                CancelButton.Content = ShellText.Get("Close");
                 LaunchWhenReady.IsEnabled = !m_installed && !string.IsNullOrEmpty(m_preview.ApplicationId);
                 RepackAndSign.IsEnabled = !m_installed;
                 InstallButton.IsEnabled = true;
@@ -220,17 +220,17 @@ namespace factoryos_10x_shell.Controls
         {
             switch (name)
             {
-                case "internetClient": return "Access your Internet connection";
-                case "internetClientServer": return "Access your Internet connection and act as a server";
-                case "privateNetworkClientServer": return "Access your home or work networks";
-                case "picturesLibrary": return "Use your pictures library";
-                case "videosLibrary": return "Use your video library";
-                case "musicLibrary": return "Use your music library";
-                case "removableStorage": return "Use data stored on an external storage device";
-                case "microphone": return "Use your microphone";
-                case "webcam": return "Use your webcam";
-                case "runFullTrust": return "Uses all system resources";
-                case "broadFileSystemAccess": return "Access your file system";
+                case "internetClient": return ShellText.Get("Access your Internet connection");
+                case "internetClientServer": return ShellText.Get("Access your Internet connection and act as a server");
+                case "privateNetworkClientServer": return ShellText.Get("Access your home or work networks");
+                case "picturesLibrary": return ShellText.Get("Use your pictures library");
+                case "videosLibrary": return ShellText.Get("Use your video library");
+                case "musicLibrary": return ShellText.Get("Use your music library");
+                case "removableStorage": return ShellText.Get("Use data stored on an external storage device");
+                case "microphone": return ShellText.Get("Use your microphone");
+                case "webcam": return ShellText.Get("Use your webcam");
+                case "runFullTrust": return ShellText.Get("Uses all system resources");
+                case "broadFileSystemAccess": return ShellText.Get("Access your file system");
                 default: return name;
             }
         }
@@ -251,10 +251,13 @@ namespace factoryos_10x_shell.Controls
                 Width = m_restoreBounds.Width; Height = m_restoreBounds.Height;
             }
             m_maximized = !m_maximized;
+            string action = ShellText.Get(m_maximized ? "Restore" : "Maximize");
+            ToolTipService.SetToolTip(MaximizeButton, action);
+            Windows.UI.Xaml.Automation.AutomationProperties.SetName(MaximizeButton, action);
         }
         internal void CloseWindow()
         {
-            if (m_running) { Visibility = Visibility.Collapsed; Status.Text = "Installation continues in the background."; Changed?.Invoke(); return; }
+            if (m_running) { Visibility = Visibility.Collapsed; Status.Text = ShellText.Get("Installation continues in the background."); Changed?.Invoke(); return; }
             m_closed = true;
             CloseRequested?.Invoke();
         }

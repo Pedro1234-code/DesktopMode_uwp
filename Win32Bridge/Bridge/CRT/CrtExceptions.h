@@ -32,6 +32,9 @@ struct CrtThreadExceptionState {
     unsigned int mxcsr = 0x1f80; // Reset rounding, exception masks and status.
 #endif
     uint32_t randomSeed=1;
+    char* narrowToken=nullptr;
+    wchar_t* wideToken=nullptr;
+    unsigned char* multibyteToken=nullptr;
     CrtLocaleThreadState locale;
 };
 CrtInvalidParameterHandler __cdecl SetCrtInvalidParameterHandler(CrtInvalidParameterHandler);

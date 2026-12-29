@@ -108,6 +108,8 @@ namespace factoryos_10x_shell.Views
             this.InitializeComponent();
             m_taskbarHideTimer.Tick += AutoHideTimerTick;
             Loaded += (s, e) => {
+                m_taskbarDisplay = Windows.Graphics.Display.DisplayInformation.GetForCurrentView();
+                m_taskbarDisplay.DpiChanged += TaskbarDpiChanged;
                 AppState.Instance.TaskbarPreferencesChanged += TaskbarPreferencesChanged;
                 AppState.Instance.ShellSkinChanged += UpdateDesktopSkin;
                 Window.Current.CoreWindow.PointerMoved += AutoHidePointerMoved;
@@ -115,6 +117,8 @@ namespace factoryos_10x_shell.Views
                 TaskbarPreferencesChanged();
             };
             Unloaded += (s, e) => {
+                if (m_taskbarDisplay != null) m_taskbarDisplay.DpiChanged -= TaskbarDpiChanged;
+                m_taskbarDisplay = null;
                 AppState.Instance.TaskbarPreferencesChanged -= TaskbarPreferencesChanged;
                 AppState.Instance.ShellSkinChanged -= UpdateDesktopSkin;
                 Window.Current.CoreWindow.PointerMoved -= AutoHidePointerMoved;
@@ -521,10 +525,10 @@ namespace factoryos_10x_shell.Views
                 Orientation = Orientation.Horizontal,
                 HorizontalAlignment = HorizontalAlignment.Center
             };
-            var start = new Button { Content = "Start", Width = 90, Height = 50 };
+            var start = new Button { Content = ShellText.Get("Start"), MinWidth = 90, Height = 50 };
             start.Click += (sender, args) =>
                 m_startManager.RequestStartVisibilityChange(!m_startManager.IsStartOpen);
-            var settings = new Button { Content = "Settings", Width = 90, Height = 50 };
+            var settings = new Button { Content = ShellText.Get("Settings"), MinWidth = 90, Height = 50 };
             settings.Click += (sender, args) => AppState.Instance.RequestSettingsOpen();
             buttons.Children.Add(start);
             buttons.Children.Add(settings);
@@ -876,6 +880,9 @@ namespace factoryos_10x_shell.Views
         }
 
 
+        private readonly Dictionary<string, WeakReference<byte[]>> m_savedDesktopIcons =
+            new Dictionary<string, WeakReference<byte[]>>(StringComparer.OrdinalIgnoreCase);
+
         private async Task<ImageSource> GetDesktopShortcutIconAsync(StorageFile file)
         {
             try
@@ -894,6 +901,28 @@ namespace factoryos_10x_shell.Views
 
                 var helper = App.ServiceProvider.GetRequiredService<AppHelper>();
                 var model = helper.StartIcons.FirstOrDefault(app => string.Equals(app.AppId, id, StringComparison.OrdinalIgnoreCase));
+                if (id.Contains("!") && !Win32StartShortcuts.IsShortcutId(id))
+                {
+                    var bytes = model?.IconBytes;
+                    if (bytes == null || bytes.Length == 0)
+                        return model?.IconSource ?? await InstalledAppIcon.RestoreAsync(id);
+
+                    ImageSource image;
+                    try { image = model.IconSource ?? await InstalledAppIcon.DecodeAsync(bytes); }
+                    catch (Exception error)
+                    {
+                        ShellDiagnostics.RecordException("Decoding desktop app icon", error);
+                        return await InstalledAppIcon.RestoreAsync(id);
+                    }
+                    // Populate old shortcuts too, and refresh the cache after package updates.
+                    if (!m_savedDesktopIcons.TryGetValue(id, out var saved) ||
+                        !saved.TryGetTarget(out var previous) || !ReferenceEquals(previous, bytes))
+                    {
+                        if (await InstalledAppIcon.SaveAsync(id, bytes))
+                            m_savedDesktopIcons[id] = new WeakReference<byte[]>(bytes);
+                    }
+                    return image;
+                }
                 if (model?.IconSource != null) return model.IconSource;
                 if (!Win32StartShortcuts.IsShortcutId(id)) return null;
                 var entry = await Win32StartShortcuts.ResolveAsync(id);
@@ -939,7 +968,7 @@ namespace factoryos_10x_shell.Views
                     if (DesktopItems.IsShortcut(file))
                     {
                         if (!await DesktopItems.OpenShortcutAsync(file))
-                            await new ContentDialog { Title = "The app for this shortcut is unavailable", CloseButtonText = "OK" }.ShowAsync();
+                            await new ContentDialog { Title = ShellText.Get("The app for this shortcut is unavailable"), CloseButtonText = "OK" }.ShowAsync();
                     }
                     else
                     {
@@ -950,7 +979,7 @@ namespace factoryos_10x_shell.Views
             catch (Exception error)
             {
                 ShellDiagnostics.RecordException("Opening desktop item", error);
-                await new ContentDialog { Title = "Could not open desktop item", CloseButtonText = "OK" }.ShowAsync();
+                await new ContentDialog { Title = ShellText.Get("Could not open desktop item"), CloseButtonText = "OK" }.ShowAsync();
             }
         }
 
@@ -968,7 +997,7 @@ namespace factoryos_10x_shell.Views
             catch (Exception error)
             {
                 ShellDiagnostics.RecordException("Deleting desktop shortcut", error);
-                await new ContentDialog { Title = "Could not delete desktop shortcut", CloseButtonText = "OK" }.ShowAsync();
+                await new ContentDialog { Title = ShellText.Get("Could not delete desktop shortcut"), CloseButtonText = "OK" }.ShowAsync();
             }
         }
 
@@ -1025,7 +1054,7 @@ namespace factoryos_10x_shell.Views
                 ShellDiagnostics.RecordException("Constructing the Files window", error);
                 throw;
             }
-            if (resetHome) FilesWindow.OpenHome();
+            if (resetHome || !AppState.Instance.IsFilesOpen) FilesWindow.OpenHome();
             else FilesWindow.Restore();
         }
 
@@ -1089,7 +1118,7 @@ namespace factoryos_10x_shell.Views
                 {
                     await new ContentDialog
                     {
-                        Title = "Microsoft Store could not open",
+                        Title = ShellText.Get("Microsoft Store could not open"),
                         Content = $"Error 0x{error.HResult:X8}",
                         CloseButtonText = "OK"
                     }.ShowAsync();
@@ -1218,9 +1247,10 @@ namespace factoryos_10x_shell.Views
             // has already disappeared.  Give focus to a non-text desktop control
             // first and dismiss both the current and delayed InputPane requests.
             DesktopFocusSink.Focus(FocusState.Programmatic);
-            HideOnScreenKeyboard();
+            if (FocusManager.GetFocusedElement() == DesktopFocusSink) HideOnScreenKeyboard();
             await Task.Delay(100);
-            HideOnScreenKeyboard();
+            // Another window may already own the keyboard, including a WebView2 text field.
+            if (FocusManager.GetFocusedElement() == DesktopFocusSink) HideOnScreenKeyboard();
         }
 
         private static void HideOnScreenKeyboard()
@@ -1550,8 +1580,8 @@ namespace factoryos_10x_shell.Views
                 descriptors,
                 ShellWindowKind.Files,
                 FilesWindowIdentity,
-                "Files",
-                "File manager",
+                ShellText.Get("Files"),
+                ShellText.Get("File manager"),
                 "\uE8B7",
                 FilesIcon,
                 AppState.Instance.IsFilesOpen,
@@ -1560,8 +1590,8 @@ namespace factoryos_10x_shell.Views
                 descriptors,
                 ShellWindowKind.Notepad,
                 NotepadWindowIdentity,
-                "Notepad",
-                "Text editor",
+                ShellText.Get("Notepad"),
+                ShellText.Get("Text editor"),
                 "\uE70B",
                 m_notepadIcon,
                 AppState.Instance.IsNotepadOpen,
@@ -1570,8 +1600,8 @@ namespace factoryos_10x_shell.Views
                 descriptors,
                 ShellWindowKind.Settings,
                 SettingsWindowIdentity,
-                "Settings",
-                "System settings",
+                ShellText.Get("Settings"),
+                ShellText.Get("System settings"),
                 "\uE713",
                 m_settingsIcon,
                 AppState.Instance.IsSettingsOpen,
@@ -1580,8 +1610,8 @@ namespace factoryos_10x_shell.Views
                 descriptors,
                 ShellWindowKind.Calculator,
                 CalculatorWindowIdentity,
-                "Calculator",
-                "Standard calculator",
+                ShellText.Get("Calculator"),
+                ShellText.Get("Standard calculator"),
                 "\uE8EF",
                 m_calculatorIcon,
                 AppState.Instance.IsCalculatorOpen,
@@ -1591,21 +1621,21 @@ namespace factoryos_10x_shell.Views
                 ShellWindowKind.Firefox,
                 FirefoxWindowIdentity,
                 "Strawfox",
-                "Web browser",
+                ShellText.Get("Web browser"),
                 "\uE774",
                 m_firefoxIcon,
                 AppState.Instance.IsFirefoxOpen,
                 AppState.Instance.IsFirefoxMinimized);
 
             AddBuiltInWindowDescriptor(descriptors, ShellWindowKind.Store, StoreWindowIdentity, "Microsoft Store",
-                "Catalog preview", "\uE719", m_storeIcon, AppState.Instance.IsStoreOpen, AppState.Instance.IsStoreMinimized);
+                ShellText.Get("Catalog preview"), "\uE719", m_storeIcon, AppState.Instance.IsStoreOpen, AppState.Instance.IsStoreMinimized);
 
             foreach (FileOperationModel operation in m_fileOperations.Windows)
             {
                 descriptors.Add(new ShellWindowDescriptor
                 {
                     Kind = ShellWindowKind.FileOperation, Identity = operation,
-                    Title = operation.Title, Subtitle = operation.IsRunning ? "File operation" : operation.Status,
+                    Title = operation.Title, Subtitle = operation.IsRunning ? ShellText.Get("File operation") : operation.Status,
                     IconSource = FilesIcon, FallbackGlyph = "\uE8B7",
                     IsActive = m_shellWindowCoordinator.IsActive(ShellWindowKind.FileOperation, operation),
                     IsMinimized = operation.Visibility != Visibility.Visible
@@ -1614,7 +1644,7 @@ namespace factoryos_10x_shell.Views
             foreach (var installer in m_installers)
                 descriptors.Add(new ShellWindowDescriptor {
                     Kind = ShellWindowKind.AppInstaller, Identity = installer,
-                    Title = "App Installer", Subtitle = installer.PackageTitle, FallbackGlyph = "\uE7B8",
+                    Title = ShellText.Get("App Installer"), Subtitle = installer.PackageTitle, FallbackGlyph = "\uE7B8",
                     IconSource = m_taskViewPackageIcon ?? (m_taskViewPackageIcon =
                         new BitmapImage(new Uri("ms-appx:///Assets/Files/FluentIcons/Package.png"))),
                     IsActive = m_shellWindowCoordinator.IsActive(ShellWindowKind.AppInstaller, installer),
@@ -1911,20 +1941,31 @@ namespace factoryos_10x_shell.Views
 
         private void UpdateTaskbarGeometry()
         {
+            var state = AppState.Instance;
+            double pixelsPerUnit = state.TaskbarPixelsPerUnit;
+            double height = state.UseWindows11Skin ? 48 : 50;
+            double barHeight = state.GetTaskbarHeightInPixels(pixelsPerUnit) / pixelsPerUnit;
+            // MainPage rounds the Xbox canvas up. Keep the bottom edge on the visible
+            // window boundary without stretching the icons into the clipped fraction.
+            double bottom = 0;
             double desktopScale = MainPage.CurrentPage?.DesktopScale ?? 1.0;
-            double pixelsPerDip = Math.Max(1, Windows.Graphics.Display.DisplayInformation.GetForCurrentView().RawPixelsPerViewPixel);
-            double height = AppState.Instance.UseWindows11Skin ? 48 : 50;
-            // Scale only the taskbar, including icons and hit targets. Convert the
-            // selected pixel height once, compensating for Xbox and display scaling.
-            m_taskbarReservedHeight = AppState.Instance.TaskbarHeightInPixels / (pixelsPerDip * desktopScale);
-            double presentationScale = m_taskbarReservedHeight / height;
-            TaskbarPresentation.Height = m_taskbarReservedHeight;
+            if (state.UseWindows11Skin && desktopScale < 1)
+            {
+                double excess = MainGrid.ActualHeight - Window.Current.Bounds.Height / desktopScale;
+                if (excess > 0 && excess <= 2) bottom = excess;
+            }
+            TaskbarPresentation.UseLayoutRounding = !state.UseWindows11Skin;
+            TaskbarFrame.UseLayoutRounding = !state.UseWindows11Skin;
+            TaskbarPresentation.Margin = new Thickness(0, 0, 0, bottom);
+            m_taskbarReservedHeight = barHeight + bottom;
+            double presentationScale = barHeight / height;
+            TaskbarPresentation.Height = barHeight;
             TaskbarFrame.Height = height;
             TaskbarFrame.Width = Math.Max(1, MainGrid.ActualWidth / presentationScale);
 
             // Cover a single physical pixel beneath the taskbar's top stroke.
             // Separately rounded XAML surfaces otherwise expose the wallpaper.
-            double pixel = 1.0 / (pixelsPerDip * desktopScale);
+            double pixel = 1.0 / pixelsPerUnit;
             m_taskbarWorkspaceInset = AppState.Instance.TaskbarAutoHide ? 0 : Math.Max(0, m_taskbarReservedHeight - pixel);
             foreach (var host in new[] { AppInstallerWindowHost, FilesWindowHost, FileOperationWindowHost, NotepadWindowHost, SettingsWindowHost, CalculatorWindowHost, FirefoxWindowHost, StoreWindowHost })
                 host.Margin = new Thickness(0, 0, 0, m_taskbarWorkspaceInset);
@@ -1933,13 +1974,17 @@ namespace factoryos_10x_shell.Views
             StartMenuFrame.Margin = new Thickness(StartMenuFrame.Margin.Left, 10, StartMenuFrame.Margin.Right, m_taskbarReservedHeight + 10);
             ActionCenterFrame.Margin = new Thickness(0, 10, 8, m_taskbarReservedHeight + 10);
         }
+        private Windows.Graphics.Display.DisplayInformation m_taskbarDisplay;
+
+        private void TaskbarDpiChanged(Windows.Graphics.Display.DisplayInformation sender, object args)
+            => AppState.Instance.RefreshTaskbarMetrics();
+
         private void TaskbarPreferencesChanged()
         {
-            UpdateTaskbarGeometry();
+            UpdateWorkspaceBounds();
             UpdateStartMenuAlignment();
             m_taskbarHideTimer.Stop();
             SetTaskbarRevealed(!AppState.Instance.TaskbarAutoHide);
-            UpdateWorkspaceBounds();
         }
         private void UpdateDesktopSkin()
         {

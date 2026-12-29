@@ -9,6 +9,8 @@
 #include "Test-X86Gui.h"
 
 namespace Win32Bridge { namespace Bridge {
+    DWORD I386::Gui::DesktopCall(const I386::Entry&,const DWORD*,I386::Files&,I386::Heap&,
+        std::function<bool(DWORD,DWORD)>) { cpu->execution=X86_EXEC_UNHANDLED_TRAP; return 0; }
     HANDLE I386::DescriptorHandle(int fd) { return fd == 7 ? largeHandle : INVALID_HANDLE_VALUE; }
     LONGLONG I386::InvokeIo(std::wstring_view name, const DWORD* a, IoRequest& q)
     {
@@ -345,8 +347,46 @@ static bool CheckCrtStartup()
     return trace() == 2121 && call(UcrtToken, L"quick_exit", 42) == 42 && !c->running && trace() == 21213;
 }
 
+static bool CheckWorker()
+{
+    using namespace Win32Bridge::Bridge::I386;
+    PeImageInfo info;
+    Modules modules;
+    std::atomic<bool> stop{false};
+    Session session(info,modules,stop);
+    auto c=session.cpu.get();
+    c->mem.base=static_cast<BYTE*>(VirtualAllocFromApp(nullptr,0x40000,MEM_RESERVE,PAGE_NOACCESS));
+    if(!c->mem.base || !session.Commit(0x1000,0x5000)) return false;
+    session.heap.InitializeRange(0x10000,0x40000);
+    c->bridge=&session;
+    c->regs.fs_base=0x2000;
+    c->regs.esp=0x5000;
+    c->running=c->jit_enabled=1;
+    c->insn_limit=10000;
+    c->seh_sentinel=0x3000;
+    // A stdcall worker returns its argument + 1 and writes its own LastError.
+    const BYTE body[]={0x64,0xc7,0x05,0x34,0,0,0,9,0,0,0,0x8b,0x44,0x24,4,0x40,0xc2,4,0};
+    memcpy(c->mem.base+0x1000,body,sizeof(body));
+    auto call=[&](LPCWSTR name,std::initializer_list<DWORD> values){
+        c->regs.eip=Gate(Kernel32Token,name);
+        c->regs.esp=0x5000-DWORD(values.size()+1)*4;
+        DWORD p=c->regs.esp;
+        x86_mem_write32(c,p,0x4000);
+        for(DWORD word:values)x86_mem_write32(c,p+=4,word);
+        if(x86_trap_dispatch(c)!=1 || c->regs.esp!=0x5000 || c->regs.eip!=0x4000) return DWORD(-1);
+        return DWORD(c->regs.eax);
+    };
+    DWORD h=call(L"CreateThread",{0,65536,0x1000,41,4,0x4010});
+    return h && h!=MAXDWORD && x86_mem_read32(c,0x4010) &&
+        call(L"WaitForSingleObject",{h,0})==WAIT_TIMEOUT &&
+        call(L"ResumeThread",{h})==1 && call(L"WaitForSingleObject",{h,INFINITE})==WAIT_OBJECT_0 &&
+        call(L"GetExitCodeThread",{h,0x4014})==TRUE && x86_mem_read32(c,0x4014)==42 &&
+        x86_mem_read32(c,0x2034)==0 && call(L"CloseHandle",{h})==TRUE && session.workers.empty();
+}
+
 static bool CheckRuntime()
 {
+    if (!CheckWorker()) return false;
     if (!CheckCrtStartup()) return false;
     auto file = TestImage(false);
     PeImageInfo info;

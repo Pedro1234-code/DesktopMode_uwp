@@ -12,7 +12,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 
 | Library | Direct | Alias / forwarder | Generated typed stub | Existing stub / conditional | Diagnostic stub | No binding identified | Total | Binding % | Release x64 resolution % |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 3158 | 539 | 3 | 338 | 82485 | 34528 | 121051 | 3.1% | 71.5% |
+| **Total** | 3258 | 567 | 3 | 338 | 82357 | 34528 | 121051 | 3.2% | 71.5% |
 | `1394bus.sys` | 0 | 0 | 0 | 0 | 3 | 0 | 3 | 0.0% | 100.0% |
 | `accessibilitycpl.dll` | 0 | 0 | 0 | 0 | 2 | 4 | 6 | 0.0% | 33.3% |
 | `acgenral.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
@@ -34,7 +34,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `adsldpc.dll` | 0 | 0 | 0 | 0 | 132 | 43 | 175 | 0.0% | 75.4% |
 | `adsmsext.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
 | `adsnt.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
-| `advapi32.dll` | 78 | 0 | 0 | 4 | 711 | 13 | 806 | 9.7% | 98.4% |
+| `advapi32.dll` | 92 | 0 | 0 | 4 | 697 | 13 | 806 | 11.4% | 98.4% |
 | `advpack.dll` | 0 | 0 | 0 | 0 | 84 | 0 | 84 | 0.0% | 100.0% |
 | `aelupsvc.dll` | 0 | 0 | 0 | 0 | 1 | 1 | 2 | 0.0% | 50.0% |
 | `aepic.dll` | 0 | 0 | 0 | 0 | 3 | 3 | 6 | 0.0% | 50.0% |
@@ -59,7 +59,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `api-ms-win-core-io-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 7 | 7 | 0.0% | 0.0% |
 | `api-ms-win-core-libraryloader-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 23 | 23 | 0.0% | 0.0% |
 | `api-ms-win-core-localization-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 47 | 47 | 0.0% | 0.0% |
-| `api-ms-win-core-localization-l1-2-0.dll` | 0 | 39 | 0 | 0 | 20 | 0 | 59 | 66.1% | 100.0% |
+| `api-ms-win-core-localization-l1-2-0.dll` | 0 | 43 | 0 | 0 | 16 | 0 | 59 | 72.9% | 100.0% |
 | `api-ms-win-core-localregistry-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 40 | 40 | 0.0% | 0.0% |
 | `api-ms-win-core-memory-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 16 | 16 | 0.0% | 0.0% |
 | `api-ms-win-core-misc-l1-1-0.dll` | 0 | 0 | 0 | 0 | 0 | 34 | 34 | 0.0% | 0.0% |
@@ -94,11 +94,11 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `api-ms-win-crt-string-l1-1-0.dll` | 0 | 0 | 0 | 0 | 106 | 72 | 178 | 0.0% | 59.6% |
 | `api-ms-win-crt-time-l1-1-0.dll` | 0 | 0 | 0 | 0 | 37 | 35 | 72 | 0.0% | 51.4% |
 | `api-ms-win-crt-utility-l1-1-0.dll` | 0 | 0 | 0 | 0 | 12 | 18 | 30 | 0.0% | 40.0% |
-| `api-ms-win-downlevel-advapi32-l1-1-0.dll` | 0 | 38 | 0 | 0 | 106 | 1 | 145 | 26.2% | 99.3% |
+| `api-ms-win-downlevel-advapi32-l1-1-0.dll` | 0 | 53 | 0 | 0 | 91 | 1 | 145 | 36.6% | 99.3% |
 | `api-ms-win-downlevel-advapi32-l2-1-0.dll` | 0 | 4 | 0 | 0 | 10 | 0 | 14 | 28.6% | 100.0% |
 | `api-ms-win-downlevel-normaliz-l1-1-0.dll` | 0 | 2 | 0 | 0 | 0 | 0 | 2 | 100.0% | 100.0% |
 | `api-ms-win-downlevel-ole32-l1-1-0.dll` | 0 | 32 | 0 | 0 | 16 | 0 | 48 | 66.7% | 100.0% |
-| `api-ms-win-downlevel-shell32-l1-1-0.dll` | 0 | 0 | 0 | 0 | 3 | 0 | 3 | 0.0% | 100.0% |
+| `api-ms-win-downlevel-shell32-l1-1-0.dll` | 0 | 1 | 0 | 0 | 2 | 0 | 3 | 33.3% | 100.0% |
 | `api-ms-win-downlevel-shlwapi-l1-1-0.dll` | 0 | 107 | 0 | 0 | 48 | 0 | 155 | 69.0% | 100.0% |
 | `api-ms-win-downlevel-shlwapi-l2-1-0.dll` | 0 | 30 | 0 | 0 | 26 | 0 | 56 | 53.6% | 100.0% |
 | `api-ms-win-downlevel-user32-l1-1-0.dll` | 0 | 7 | 0 | 0 | 15 | 0 | 22 | 31.8% | 100.0% |
@@ -1221,8 +1221,8 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `kdcom.dll` | 0 | 0 | 0 | 0 | 9 | 0 | 9 | 0.0% | 100.0% |
 | `kdusb.dll` | 0 | 0 | 0 | 0 | 9 | 0 | 9 | 0.0% | 100.0% |
 | `kerberos.dll` | 0 | 0 | 0 | 0 | 9 | 1 | 10 | 0.0% | 90.0% |
-| `kernel32.dll` | 579 | 3 | 3 | 67 | 707 | 28 | 1387 | 42.0% | 98.0% |
-| `kernelbase.dll` | 354 | 2 | 0 | 15 | 243 | 12 | 626 | 56.9% | 98.1% |
+| `kernel32.dll` | 594 | 4 | 3 | 67 | 691 | 28 | 1387 | 43.1% | 98.0% |
+| `kernelbase.dll` | 362 | 3 | 0 | 15 | 234 | 12 | 626 | 58.3% | 98.1% |
 | `keyiso.dll` | 0 | 0 | 0 | 0 | 2 | 0 | 2 | 0.0% | 100.0% |
 | `keymgr.dll` | 0 | 0 | 0 | 0 | 9 | 1 | 10 | 0.0% | 90.0% |
 | `kmddsp.tsp` | 0 | 0 | 0 | 0 | 37 | 0 | 37 | 0.0% | 100.0% |
@@ -1450,7 +1450,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `msvcr120_clr0400.dll` | 0 | 0 | 0 | 0 | 1362 | 563 | 1925 | 0.0% | 70.8% |
 | `msvcr80.dll` | 0 | 0 | 0 | 0 | 1017 | 400 | 1417 | 0.0% | 71.8% |
 | `msvcr90.dll` | 0 | 0 | 0 | 0 | 971 | 433 | 1404 | 0.0% | 69.2% |
-| `msvcrt.dll` | 729 | 6 | 0 | 0 | 478 | 85 | 1298 | 56.6% | 93.5% |
+| `msvcrt.dll` | 745 | 6 | 0 | 0 | 462 | 85 | 1298 | 57.9% | 93.5% |
 | `msvfw32.dll` | 0 | 0 | 0 | 0 | 47 | 0 | 47 | 0.0% | 100.0% |
 | `msvidc32.dll` | 0 | 0 | 0 | 0 | 1 | 0 | 1 | 0.0% | 100.0% |
 | `mswmdm.dll` | 0 | 0 | 0 | 0 | 2 | 2 | 4 | 0.0% | 50.0% |
@@ -1546,7 +1546,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `nshwfp.dll` | 0 | 0 | 0 | 0 | 7 | 0 | 7 | 0.0% | 100.0% |
 | `nsi.dll` | 0 | 0 | 0 | 0 | 26 | 0 | 26 | 0.0% | 100.0% |
 | `nsisvc.dll` | 0 | 0 | 0 | 0 | 1 | 1 | 2 | 0.0% | 50.0% |
-| `ntdll.dll` | 179 | 1 | 0 | 81 | 1712 | 19 | 1992 | 9.0% | 99.0% |
+| `ntdll.dll` | 225 | 1 | 0 | 81 | 1666 | 19 | 1992 | 11.3% | 99.0% |
 | `ntdsapi.dll` | 0 | 0 | 0 | 0 | 105 | 8 | 113 | 0.0% | 92.9% |
 | `ntevt.dll` | 0 | 0 | 0 | 0 | 4 | 0 | 4 | 0.0% | 100.0% |
 | `ntlanman.dll` | 0 | 0 | 0 | 0 | 15 | 3 | 18 | 0.0% | 83.3% |
@@ -1804,7 +1804,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `sfc_os.dll` | 0 | 0 | 0 | 0 | 10 | 8 | 18 | 0.0% | 55.6% |
 | `shacct.dll` | 0 | 0 | 0 | 0 | 1 | 1 | 2 | 0.0% | 50.0% |
 | `shdocvw.dll` | 0 | 0 | 0 | 0 | 35 | 90 | 125 | 0.0% | 28.0% |
-| `shell32.dll` | 20 | 43 | 0 | 20 | 433 | 134 | 650 | 9.7% | 79.4% |
+| `shell32.dll` | 21 | 43 | 0 | 20 | 432 | 134 | 650 | 9.8% | 79.4% |
 | `shfolder.dll` | 0 | 0 | 0 | 2 | 0 | 0 | 2 | 0.0% | 100.0% |
 | `shfusion.dll` | 0 | 0 | 0 | 0 | 5 | 3 | 8 | 0.0% | 62.5% |
 | `shfusres.dll` | 0 | 0 | 0 | 0 | 0 | 1 | 1 | 0.0% | 0.0% |
@@ -2160,7 +2160,7 @@ Regenerate with Python 3.10 or later from the repository root. `python Win32Brid
 | `wmdrmdev.dll` | 0 | 0 | 0 | 0 | 1 | 1 | 2 | 0.0% | 50.0% |
 | `wmdrmnet.dll` | 0 | 0 | 0 | 0 | 2 | 1 | 3 | 0.0% | 66.7% |
 | `wmdrmsdk.dll` | 0 | 0 | 0 | 0 | 5 | 4 | 9 | 0.0% | 55.6% |
-| `wmi.dll` | 0 | 0 | 0 | 0 | 45 | 0 | 45 | 0.0% | 100.0% |
+| `wmi.dll` | 0 | 6 | 0 | 0 | 39 | 0 | 45 | 13.3% | 100.0% |
 | `wmi2xml.dll` | 0 | 0 | 0 | 0 | 7 | 1 | 8 | 0.0% | 87.5% |
 | `wmiadap.exe` | 0 | 0 | 0 | 0 | 130 | 61 | 191 | 0.0% | 68.1% |
 | `wmiaprpl.dll` | 0 | 0 | 0 | 0 | 5 | 0 | 5 | 0.0% | 100.0% |

@@ -10,12 +10,14 @@ namespace factoryos_10x_shell.Controls
         internal const string Guide = "https://github.com/Pedro1234-code/DesktopMode_uwp/blob/main/LOOPBACK.md";
         private static bool showing;
 
+        internal static string Instructions => ShellText.Get("Enable Xbox Device Portal in Dev Home and follow the instructions to allow loopback access for Desktop Mode. Then try again.");
+
         internal static void AddInstructions(StackPanel panel)
         {
             try
             {
-                panel.Children.Add(QrCodeImage.Create(Guide, "Loopback instructions " + Guide));
-                panel.Children.Add(new TextBlock { Text = "Scan this on your phone for the instructions",
+                panel.Children.Add(QrCodeImage.Create(Guide, ShellText.Get("QR code for loopback instructions") + " " + Guide));
+                panel.Children.Add(new TextBlock { Text = ShellText.Get("Scan this on your phone for the instructions"),
                     TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap });
             }
             catch (Exception)
@@ -33,13 +35,13 @@ namespace factoryos_10x_shell.Controls
             {
                 var panel = new StackPanel { Spacing = 12, MaxWidth = 360 };
                 panel.Children.Add(new TextBlock {
-                    Text = "Desktop Mode could not reach Xbox Device Portal on localhost. Follow the instructions to enable loopback access so Desktop Mode can install apps, then try again.",
+                    Text = ShellText.Get("Could not connect to localhost") + ". " + Instructions,
                     TextWrapping = TextWrapping.Wrap });
                 AddInstructions(panel);
                 var dialog = new ContentDialog {
-                    Title = "Set up loopback access",
+                    Title = ShellText.Get("Set up loopback access"),
                     Content = new ScrollViewer { Content = panel },
-                    CloseButtonText = "Close" };
+                    CloseButtonText = ShellText.Get("Close") };
                 await dialog.ShowAsync();
             }
             catch (Exception error)

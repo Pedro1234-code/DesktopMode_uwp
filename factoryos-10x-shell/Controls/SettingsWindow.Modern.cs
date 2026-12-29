@@ -29,6 +29,7 @@ namespace factoryos_10x_shell.Controls
             ["Power & sleep"] = "Power settings for this device",
             ["About"] = "Device specifications, system type and version",
             ["Debug"] = "Diagnostics, logging and setup",
+            ["Language settings"] = "Desktop Mode display language",
             ["Users"] = "Profile picture and password",
             ["Apps"] = "Manage installed Web Apps",
             ["Taskbar"] = "Alignment, size, search and auto-hide",
@@ -44,6 +45,7 @@ namespace factoryos_10x_shell.Controls
             sections.Add("Personalization", PersonalizationNavigation);
             sections.Add("Apps", AppsNavigation);
             sections.Add("Accounts", AccountsNavigation);
+            sections.Add("Time & Language", LanguageNavigation);
             sections.Add("Update & Security", UpdateSecurityNavigation);
             Loaded += (s, e) =>
             {
@@ -98,7 +100,7 @@ namespace factoryos_10x_shell.Controls
                 PageColumn.Margin = new Thickness(24, 0, 24, 24);
                 ResizeModernSettings();
                 if (DetailPage.Visibility == Visibility.Visible)
-                    ShowModernDetail(SectionTitle.Text, DetailTitle.Text == "Apps & features" ? "Apps" : DetailTitle.Text);
+                    ShowModernDetail((string)SectionTitle.Tag, (string)DetailTitle.Tag);
                 else ShowModernSection("Home");
             }
             else
@@ -170,8 +172,8 @@ namespace factoryos_10x_shell.Controls
 
         private void RefreshConnectionSummary()
         {
-            ConnectionName.Text = "Network";
-            ConnectionState.Text = "Not connected";
+            ConnectionName.Text = ShellText.Get("Network");
+            ConnectionState.Text = ShellText.Get("Not connected");
             ConnectionGlyph.Glyph = "\uE701";
             try
             {
@@ -180,9 +182,9 @@ namespace factoryos_10x_shell.Controls
                 ConnectionName.Text = profile.ProfileName;
                 ConnectionGlyph.Glyph = profile.IsWlanConnectionProfile ? "\uE701" : "\uE839";
                 ConnectionState.Text = profile.GetNetworkConnectivityLevel() == NetworkConnectivityLevel.InternetAccess
-                    ? "Connected" : "No internet";
+                    ? ShellText.Get("Connected") : ShellText.Get("No internet access");
             }
-            catch (Exception) { ConnectionState.Text = "Status unavailable"; }
+            catch (Exception) { ConnectionState.Text = ShellText.Get("Status unavailable"); }
         }
 
         private void ModernMenu_Click(object sender, RoutedEventArgs e) =>
@@ -194,10 +196,10 @@ namespace factoryos_10x_shell.Controls
         {
             switch (name)
             {
-                case "Update & Security": return "Windows Update";
-                case "Network & Internet": return "Network & internet";
-                case "Power & sleep": return "Power & battery";
-                default: return name;
+                case "Update & Security": return ShellText.Get("Windows Update");
+                case "Network & Internet": return ShellText.Get("Network & Internet");
+                case "Power & sleep": return ShellText.Get("Power & battery");
+                default: return ShellText.Get(name);
             }
         }
 
@@ -236,7 +238,7 @@ namespace factoryos_10x_shell.Controls
             bool showParent = detail && ModernLabel(page) != ModernLabel(section);
             ModernParent.Visibility = ModernChevron.Visibility = showParent ? Visibility.Visible : Visibility.Collapsed;
             ModernParent.Content = ModernLabel(section);
-            ModernHeading.Text = page == "Apps" ? "Installed apps" : ModernLabel(page ?? section);
+            ModernHeading.Text = page == "Apps" ? ShellText.Get("Installed apps") : ModernLabel(page ?? section);
             if (!detail && (section == "Home" || section == "System")) RefreshConnectionSummary();
             ModernDevice.Visibility = !detail && (section == "Home" || section == "System") ? Visibility.Visible : Visibility.Collapsed;
             ModernLanding.Visibility = detail ? Visibility.Collapsed : Visibility.Visible;
@@ -290,7 +292,7 @@ namespace factoryos_10x_shell.Controls
             AddCategory("Personalization", "Personalize");
             AddCategory("Apps", "Apps");
             AddCategory("Accounts", "Accounts");
-            AddCategory("Time & language", "TimeLanguage");
+            AddCategory("Time & Language", "TimeLanguage");
             AddCategory("Gaming", "Gaming");
             AddCategory("Accessibility", "Accessibility");
             AddCategory("Privacy & security", "Security");
@@ -335,10 +337,10 @@ namespace factoryos_10x_shell.Controls
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.Children.Add(Glyph(((FontIcon)original.Children[0]).Glyph, 20));
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            string title = page == "Apps" ? "Installed apps" : ModernLabel(page);
+            string title = page == "Apps" ? ShellText.Get("Installed apps") : ModernLabel(page);
             text.Children.Add(new TextBlock { Text = title });
             if (!compact && descriptions.TryGetValue(page, out string description))
-                text.Children.Add(new TextBlock { Text = description, FontSize = 12, Opacity = .72,
+                text.Children.Add(new TextBlock { Text = ShellText.Get(description), FontSize = 12, Opacity = .72,
                     TextWrapping = TextWrapping.Wrap });
             Grid.SetColumn(text, 1);
             grid.Children.Add(text);
@@ -346,7 +348,7 @@ namespace factoryos_10x_shell.Controls
             Grid.SetColumn(chevron, 2);
             grid.Children.Add(chevron);
             var row = new Button { Style = (Style)Resources["ModernRow"], Content = grid,
-                Tag = page == "Apps" ? title : page };
+                Tag = page == "Apps" ? "Installed apps" : page };
             if (compact)
             {
                 row.Padding = new Thickness(24, 14, 24, 14);
@@ -379,7 +381,7 @@ namespace factoryos_10x_shell.Controls
         private StackPanel HomeCard(Panel parent, string heading)
         {
             var content = new StackPanel();
-            content.Children.Add(new TextBlock { Text = heading, Margin = new Thickness(24, 24, 16, 20),
+            content.Children.Add(new TextBlock { Text = ShellText.Get(heading), Margin = new Thickness(24, 24, 16, 20),
                 FontSize = 20, FontWeight = Windows.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap });
             parent.Children.Add(new Border { Child = content, Style = (Style)Resources["ModernCardPanel"] });
             return content;
@@ -455,7 +457,7 @@ namespace factoryos_10x_shell.Controls
             pairedDevices = new StackPanel();
             bluetooth.Children.Add(pairedDevices);
             var manage = new Button { Style = (Style)Resources["ModernRow"], Background = new SolidColorBrush(Colors.Transparent),
-                Tag = "Bluetooth & devices", Content = "Show all devices", Padding = new Thickness(24, 12, 24, 12) };
+                Tag = "Bluetooth & devices", Content = ShellText.Get("Show all devices"), Padding = new Thickness(24, 12, 24, 12) };
             manage.Click += ModernNavigate_Click;
             bluetooth.Children.Add(manage);
             RefreshPairedDevices();
@@ -498,7 +500,7 @@ namespace factoryos_10x_shell.Controls
         private static void ShowBluetoothStatus(StackPanel panel, string message)
         {
             panel.Children.Clear();
-            panel.Children.Add(new TextBlock { Text = message, Opacity = .72, TextWrapping = TextWrapping.Wrap,
+            panel.Children.Add(new TextBlock { Text = ShellText.Get(message), Opacity = .72, TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(24, 12, 24, 12) });
         }
 
@@ -519,7 +521,7 @@ namespace factoryos_10x_shell.Controls
                     line.Children.Add(Glyph("\uE702", 20));
                     var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                     labels.Children.Add(new TextBlock { Text = device.Name, MaxWidth = 190, TextTrimming = TextTrimming.CharacterEllipsis });
-                    labels.Children.Add(new TextBlock { Text = "Paired", FontSize = 12, Opacity = .75 });
+                    labels.Children.Add(new TextBlock { Text = ShellText.Get("Paired"), FontSize = 12, Opacity = .75 });
                     line.Children.Add(labels);
                     panel.Children.Add(new Border { Child = line, Height = 68, BorderThickness = new Thickness(0, 1, 0, 0),
                         BorderBrush = new SolidColorBrush(Color.FromArgb(25, 0, 0, 0)) });
@@ -533,7 +535,14 @@ namespace factoryos_10x_shell.Controls
             }
         }
 
-        private IEnumerable<string> SearchResults(string query)
+        private sealed class SettingSuggestion
+        {
+            public string Page { get; set; }
+            public string Title { get; set; }
+            public override string ToString() => Title;
+        }
+
+        private IEnumerable<SettingSuggestion> SearchResults(string query)
         {
             if (string.IsNullOrWhiteSpace(query)) yield break;
             foreach (var section in sections)
@@ -542,10 +551,12 @@ namespace factoryos_10x_shell.Controls
                 {
                     if (!item.IsEnabled) continue;
                     string page = (string)item.Tag;
-                    string title = page == "Apps" ? "Installed apps" : ModernLabel(page);
+                    string title = page == "Apps" ? ShellText.Get("Installed apps") : ModernLabel(page);
                     descriptions.TryGetValue(page, out string description);
-                    if ((section.Key + " " + title + " " + description).IndexOf(query.Trim(), StringComparison.CurrentCultureIgnoreCase) >= 0)
-                        yield return title;
+                    string keywords = string.Join(" ", ModernLabel(section.Key), title, ShellText.Get(description),
+                        section.Key, page, description);
+                    if (ShellText.ContainsText(keywords, query.Trim()))
+                        yield return new SettingSuggestion { Page = page, Title = title };
                 }
             }
         }
@@ -558,10 +569,10 @@ namespace factoryos_10x_shell.Controls
 
         private void ModernSearch_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
         {
-            string choice = args.ChosenSuggestion as string ?? SearchResults(args.QueryText).FirstOrDefault();
+            var choice = args.ChosenSuggestion as SettingSuggestion ?? SearchResults(args.QueryText).FirstOrDefault();
             if (choice == null) return;
             if (sender == CompactSearch) CompactSearchFlyout.Hide();
-            NavigateToSetting(choice == "Installed apps" ? "Apps" : choice == "Power & battery" ? "Power & sleep" : choice);
+            NavigateToSetting(choice.Page);
         }
     }
 }

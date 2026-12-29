@@ -162,6 +162,7 @@
     <ClInclude Include="Bridge\GDI\DirectWriteText.h" />
     <ClInclude Include="Bridge\GuestRegistry.h" />
     <ClInclude Include="Bridge\GuestResources.h" />
+    <ClInclude Include="Bridge\GuestMessages.h" />
     <ClInclude Include="Bridge\CRT\MsvcrtShims.h" />
     <ClInclude Include="Bridge\CRT\CrtData.h" />
     <ClInclude Include="Bridge\CRT\CrtProcessState.h" />
@@ -315,6 +316,10 @@
     <ClCompile Include="Bridge\MouseInput.cpp" />
     <ClCompile Include="Bridge\GDI\MiniGdi.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="Bridge\X86\GuestX86Desktop.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <CompileAsWinRT>false</CompileAsWinRT>
     </ClCompile>
     <ClCompile Include="Bridge\X86\GuestX86.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>

@@ -80,6 +80,7 @@
     <ClInclude Include="GeckoHost.h" />
     <ClInclude Include="GeckoWindow.h" />
     <ClInclude Include="DesktopMode.Gecko.GeckoHost.h" />
+    <ClInclude Include="client\MemoryPressure.h" />
     <ClInclude Include="client\DownloadBroker.h" />
     <ClInclude Include="client\DrmBridge.h" />
     <ClInclude Include="client\EngineView.h" />

@@ -113,9 +113,22 @@ namespace Win32Bridge { namespace Bridge { namespace I386 {
                 const auto result = BridgeGetFileAttributesW(path);
                 return result == MAXDWORD ? fail(BridgeGetLastError(), result) : result;
             }
-            if (a[4] || a[7] || (a[6] & FILE_FLAG_OVERLAPPED)) return fail(ERROR_NOT_SUPPORTED, invalid);
-            HANDLE file = width == 2 ? BridgeCreateFileW(path, a[2], a[3], nullptr, a[5], a[6], nullptr)
-                : BridgeCreateFileA(reinterpret_cast<LPCSTR>(path), a[2], a[3], nullptr, a[5], a[6], nullptr);
+            if (a[7] || (a[6] & FILE_FLAG_OVERLAPPED)) return fail(ERROR_NOT_SUPPORTED, invalid);
+            SECURITY_ATTRIBUTES security{};
+            if (a[4])
+            {
+                constexpr DWORD GuestSecuritySize = 3 * sizeof(DWORD);
+                if (!x86_span_mapped(cpu, a[4], GuestSecuritySize))
+                    return fail(ERROR_NOACCESS, invalid);
+                if (x86_mem_read32(cpu, a[4]) < GuestSecuritySize)
+                    return fail(ERROR_INVALID_PARAMETER, invalid);
+                security.nLength = sizeof(security);
+                security.bInheritHandle = x86_mem_read32(cpu, a[4] + 8) != 0;
+                // Guest ACL pointers never cross the ABI. The shared shim uses only inheritance.
+            }
+            auto attributes = a[4] ? &security : nullptr;
+            HANDLE file = width == 2 ? BridgeCreateFileW(path, a[2], a[3], attributes, a[5], a[6], nullptr)
+                : BridgeCreateFileA(reinterpret_cast<LPCSTR>(path), a[2], a[3], attributes, a[5], a[6], nullptr);
             const DWORD status = BridgeGetLastError();
             if (file == INVALID_HANDLE_VALUE) return fail(status, invalid);
             const DWORD token = files.Insert(file);

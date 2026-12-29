@@ -22,7 +22,8 @@ static bool CheckX86Imports()
     for (size_t i = 0; i < ARRAYSIZE(entries); ++i)
     {
         const auto& item = entries[i];
-        if (item.words >= ARRAYSIZE(words) || item.PopBytes() != (item.crt ? 4 : 4 * (1 + item.words))) return false;
+        const bool callerPops=item.crt || !wcscmp(item.name,L"wsprintfA") || !wcscmp(item.name,L"wsprintfW");
+        if (item.words >= ARRAYSIZE(words) || item.PopBytes() != (callerPops ? 4 : 4 * (1 + item.words))) return false;
         cpu->regs.eip = Gate(item.crt ? UcrtToken : item.module, item.name);
         cpu->regs.esp = stack;
         CallFrame frame;

@@ -91,7 +91,7 @@ namespace factoryos_10x_shell.Views
                     NetworkControl.Icon = "\uE701";
                 else
                     NetworkControl.Icon = "\uE839";
-                NetworkControl.Subtext = "Connected";
+                NetworkControl.Subtext = ShellText.Get("Connected");
                 NetworkControl.IsChecked = true;
             }
             catch { SetNetworkDisconnected(); }
@@ -100,7 +100,7 @@ namespace factoryos_10x_shell.Views
         private void SetNetworkDisconnected()
         {
             NetworkControl.Icon = "\uE774";
-            NetworkControl.Subtext = "Not connected";
+            NetworkControl.Subtext = ShellText.Get("Not connected");
             NetworkControl.IsChecked = false;
         }
 

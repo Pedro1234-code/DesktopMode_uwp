@@ -89,6 +89,8 @@ namespace factoryos_10x_shell.Views
             windowManager = App.ServiceProvider.GetRequiredService<IWindowManagerService>();
             startManager = App.ServiceProvider.GetRequiredService<IStartManagerService>();
             DataContext = App.ServiceProvider.GetRequiredService<StartMenuViewModel>();
+            foreach (var app in ViewModel.StartIcons)
+                app.IconName = ShellText.AppName(app.AppId, app.IconName);
             Loaded += (s, e) =>
             {
                 UpdateSearchKeyboardPolicy();
@@ -117,19 +119,65 @@ namespace factoryos_10x_shell.Views
         private readonly CollectionViewSource m_windows11GroupedApps = new CollectionViewSource { IsSourceGrouped = true };
         private IReadOnlyList<StartIconModel> m_windows11SearchResults = Array.Empty<StartIconModel>();
         public ObservableCollection<StartIconModel> Windows11RecentApps { get; } = new ObservableCollection<StartIconModel>();
-        private static readonly List<StartIconModel> RecentEntries = new List<StartIconModel>();
+        private const string RecentKey = "Windows11.StartRecent";
+        private static readonly List<StartIconModel> RecentEntries = LoadRecent();
+        private static List<StartIconModel> LoadRecent()
+        {
+            var entries = new List<StartIconModel>();
+            try
+            {
+                if (ApplicationData.Current.LocalSettings.Values[RecentKey] is ApplicationDataCompositeValue saved)
+                {
+                    for (int i = 0; i < 12; i++)
+                    {
+                        if (saved.TryGetValue("app" + i, out var id) && id is string appId)
+                            entries.Add(new StartIconModel { AppId = appId });
+                        else if (saved.TryGetValue("file" + i, out var value) && value is string token &&
+                            saved.TryGetValue("name" + i, out var name) &&
+                            Windows.Storage.AccessCache.StorageApplicationPermissions.MostRecentlyUsedList.ContainsItem(token))
+                            entries.Add(new StartIconModel { Data = token, IconName = name as string, IconGlyph = "\uE8A5" });
+                    }
+                }
+            }
+            catch (Exception ex) { Debug.WriteLine($"Start recent load: {ex.HResult:X8}"); }
+            return entries;
+        }
+
+        private static void SaveRecent()
+        {
+            if (RecentEntries.Count > 12) RecentEntries.RemoveRange(12, RecentEntries.Count - 12);
+            try
+            {
+                var saved = new ApplicationDataCompositeValue();
+                for (int i = 0; i < RecentEntries.Count; i++)
+                {
+                    var entry = RecentEntries[i];
+                    if (entry.Data is string token)
+                    {
+                        saved["file" + i] = token;
+                        saved["name" + i] = entry.IconName;
+                    }
+                    else if (entry.AppId != null) saved["app" + i] = entry.AppId;
+                }
+                ApplicationData.Current.LocalSettings.Values[RecentKey] = saved;
+            }
+            catch (Exception ex) { Debug.WriteLine($"Start recent save: {ex.HResult:X8}"); }
+        }
         internal Func<StorageFile, StorageFolder, Task> OpenRecentFile { get; set; }
 
         internal static void RememberFile(StorageFile file)
         {
             if (!AppState.Instance.UseWindows11Skin || file == null || string.IsNullOrEmpty(file.Path)) return;
-            RecentEntries.RemoveAll(entry => entry.Data is StorageFile old &&
-                string.Equals(old.Path, file.Path, StringComparison.OrdinalIgnoreCase));
+            object reference = file;
+            try { reference = Windows.Storage.AccessCache.StorageApplicationPermissions.MostRecentlyUsedList.Add(file); }
+            catch (Exception ex) { Debug.WriteLine($"Start recent access: {ex.HResult:X8}"); }
+            RecentEntries.RemoveAll(entry => Equals(entry.Data, reference) || (entry.Data is StorageFile old &&
+                string.Equals(old.Path, file.Path, StringComparison.OrdinalIgnoreCase)));
             RecentEntries.Insert(0, new StartIconModel
             {
-                IconName = file.Name, Data = file, IconGlyph = "\uE8A5"
+                IconName = file.Name, Data = reference, IconGlyph = "\uE8A5"
             });
-            if (RecentEntries.Count > 12) RecentEntries.RemoveAt(12);
+            SaveRecent();
         }
         private bool m_pinsExpanded = true;
         private bool m_recentExpanded;
@@ -178,7 +226,7 @@ namespace factoryos_10x_shell.Views
                 IconSource = GetWebAppIcon(app.IconUri),
                 IconGlyph = string.IsNullOrEmpty(app.IconUri) ? "\uE774" : string.Empty,
                 Data = app
-            })).OrderBy(app => app.IconName, StringComparer.CurrentCultureIgnoreCase).ToList();
+            })).OrderBy(app => app.IconName, StringComparer.Create(ShellText.FormattingCulture, true)).ToList();
 
             bool tiles = !m_searching && (m_startView == "Grid" || m_startView == "Category");
             bool category = tiles && m_startView == "Category";
@@ -187,7 +235,7 @@ namespace factoryos_10x_shell.Views
             Windows11NoResults.Visibility = m_searching && apps.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             AlphabetBack.Visibility = Windows11AlphabetView.Visibility = m_windows11ShowAlphabet ? Visibility.Visible : Visibility.Collapsed;
             Windows11AllApps.Visibility = m_windows11ShowAlphabet ? Visibility.Collapsed : Visibility.Visible;
-            StartViewLabel.Text = "View: " + m_startView;
+            StartViewLabel.Text = ShellText.Get("View") + ": " + ShellText.Get(m_startView);
             var panel = (ItemsPanelTemplate)Resources[category ? "CategoryItemsPanelTemplate" : tiles ? "GridItemsPanelTemplate" : "ListItemsPanelTemplate"];
             if (Windows11AllApps.ItemsPanel != panel) Windows11AllApps.ItemsPanel = panel;
             Windows11AllApps.ItemTemplate = (DataTemplate)Resources[category ? "AllAppsCategoryViewItemDataTemplateGrid_2511" : tiles ? "PinnedListItemDataTemplate" : "StartListEntry"];
@@ -198,11 +246,11 @@ namespace factoryos_10x_shell.Views
                 return;
             }
 
-            var collation = new CharacterGroupings();
+            var collation = new CharacterGroupings(ShellText.LanguageTag);
             m_windows11AppGroups = apps
                 .GroupBy(app => category ? StartCategory(app) : GetWindows11AppGroupKey(app.IconName, collation), StringComparer.OrdinalIgnoreCase)
                 .OrderBy(group => group.Key == "&" ? 0 : group.Key == "#" ? 1 : group.Key == Windows11AppGroup.OtherScripts ? 3 : 2)
-                .ThenBy(group => group.Key, StringComparer.CurrentCultureIgnoreCase)
+                .ThenBy(group => group.Key, StringComparer.Create(ShellText.FormattingCulture, true))
                 .Select(group => new Windows11AppGroup(group.Key, group, tiles)).ToList();
             if (category)
                 Windows11AllApps.ItemsSource = m_windows11AppGroups.Select(group => new StartCategoryCard(group)).ToList();
@@ -220,7 +268,7 @@ namespace factoryos_10x_shell.Views
                 if (app != null) m_windows11Pins.Add(app);
             }
             RefreshPinnedRows();
-            m_recentApps = RecentEntries.Select(entry => entry.Data is StorageFile ? entry : apps.FirstOrDefault(item => item.AppId == entry.AppId))
+            m_recentApps = RecentEntries.Select(entry => entry.Data != null ? entry : apps.FirstOrDefault(item => item.AppId == entry.AppId))
                 .Where(app => app != null).ToList();
             RefreshRecentRows();
         }
@@ -250,7 +298,7 @@ namespace factoryos_10x_shell.Views
 
         private static string StartCategory(StartIconModel app)
         {
-            if (app.Data is WebAppDefinition) return "Web apps";
+            if (app.Data is WebAppDefinition) return ShellText.Get("Web apps");
             switch (app.AppId)
             {
                 case "CoreShell.Firefox":
@@ -434,7 +482,7 @@ namespace factoryos_10x_shell.Views
             int count = m_pinsExpanded ? m_windows11Pins.Count : Math.Min(limit, m_windows11Pins.Count);
             PinnedListHeaderGrid.Visibility = Windows11Pins.Visibility = count == 0 ? Visibility.Collapsed : Visibility.Visible;
             ShowMorePinned.Visibility = m_windows11Pins.Count > limit ? Visibility.Visible : Visibility.Collapsed;
-            ShowMorePinnedButtonText.Text = m_pinsExpanded ? "Show less" : "Show more";
+            ShowMorePinnedButtonText.Text = m_pinsExpanded ? ShellText.Get("Show less") : ShellText.Get("Show more");
             PinChevron.Glyph = m_pinsExpanded ? "\uE70E" : "\uE70D";
             Windows11Pins.Height = Math.Ceiling(count / (double)m_pinColumns) * 84;
             SyncRows(Windows11PinnedApps, m_windows11Pins, count);
@@ -444,7 +492,7 @@ namespace factoryos_10x_shell.Views
         {
             Windows11Recommended.Visibility = m_recentApps.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
             ShowMoreSuggestionsButton.Visibility = m_recentApps.Count > 4 ? Visibility.Visible : Visibility.Collapsed;
-            RecentToggleLabel.Text = m_recentExpanded ? "Show less" : "Show all";
+            RecentToggleLabel.Text = m_recentExpanded ? ShellText.Get("Show less") : ShellText.Get("Show all");
             RecentChevron.Glyph = m_recentExpanded ? "\uE76B" : "\uE76C";
             SyncRows(Windows11RecentApps, m_recentApps, m_recentExpanded ? m_recentApps.Count : Math.Min(4, m_recentApps.Count));
             SizeRecentGrid();
@@ -517,7 +565,7 @@ namespace factoryos_10x_shell.Views
                     }
                 };
                 Windows.UI.Xaml.Automation.AutomationProperties.SetName(button,
-                    recent ? "Recently added" : otherScripts ? "Other scripts" : key);
+                    recent ? ShellText.Get("Recently added") : otherScripts ? ShellText.Get("Other scripts") : key);
                 button.Click += Windows11AlphabetLetter_Click;
                 if (index % columns == 0)
                     grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -564,14 +612,20 @@ namespace factoryos_10x_shell.Views
         {
             if (app == null) return;
             m_categoryFlyout?.Hide();
-            if (app.Data is StorageFile file && OpenRecentFile != null)
+            if (RecentEntries.Contains(app) && app.Data != null && OpenRecentFile != null)
             {
                 startManager.RequestStartVisibilityChange(false);
-                try { await OpenRecentFile(file, await file.GetParentAsync()); }
+                try
+                {
+                    var file = app.Data as StorageFile ??
+                        await Windows.Storage.AccessCache.StorageApplicationPermissions.MostRecentlyUsedList.GetFileAsync((string)app.Data);
+                    await OpenRecentFile(file, await file.GetParentAsync());
+                }
                 catch (Exception)
                 {
                     RecentEntries.Remove(app);
-                    await new ContentDialog { Title = "Could not open this file.", CloseButtonText = "OK" }.ShowAsync();
+                    SaveRecent();
+                    await new ContentDialog { Title = ShellText.Get("Could not open this file."), CloseButtonText = "OK" }.ShowAsync();
                 }
                 return;
             }
@@ -579,7 +633,7 @@ namespace factoryos_10x_shell.Views
             {
                 RecentEntries.RemoveAll(entry => entry.AppId == app.AppId);
                 RecentEntries.Insert(0, new StartIconModel { AppId = app.AppId });
-                if (RecentEntries.Count > 12) RecentEntries.RemoveAt(12);
+                SaveRecent();
             }
             if (app.Data is WebAppDefinition webApp)
             {
@@ -599,10 +653,10 @@ namespace factoryos_10x_shell.Views
             var menu = new MenuFlyout();
             menu.Opened += ContextFlyout_Opened;
             menu.Closed += ContextFlyout_Closed;
-            if (app.Data is StorageFile)
+            if (RecentEntries.Contains(app) && app.Data != null)
             {
-                var remove = new MenuFlyoutItem { Text = "Remove from Recent" };
-                remove.Click += (s, args) => { RecentEntries.Remove(app); UpdateWindows11Start(); };
+                var remove = new MenuFlyoutItem { Text = ShellText.Get("Remove from Recent") };
+                remove.Click += (s, args) => { RecentEntries.Remove(app); SaveRecent(); UpdateWindows11Start(); };
                 menu.Items.Add(remove);
                 menu.ShowAt(target);
                 e.Handled = true;
@@ -612,7 +666,7 @@ namespace factoryos_10x_shell.Views
             if (!string.IsNullOrEmpty(app.AppId))
             {
                 bool pinned = ids.Contains(app.AppId);
-                var pin = new MenuFlyoutItem { Text = pinned ? "Unpin from Start" : "Pin to Start" };
+                var pin = new MenuFlyoutItem { Text = pinned ? ShellText.Get("Unpin from Start") : ShellText.Get("Pin to Start") };
                 pin.Click += (s, args) =>
                 {
                     if (pinned) ids.Remove(app.AppId);
@@ -625,13 +679,13 @@ namespace factoryos_10x_shell.Views
             }
             if (app.Data is WebAppDefinition webApp)
             {
-                var pin = new MenuFlyoutItem { Text = "Pin to taskbar", DataContext = webApp };
+                var pin = new MenuFlyoutItem { Text = ShellText.Get("Pin to taskbar"), DataContext = webApp };
                 pin.Click += PinWebApp_Click;
                 menu.Items.Add(pin);
                 var open = new MenuFlyoutItem { Text = webApp.NewInstanceText, DataContext = webApp };
                 open.Click += NewWebAppWindow_Click;
                 menu.Items.Add(open);
-                var uninstall = new MenuFlyoutItem { Text = "Uninstall", DataContext = webApp };
+                var uninstall = new MenuFlyoutItem { Text = ShellText.Get("Uninstall"), DataContext = webApp };
                 uninstall.Click += UninstallWebApp_Click;
                 menu.Items.Add(uninstall);
             }
@@ -642,7 +696,7 @@ namespace factoryos_10x_shell.Views
                 pin.Click += PinToTaskbar_Click;
                 menu.Items.Add(pin);
             }
-            var desktopShortcut = new MenuFlyoutItem { Text = "Create desktop shortcut", DataContext = app };
+            var desktopShortcut = new MenuFlyoutItem { Text = ShellText.Get("Create desktop shortcut"), DataContext = app };
             desktopShortcut.Click += CreateDesktopShortcut_Click;
             menu.Items.Add(desktopShortcut);
             menu.ShowAt(target);
@@ -661,7 +715,7 @@ namespace factoryos_10x_shell.Views
             Windows10XContent.Visibility = legacyVisibility;
             Windows10XStartBody.Visibility = legacyVisibility;
             LegacyFooterSpacer.Visibility = legacyVisibility;
-            AppsHeading.Text = windows11 ? "Apps" : "My apps";
+            AppsHeading.Text = windows11 ? ShellText.Get("Apps") : ShellText.Get("My apps");
             StartSurface.CornerRadius = new CornerRadius(windows11 ? 8 : 4);
             SearchRow.Height = new GridLength(windows11 ? 64 : 120);
             StartSurface.MaxHeight = windows11 ? 890 : 685;
@@ -698,7 +752,7 @@ namespace factoryos_10x_shell.Views
             }
             AppSearchBox.Margin = windows11 ? new Thickness(6, 0, 8, 0) : new Thickness(10, 8, 10, 0);
             AppSearchBox.VerticalAlignment = windows11 ? VerticalAlignment.Center : VerticalAlignment.Top;
-            AppSearchBox.PlaceholderText = windows11 ? "Search for apps, settings, and documents" : "Search the web or your devices";
+            AppSearchBox.PlaceholderText = windows11 ? ShellText.Get("Search for apps, settings, and documents") : ShellText.Get("Search the web or your devices");
             AppListShow.CornerRadius = new CornerRadius(windows11 ? 5 : 10);
             PowerButton.Width = SettingsButton.Width = windows11 ? 48 : 75;
 
@@ -878,7 +932,7 @@ namespace factoryos_10x_shell.Views
             else if (!searching && m_searching)
                 StartSurface.MinHeight = 0;
             m_searching = searching;
-            bool Matches(string name) => !searching || CultureInfo.CurrentCulture.CompareInfo.IndexOf(
+            bool Matches(string name) => !searching || ShellText.FormattingCulture.CompareInfo.IndexOf(
                 name ?? string.Empty, query, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
 
             m_filteredApps = ViewModel.StartIcons.Concat(m_shortcuts).Where(app => Matches(app.IconName)).ToList();
@@ -953,7 +1007,7 @@ namespace factoryos_10x_shell.Views
                 string.Equals(item.AppId, app.AppId, StringComparison.OrdinalIgnoreCase));
 
         private void UpdateTaskbarPinMenuItem(MenuFlyoutItem item, StartIconModel app) =>
-            item.Text = FindTaskbarPin(app) == null ? "Pin to taskbar" : "Unpin from taskbar";
+            item.Text = FindTaskbarPin(app) == null ? ShellText.Get("Pin to taskbar") : ShellText.Get("Unpin from taskbar");
 
         private void RefreshAccount()
         {
@@ -973,7 +1027,7 @@ namespace factoryos_10x_shell.Views
                 return;
             }
             var menu = new MenuFlyout();
-            var lockItem = new MenuFlyoutItem { Text = "Lock", Icon = new FontIcon { Glyph = "\uE72E" } };
+            var lockItem = new MenuFlyoutItem { Text = ShellText.Get("Lock"), Icon = new FontIcon { Glyph = "\uE72E" } };
             lockItem.Click += (s, args) =>
             {
                 startManager.RequestStartVisibilityChange(false);
@@ -993,7 +1047,7 @@ namespace factoryos_10x_shell.Views
 
         private async void InstallWebAppButton_Click(object sender, RoutedEventArgs e)
         {
-            var nameBox = new TextBox { PlaceholderText = "App name (optional)" };
+            var nameBox = new TextBox { PlaceholderText = ShellText.Get("App name (optional)") };
             var urlBox = new TextBox { PlaceholderText = "https://example.com" };
             var browserBox = new ComboBox { Header = "Open with", HorizontalAlignment = HorizontalAlignment.Stretch };
             browserBox.Items.Add("Edge WebView2");
@@ -1004,7 +1058,7 @@ namespace factoryos_10x_shell.Views
             panel.Children.Add(nameBox);
             panel.Children.Add(urlBox);
             panel.Children.Add(browserBox);
-            var dialog = new ContentDialog { Title = "Install web app", Content = panel, PrimaryButtonText = "Install", CloseButtonText = "Cancel" };
+            var dialog = new ContentDialog { Title = ShellText.Get("Install web app"), Content = panel, PrimaryButtonText = ShellText.Get("Install"), CloseButtonText = ShellText.Get("Cancel") };
             ContentDialogResult installResult;
             MainPage.SetPopupCursorVisibility(true);
             try { installResult = await dialog.ShowAsync(); }
@@ -1019,7 +1073,7 @@ namespace factoryos_10x_shell.Views
             }
             catch (ArgumentException exception)
             {
-                await new ContentDialog { Title = "Invalid address", Content = exception.Message, CloseButtonText = "OK" }.ShowAsync();
+                await new ContentDialog { Title = ShellText.Get("Invalid address"), Content = exception.Message, CloseButtonText = "OK" }.ShowAsync();
             }
         }
 
@@ -1073,14 +1127,17 @@ namespace factoryos_10x_shell.Views
             try
             {
                 if (item.DataContext is StartIconModel app)
+                {
+                    await InstalledAppIcon.SaveAsync(app.AppId, app.IconBytes);
                     await DesktopItems.CreateShortcutAsync(app.AppId, app.IconName);
+                }
                 else if (item.DataContext is WebAppDefinition webApp)
                     await DesktopItems.CreateShortcutAsync("web:" + webApp.Id, webApp.Name);
             }
             catch (Exception error)
             {
                 ShellDiagnostics.RecordException("Creating desktop shortcut", error);
-                await new ContentDialog { Title = "Could not create desktop shortcut", CloseButtonText = "OK" }.ShowAsync();
+                await new ContentDialog { Title = ShellText.Get("Could not create desktop shortcut"), CloseButtonText = "OK" }.ShowAsync();
             }
         }
 

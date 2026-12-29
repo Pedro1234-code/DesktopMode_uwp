@@ -2008,6 +2008,57 @@ namespace
         SetEvent(state->done);
     }
 
+    int VersionContracts(HWND)
+    {
+        const auto nt = GetModuleHandleW(L"ntdll.dll");
+        const auto get = reinterpret_cast<LONG (NTAPI*)(OSVERSIONINFOW*)>(
+            GetProcAddress(nt, "RtlGetVersion"));
+        const auto verify = reinterpret_cast<LONG (NTAPI*)(OSVERSIONINFOEXW*, DWORD, ULONGLONG)>(
+            GetProcAddress(nt, "RtlVerifyVersionInfo"));
+        if (!get || !verify) return ERROR_PROC_NOT_FOUND;
+        OSVERSIONINFOEXW v{};
+        v.dwOSVersionInfoSize = sizeof(v);
+        if (get(reinterpret_cast<OSVERSIONINFOW*>(&v)) || !v.wProductType || !v.dwMajorVersion)
+            return ERROR_INVALID_DATA;
+        const DWORD types = VER_MAJORVERSION | VER_MINORVERSION;
+        const auto mask = VerSetConditionMask(VerSetConditionMask(0, VER_MAJORVERSION,
+            VER_GREATER_EQUAL), VER_MINORVERSION, VER_GREATER_EQUAL);
+        if (verify(&v, types, mask)) return ERROR_INVALID_DATA;
+        ++v.dwMajorVersion;
+        if (verify(&v, types, mask) != static_cast<LONG>(0xc0000059) ||
+            VerifyVersionInfoW(&v, types, mask) || GetLastError() != ERROR_OLD_WIN_VERSION)
+            return ERROR_INVALID_DATA;
+        v.dwMajorVersion = 6;
+        v.dwMinorVersion = 1;
+        return VerifyVersionInfoW(&v, types, mask) ? 0 : ERROR_INVALID_DATA;
+    }
+
+    int AtomicLists(HWND)
+    {
+        const auto nt = GetModuleHandleW(L"ntdll.dll");
+        const auto kernel = GetModuleHandleW(L"kernel32.dll");
+        if (!nt || !kernel) return ERROR_MOD_NOT_FOUND;
+        const auto push = reinterpret_cast<decltype(&InterlockedPushEntrySList)>(
+            GetProcAddress(nt, "RtlInterlockedPushEntrySList"));
+        const auto batch = reinterpret_cast<PSLIST_ENTRY (WINAPI*)(PSLIST_HEADER,
+            PSLIST_ENTRY, PSLIST_ENTRY, ULONG)>(GetProcAddress(kernel, "InterlockedPushListSList"));
+        const auto depth = reinterpret_cast<decltype(&QueryDepthSList)>(
+            GetProcAddress(nt, "RtlQueryDepthSList"));
+        const auto flush = reinterpret_cast<decltype(&InterlockedFlushSList)>(
+            GetProcAddress(nt, "RtlInterlockedFlushSList"));
+        if (!push || !batch || !depth || !flush) return ERROR_PROC_NOT_FOUND;
+        SLIST_HEADER head{};
+        SLIST_ENTRY a{}, b{}, c{};
+        InitializeSListHead(&head);
+        if (push(&head, &a) || QueryDepthSList(&head) != 1) return ERROR_INVALID_DATA;
+        b.Next = &c;
+        if (batch(&head, &b, &c, 2) != &a || depth(&head) != 3 ||
+            InterlockedPopEntrySList(&head) != &b || InterlockedPushEntrySList(&head, &b) != &c ||
+            flush(&head) != &b || b.Next != &c || c.Next != &a || a.Next ||
+            depth(&head) || InterlockedPopEntrySList(&head)) return ERROR_INVALID_DATA;
+        return 0;
+    }
+
     int ThreadpoolWait(HWND)
     {
         WaitCallbackState state{};
@@ -3306,6 +3357,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
         {L"Process and thread diagnostics", ProcessDiagnostics},
         {L"Native timing buffers and thread descriptions", ThreadInformationContracts},
         {L"Native command line by process handle", ProcessCommandLineInformation},
+        {L"Windows version checks across Win32 and NT", VersionContracts},
+        {L"Atomic lists across Kernel32 and NTDLL", AtomicLists},
         {L"Thread pool waits", ThreadpoolWait},
         {L"Thread priority and handle access", ThreadScheduling},
         {L"CPU topology and memory status", ProcessorTopology},

@@ -37,7 +37,7 @@ namespace factoryos_10x_shell
         public static MainPage CurrentPage { get; private set; }
         // Xbox UWP's TV-oriented logical scale makes the current shell overly large.
         // Render an expanded logical canvas at this scale to retain full-screen coverage.
-        private const double XboxDesktopScale = 0.70;
+        internal const double XboxDesktopScale = 0.70;
         internal double DesktopScale => m_useXboxDesktopScale ? XboxDesktopScale : 1.0;
         private const double MouseCursorPixelSize = 16.0;
         private const string CustomCursorEnabledSettingKey = "CoreShell.CustomCursorEnabled";
@@ -55,13 +55,18 @@ namespace factoryos_10x_shell
         private readonly CoreCursor m_resizeHorizontalCursor;
         private readonly CoreCursor m_resizeVerticalCursor;
         private CoreCursor m_appliedCursor;
+        private const uint TransparentPointerId = 102;
+        private CoreCursor m_transparentPointer;
+        private bool m_pointerBound;
+        private readonly CoreDispatcher m_cursorDispatcher;
         private MouseDevice m_cursorMouseDevice;
         private readonly DispatcherTimer m_cursorTrackingTimer = new DispatcherTimer
         {
             Interval = TimeSpan.FromMilliseconds(100)
         };
         private bool m_customCursorActive;
-        private bool m_customCursorPresented;
+        private volatile bool m_customCursorPresented;
+        private int m_pendingMouseCheck;
         private bool m_customCursorReady;
         private bool m_customCursorBlocked;
         private bool m_cursorFramePending;
@@ -104,6 +109,8 @@ namespace factoryos_10x_shell
         {
             AppState.Instance.ApplyNavigationSoundPreference();
             this.InitializeComponent();
+            Language = ShellText.LanguageTag;
+            m_cursorDispatcher = Dispatcher;
             CurrentPage = this;
 
             m_useXboxDesktopScale = string.Equals(
@@ -278,7 +285,8 @@ namespace factoryos_10x_shell
             CurrentPage = this;
             try
             {
-                m_cursorMouseDevice = MouseDevice.GetForCurrentView();
+                // Xbox subscribes to the raw movement watchdog only if native selection fails.
+                if (!m_useXboxDesktopScale) m_cursorMouseDevice = MouseDevice.GetForCurrentView();
                 if (m_cursorMouseDevice != null) m_cursorMouseDevice.MouseMoved += CursorMouse_Moved;
             }
             catch (Exception)
@@ -287,6 +295,7 @@ namespace factoryos_10x_shell
                 m_cursorMouseDevice = null;
             }
             m_mouseInput.InputChanged += MouseInput_InputChanged;
+            if (m_useXboxDesktopScale && m_customCursorEnabled) UpdateCursorPresentation();
             Window.Current.Activated += Window_Activated;
             Window.Current.VisibilityChanged += UiHangWindow_VisibilityChanged;
             UpdateUiHangMonitoring(Window.Current.Visible);
@@ -365,9 +374,9 @@ namespace factoryos_10x_shell
             m_mouseInput.InputChanged -= MouseInput_InputChanged;
             if (m_cursorMouseDevice != null) m_cursorMouseDevice.MouseMoved -= CursorMouse_Moved;
             m_cursorMouseDevice = null;
-            ResetCursorFrames();
             m_customCursorActive = false;
             m_customCursorPresented = false;
+            ResetCursorFrames();
             m_customCursorReady = false;
             MouseCursor.Visibility = Visibility.Collapsed;
             Window.Current.Activated -= Window_Activated;
@@ -433,7 +442,7 @@ namespace factoryos_10x_shell
             DesktopScaleTransform.ScaleX = scale;
             DesktopScaleTransform.ScaleY = scale;
             MouseCursor.Width = MouseCursor.Height = MouseCursorPixelSize / scale;
-            if (m_customCursorPresented) PositionCustomCursor(m_cursorPosition.X, m_cursorPosition.Y);
+            if (m_customCursorPresented && !m_useXboxDesktopScale) PositionCustomCursor(m_cursorPosition.X, m_cursorPosition.Y);
 
             if (scale == 1.0)
             {
@@ -460,7 +469,8 @@ namespace factoryos_10x_shell
                 m_cursorPosition = new Point(m_lastMouseX, m_lastMouseY);
                 m_lastCursorAbsoluteMoveAt = m_lastMouseInputAt;
                 m_cursorTrackingTimer.Stop();
-                if (m_customCursorActive)
+                // Publish the same point XAML used for hit testing immediately.
+                if (m_customCursorActive && !m_pointerBound)
                     PositionCustomCursor(m_cursorPosition.X, m_cursorPosition.Y);
                 else if (m_customCursorEnabled && !m_customCursorReady)
                 {
@@ -492,11 +502,82 @@ namespace factoryos_10x_shell
             Windows.Storage.ApplicationData.Current.LocalSettings.Values.TryGetValue(
                 CustomCursorEnabledSettingKey, out object value) && value is bool enabled && enabled;
 
+        internal static event Action CursorStatusChanged;
+        internal static string CursorStatus => CurrentPage?.CursorStatusText;
+        private string CursorStatusText => string.IsNullOrEmpty(m_cursorFinding)
+            ? m_cursorStatus : m_cursorStatus + " " + m_cursorFinding;
+        private string m_cursorFinding;
+        private int m_cursorAttempt;
+        private int m_cursorSamples;
+        private long m_cursorAssignedAt;
+        private long m_nextCursorSample;
+        private bool m_cursorChangedAfterAssignment;
+
+        private void TraceXboxCursor(string detail)
+        {
+            // Checkpoints are written asynchronously. Include the attempt and monotonic time.
+            if (m_cursorAttempt <= 6 || m_cursorAttempt % 50 == 0)
+                ShellDiagnostics.RecordCheckpoint($"Xbox cursor #{m_cursorAttempt} t={m_uiResponsivenessClock.ElapsedMilliseconds}ms {detail}");
+        }
+
+        private void ObserveXboxCursor(string source)
+        {
+            if (!m_customCursorPresented || m_cursorChangedAfterAssignment) return;
+            long now = m_uiResponsivenessClock.ElapsedMilliseconds;
+            m_nextCursorSample = now + 250;
+            long elapsed = now - m_cursorAssignedAt;
+            try
+            {
+                var current = Window.Current.CoreWindow.PointerCursor;
+                if (current?.Type == CoreCursorType.Custom)
+                {
+                    if (source == "timer" && m_cursorSamples == 0)
+                    {
+                        TraceXboxCursor($"still Custom id={current.Id} after {elapsed}ms");
+                        ReportCursorStatus(ShellText.Format("Xbox still reports Custom (ID {0}) after {1} ms.", current.Id, elapsed));
+                    }
+                    return;
+                }
+                string shape = current?.Type.ToString() ?? "null";
+                TraceXboxCursor($"Custom changed to {shape} after {elapsed}ms at {source}, before Shell restore");
+                m_cursorChangedAfterAssignment = true;
+                m_cursorTrackingTimer.Stop();
+                if (m_cursorFinding == null || current?.Type == CoreCursorType.Arrow)
+                {
+                    m_cursorFinding = $"Last change: Custom to {shape} after {elapsed} ms ({source}).";
+                    CursorStatusChanged?.Invoke();
+                }
+            }
+            catch (Exception error)
+            {
+                m_cursorChangedAfterAssignment = true;
+                m_cursorTrackingTimer.Stop();
+                TraceXboxCursor($"observation failed at {source} hr=0x{error.HResult:X8}");
+                ReportCursorStatus(ShellText.Format("Cursor readback failed after {0} ms (0x{1}).", elapsed, error.HResult.ToString("X8")));
+            }
+        }
+        private string m_cursorStatus;
+
+        private void ReportCursorStatus(string status)
+        {
+            if (!m_useXboxDesktopScale || m_cursorStatus == status) return;
+            m_cursorStatus = status;
+            CursorStatusChanged?.Invoke();
+        }
+
         public static void SetCustomCursorEnabled(bool enabled)
         {
             Windows.Storage.ApplicationData.Current.LocalSettings.Values[CustomCursorEnabledSettingKey] = enabled;
             if (CurrentPage != null)
             {
+                if (CurrentPage.m_useXboxDesktopScale)
+                {
+                    CurrentPage.m_appliedCursor = null;
+                    CurrentPage.m_transparentPointer = null;
+                    CurrentPage.m_cursorFinding = null;
+                    CurrentPage.m_cursorAttempt = 0;
+                    CurrentPage.ReportCursorStatus(null);
+                }
                 CurrentPage.m_customCursorEnabled = enabled;
                 CurrentPage.m_customCursorReady = false;
                 CurrentPage.m_customCursorBlocked = false;
@@ -539,6 +620,9 @@ namespace factoryos_10x_shell
 
         private void ContentRoot_PointerMoved(object sender, PointerRoutedEventArgs e)
         {
+            if (m_useXboxDesktopScale && m_customCursorPresented && !m_cursorChangedAfterAssignment &&
+                m_uiResponsivenessClock.ElapsedMilliseconds >= m_nextCursorSample)
+                ObserveXboxCursor("XAML move");
             var source = e.OriginalSource as DependencyObject;
             if (source != null && ReferenceEquals(source, m_lastResizePointerSource)) return;
             m_lastResizePointerSource = source;
@@ -558,7 +642,20 @@ namespace factoryos_10x_shell
                 }
                 if (element == ContentRoot) break;
             }
-            if (corner == m_hoveredResizeCorner) return;
+            if (corner == m_hoveredResizeCorner)
+            {
+                // An embedded host can hand back the standard arrow on exit.
+                // Only inspect it when the XAML hit target changes. Respect
+                // pointer lock (null), text selection and other native shapes.
+                if (m_useXboxDesktopScale && m_customCursorEnabled && !m_customCursorBlocked &&
+                    !corner.HasValue && m_isWindowActive && !m_hasOpenXamlPopup &&
+                    Window.Current.CoreWindow.PointerCursor?.Type == CoreCursorType.Arrow)
+                {
+                    m_appliedCursor = null;
+                    UpdateCursorPresentation();
+                }
+                return;
+            }
             if (corner.HasValue && (m_hasOpenXamlPopup || m_popupCursorRequests > 0))
                 m_hasOpenXamlPopup = VisualTreeHelper.GetOpenPopups(Window.Current).Count > 0;
             m_hoveredResizeCorner = corner;
@@ -567,22 +664,50 @@ namespace factoryos_10x_shell
 
         private void UpdateCursorPresentation()
         {
-            bool canUseShellCursor = m_isWindowActive && !m_hasOpenXamlPopup;
+            bool canUseShellCursor = m_isWindowActive && !m_hasOpenXamlPopup &&
+                (!m_useXboxDesktopScale || m_popupCursorRequests == 0);
             CoreCursor cursor = m_systemArrowCursor;
             if (canUseShellCursor && m_hoveredResizeCorner.HasValue)
                 cursor = GetSystemResizeCursor(m_hoveredResizeCorner.Value);
 
+            if (m_useXboxDesktopScale && m_customCursorEnabled && !m_cursorImageReady && !m_customCursorBlocked)
+            {
+                // A collapsed Image can defer decoding until it participates in layout.
+                MouseCursor.Opacity = 0;
+                MouseCursor.Visibility = Visibility.Visible;
+            }
+            if (m_useXboxDesktopScale && m_customCursorEnabled && !m_customCursorBlocked)
+            {
+                if (!canUseShellCursor)
+                    ReportCursorStatus(!m_isWindowActive ? "Waiting for window activation." :
+                        ShellText.Format("System pointer requested (popup={0}, requests={1}).", m_hasOpenXamlPopup, m_popupCursorRequests));
+                else if (!m_cursorImageReady) ReportCursorStatus("Waiting for the pointer PNG.");
+                else if (!m_customCursorReady) ReportCursorStatus("Move the mouse to activate the Desktop Mode pointer.");
+                else if (!m_customCursorActive) ReportCursorStatus("Activating the Desktop Mode pointer…");
+            }
             bool showCustom = ReferenceEquals(cursor, m_systemArrowCursor) &&
                 canUseShellCursor && m_popupCursorRequests == 0 && m_customCursorEnabled &&
                 m_customCursorReady && m_cursorImageReady && !m_customCursorBlocked &&
-                m_cursorMouseDevice != null;
+                (m_useXboxDesktopScale || m_cursorMouseDevice != null);
             var coreWindow = Window.Current.CoreWindow;
 
             if (showCustom)
             {
-                if (m_customCursorActive) return;
-                PositionCustomCursor(m_cursorPosition.X, m_cursorPosition.Y);
+                if (m_customCursorActive)
+                {
+                    if (m_useXboxDesktopScale && m_customCursorPresented &&
+                        coreWindow.PointerCursor?.Type == CoreCursorType.Arrow)
+                    {
+                        ObserveXboxCursor("before reapply");
+                        m_customCursorPresented = false;
+                        ResetCursorFrames();
+                        QueueCursorFrame();
+                    }
+                    return;
+                }
+                if (!m_pointerBound) PositionCustomCursor(m_cursorPosition.X, m_cursorPosition.Y);
                 m_customCursorActive = true;
+                MouseCursor.Opacity = 1;
                 MouseCursor.Visibility = Visibility.Visible;
                 QueueCursorFrame();
                 return;
@@ -590,6 +715,20 @@ namespace factoryos_10x_shell
 
             if (m_customCursorActive || !ReferenceEquals(m_appliedCursor, cursor))
             {
+                if (m_useXboxDesktopScale && m_customCursorPresented)
+                {
+                    ObserveXboxCursor("before Shell restore");
+                    string reason = !m_customCursorEnabled ? "disabled" :
+                        !m_isWindowActive ? "inactive" : m_hasOpenXamlPopup ? "XAML popup" :
+                        m_popupCursorRequests > 0 ? "host request" :
+                        m_hoveredResizeCorner.HasValue ? "resize" : "not ready";
+                    TraceXboxCursor($"Shell requested {cursor.Type} ({reason})");
+                    if (m_customCursorEnabled && m_cursorFinding == null)
+                    {
+                        m_cursorFinding = $"Last Shell switch: {cursor.Type} ({reason}).";
+                        CursorStatusChanged?.Invoke();
+                    }
+                }
                 coreWindow.PointerCursor = cursor;
                 m_appliedCursor = cursor;
             }
@@ -622,6 +761,16 @@ namespace factoryos_10x_shell
 
         private void CursorMouse_Moved(MouseDevice sender, MouseEventArgs args)
         {
+            if (!m_cursorDispatcher.HasThreadAccess)
+            {
+                if (m_customCursorPresented && System.Threading.Interlocked.Exchange(ref m_pendingMouseCheck, 1) == 0)
+                    _ = m_cursorDispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
+                    {
+                        System.Threading.Interlocked.Exchange(ref m_pendingMouseCheck, 0);
+                        CursorMouse_Moved(sender, args);
+                    });
+                return;
+            }
             if (!m_customCursorPresented || m_cursorTrackingTimer.IsEnabled ||
                 m_uiResponsivenessClock.ElapsedMilliseconds - m_lastCursorAbsoluteMoveAt < 32)
                 return;
@@ -640,9 +789,20 @@ namespace factoryos_10x_shell
             m_cursorTrackingTimer.Stop();
             if (!m_customCursorPresented) return;
 
-            // Raw packets without absolute movement indicate that hiding
-            // the system cursor interrupted the Xbox input path.
+            if (m_useXboxDesktopScale)
+            {
+                if (m_cursorSamples > 0)
+                {
+                    --m_cursorSamples;
+                    ObserveXboxCursor("timer");
+                    if (m_cursorSamples > 0 && !m_cursorChangedAfterAssignment)
+                        m_cursorTrackingTimer.Start();
+                }
+                return;
+            }
+            // Desktop-only watchdog.
             m_customCursorBlocked = true;
+            ShellDiagnostics.RecordCheckpoint("Cursor: raw movement without absolute position, restored native arrow");
             UpdateCursorPresentation();
         }
 
@@ -665,24 +825,94 @@ namespace factoryos_10x_shell
                 QueueCursorFrame();
                 return;
             }
+            string stage = "create";
             try
             {
-                Window.Current.CoreWindow.PointerCursor = null;
-                m_appliedCursor = null;
+                var window = Window.Current.CoreWindow;
+                if (m_useXboxDesktopScale)
+                {
+                    ++m_cursorAttempt;
+                    m_cursorChangedAfterAssignment = false;
+                    // Keep absolute input, pointer capture and hit testing owned by XAML.
+                    m_transparentPointer ??= new CoreCursor(CoreCursorType.Custom, TransparentPointerId);
+                    stage = "assign";
+                    window.PointerCursor = m_transparentPointer;
+                    stage = "read back";
+                    var applied = window.PointerCursor;
+                    // Only the transparent cursor is packaged. A custom cursor
+                    // need not round-trip its group ID to keep native input active.
+                    if (applied?.Type != CoreCursorType.Custom)
+                    {
+                        m_customCursorBlocked = true;
+                        string reason = $"Xbox returned {applied?.Type.ToString() ?? "null"} after assigning cursor {TransparentPointerId}.";
+                        TraceXboxCursor("immediate readback: " + reason);
+                        UpdateCursorPresentation();
+                        ReportCursorStatus(reason);
+                        return;
+                    }
+                    m_cursorAssignedAt = m_uiResponsivenessClock.ElapsedMilliseconds;
+                    m_nextCursorSample = m_cursorAssignedAt;
+                    TraceXboxCursor($"immediate readback Custom id={applied.Id}, requested={TransparentPointerId}");
+                    stage = "bind PNG";
+                    m_appliedCursor = m_transparentPointer;
+                    BindXboxPointer();
+                }
+                else
+                {
+                    window.PointerCursor = null;
+                    m_appliedCursor = null;
+                }
                 m_customCursorPresented = true;
+                if (m_useXboxDesktopScale)
+                {
+                    m_cursorSamples = 10;
+                    m_cursorTrackingTimer.Start();
+                }
+                ReportCursorStatus(m_pointerBound ? "Custom pointer active (compositor)." :
+                    "Custom pointer active (native mouse events).");
             }
-            catch (Exception)
+            catch (Exception error)
             {
+                if (m_useXboxDesktopScale) TraceXboxCursor($"failed at {stage} hr=0x{error.HResult:X8}");
+                ShellDiagnostics.RecordException("Shell cursor " + stage, error);
                 m_customCursorBlocked = true;
                 UpdateCursorPresentation();
+                ReportCursorStatus(ShellText.Format("Xbox cursor failed at {0} (0x{1}). System pointer active.", stage, error.HResult.ToString("X8")));
+            }
+        }
+
+        private void BindXboxPointer()
+        {
+            if (m_pointerBound) return;
+            try
+            {
+                // ContentRoot coordinates already account for the desktop transform.
+                var pointer = Windows.UI.Xaml.Hosting.ElementCompositionPreview
+                    .GetPointerPositionPropertySet(ContentRoot);
+                var follow = m_cursorVisualProperties.Compositor.CreateExpressionAnimation(
+                    "Vector3(pointer.Position.X, pointer.Position.Y, 0)");
+                follow.SetReferenceParameter("pointer", pointer);
+                m_cursorVisualProperties.StartAnimation("Translation", follow);
+                m_pointerBound = true;
+            }
+            catch (Exception error)
+            {
+                // MouseInput_InputChanged still follows the native absolute position.
+                ShellDiagnostics.RecordException("Xbox cursor composition binding", error);
             }
         }
 
         private void ResetCursorFrames()
         {
+            if (m_pointerBound)
+            {
+                m_cursorVisualProperties.StopAnimation("Translation");
+                m_pointerBound = false;
+            }
             if (m_cursorFramePending) CompositionTarget.Rendering -= RenderCursorFrame;
             m_cursorFramePending = false;
             m_cursorFramePrimed = false;
+            m_cursorSamples = 0;
             m_cursorTrackingTimer.Stop();
         }
         private CoreCursor GetSystemResizeCursor(Controls.WindowResizeCorner corner)

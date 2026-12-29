@@ -21,6 +21,8 @@ namespace factoryos_10x_shell.Library.Services.Environment
         /// </summary>
         public string DateFormat { get; set; }
 
+        string FormatTime(DateTime time);
+
         /// <summary>
         /// The event that is raised to update frontend properties.
         /// </summary>

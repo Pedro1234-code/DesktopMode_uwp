@@ -15,8 +15,7 @@ namespace factoryos_10x_shell.Services.WebApps
     public sealed class WebAppService : IWebAppService
     {
         private const string KeyPrefix = "CoreShellWebApp_";
-        // Deliberately does not use KeyPrefix: Save() replaces every persisted
-        // app entry carrying that prefix.
+        // Keep seed flags outside the set of persisted app entries.
         private const string DefaultsSeededKey = "CoreShellDefaults_WebAppsSeeded_v1";
         private const string XboxDevicePortalId = "builtin-xbox-device-portal";
         private const string XboxDevicePortalUri = "https://localhost:11443/";
@@ -31,12 +30,19 @@ namespace factoryos_10x_shell.Services.WebApps
             if (m_initialized) return Task.CompletedTask;
             m_initialized = true;
             var values = ApplicationData.Current.LocalSettings.Values;
-            foreach (var pair in values.Where(pair => pair.Key.StartsWith(KeyPrefix)).OrderBy(pair => pair.Key))
+            // Prefer the stable record if migration was interrupted before cleanup.
+            var seen = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+            foreach (var pair in values.Where(pair => pair.Key.StartsWith(KeyPrefix))
+                .OrderByDescending(pair => pair.Key.StartsWith(KeyPrefix + "id_", StringComparison.Ordinal))
+                .ThenBy(pair => pair.Value is ApplicationDataCompositeValue record &&
+                    record.TryGetValue("Order", out var order) && order is int index ? index : int.MaxValue)
+                .ThenBy(pair => pair.Key))
             {
                 var saved = pair.Value as ApplicationDataCompositeValue;
                 if (saved == null) continue;
                 string id = saved["Id"] as string;
                 string startUri = saved["StartUri"] as string;
+                if (string.IsNullOrEmpty(id) || !seen.Add(id)) continue;
                 InstalledApps.Add(new WebAppDefinition
                 {
                     Id = id,
@@ -74,25 +80,13 @@ namespace factoryos_10x_shell.Services.WebApps
                 values[DefaultsSeededKey] = true;
                 Save();
             }
-            if (!(values[AppStoreSeededKey] is bool storeSeeded && storeSeeded))
+            var legacyStore = InstalledApps.FirstOrDefault(app => app.Id == "builtin-app-store");
+            if (legacyStore != null)
             {
-                const string storeUri = "https://discover.apps.chrome/";
-                var store = InstalledApps.FirstOrDefault(app => app.Id == "builtin-app-store" ||
-                    string.Equals(app.StartUri?.TrimEnd('/'), storeUri.TrimEnd('/'), StringComparison.OrdinalIgnoreCase));
-                if (store == null)
-                {
-                    store = new WebAppDefinition { Id = "builtin-app-store" };
-                    InstalledApps.Add(store);
-                }
-                store.Name = "App Store";
-                store.StartUri = storeUri;
-                store.IconUri = "ms-appx:///Assets/Firefox/app_mall_512.png";
-                store.UseStrawfox = true;
-                store.UseStrawfoxWindow = true;
-                store.IsPinned = true;
+                InstalledApps.Remove(legacyStore);
                 Save();
-                values[AppStoreSeededKey] = true;
             }
+            values.Remove(AppStoreSeededKey);
             return Task.CompletedTask;
         }
 
@@ -200,21 +194,26 @@ namespace factoryos_10x_shell.Services.WebApps
         private void Save()
         {
             var values = ApplicationData.Current.LocalSettings.Values;
-            foreach (string key in values.Keys.Where(key => key.StartsWith(KeyPrefix)).ToList()) values.Remove(key);
+            var obsolete = new System.Collections.Generic.HashSet<string>(
+                values.Keys.Where(key => key.StartsWith(KeyPrefix, StringComparison.Ordinal)));
             for (int index = 0; index < InstalledApps.Count; index++)
             {
                 WebAppDefinition app = InstalledApps[index];
-                values[KeyPrefix + index] = new ApplicationDataCompositeValue
+                string key = KeyPrefix + "id_" + app.Id;
+                values[key] = new ApplicationDataCompositeValue
                 {
+                    ["Order"] = index,
                     ["Id"] = app.Id,
                     ["Name"] = app.Name,
                     ["StartUri"] = app.StartUri,
                     ["UseStrawfox"] = app.UseStrawfox,
                     ["UseStrawfoxWindow"] = app.UseStrawfoxWindow,
-                    ["IconUri"] = app.IconUri,
+                    ["IconUri"] = app.IconUri ?? string.Empty,
                     ["IsPinned"] = app.IsPinned
                 };
+                obsolete.Remove(key);
             }
+            foreach (var key in obsolete) values.Remove(key);
         }
     }
 }

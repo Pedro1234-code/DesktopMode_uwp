@@ -58,11 +58,54 @@ void* __cdecl CrtAlignedOffsetRecalloc(void* memory,size_t count,size_t size,siz
     return state->heap.Retry(request,[=](size_t){return ::_aligned_offset_recalloc(memory,count,size,alignment,offset);});
 }
 void* __cdecl CrtAlignedRecalloc(void* memory,size_t count,size_t size,size_t alignment){return CrtAlignedOffsetRecalloc(memory,count,size,alignment,0);}
+void __cdecl CrtLegacyLock(int id)
+{
+    auto state = CurrentCrt();
+    if (!state || id < 0) { errno = EINVAL; return; }
+    state->LegacyLock(id).lock();
+}
+
+void __cdecl CrtLegacyUnlock(int id)
+{
+    auto state = CurrentCrt();
+    if (!state || id < 0) { errno = EINVAL; return; }
+    state->LegacyLock(id).unlock();
+}
+
+// The old MSVCRT exports use the guest _PNH even when _newmode is off.
+// Do not dispatch these decorated names for a modern throwing C++ runtime.
+void* __cdecl CrtLegacyNew(size_t size)
+{
+    auto state = CurrentCrt();
+    if (!state) { errno = EINVAL; return nullptr; }
+    do
+    {
+        if (size <= Win32Bridge::Bridge::CrtHeapPolicy::MaximumRequest)
+            if (void* p = ::malloc(size ? size : 1)) return p;
+    } while (state->heap.CallHandler(size));
+    errno = ENOMEM;
+    return nullptr;
+}
+
+void __cdecl CrtLegacyDelete(void* p) { ::free(p); }
+
 Win32Bridge::Bridge::ImportResolution ResolveCrtHeapImport(const Win32Bridge::Bridge::ImportedSymbol& symbol){
     using namespace Win32Bridge::Bridge;
     ImportResolution result{ImportDisposition::Unsupported,L"No guest heap adapter.",0};
     if(symbol.importedByOrdinal||(_wcsicmp(symbol.library.c_str(),L"msvcrt.dll")&&_wcsicmp(symbol.library.c_str(),L"ucrtbase.dll")))return result;
 #define CRT_HEAP(exportName,function) if(symbol.name==L##exportName)result.targetAddress=reinterpret_cast<ULONGLONG>(&function);else
+    if (!_wcsicmp(symbol.library.c_str(), L"msvcrt.dll"))
+    {
+        CRT_HEAP("_lock",CrtLegacyLock)
+        CRT_HEAP("_unlock",CrtLegacyUnlock)
+        CRT_HEAP("??2@YAPEAX_K@Z",CrtLegacyNew)
+        CRT_HEAP("??3@YAXPEAX@Z",CrtLegacyDelete)
+        CRT_HEAP("??_U@YAPEAX_K@Z",CrtLegacyNew)
+        CRT_HEAP("??_V@YAXPEAX@Z",CrtLegacyDelete)
+        {}
+        if (result.targetAddress)
+            return {ImportDisposition::NeedsBridge,L"Legacy MSVCRT process locks and allocation.",result.targetAddress};
+    }
     CRT_HEAP("malloc",CrtMalloc)
     CRT_HEAP("_malloc_base",CrtMalloc)
     CRT_HEAP("calloc",CrtCalloc)

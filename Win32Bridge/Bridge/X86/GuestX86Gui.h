@@ -1,5 +1,6 @@
 #pragma once
 #include "GuestX86.h"
+#include <memory>
 #include "GuestX86Imports.h"
 #include "GuestX86Tls.h"
 #include "GuestX86Heap.h"
@@ -10,6 +11,8 @@
 namespace Win32Bridge { namespace Bridge {
     int WINAPI BridgeMessageBoxW(HWND, LPCWSTR, LPCWSTR, UINT);
 namespace I386 {
+    class Files;
+    struct Desktop;
     // Wire layouts use i386 widths even though the compositor runs on x64.
     struct Message32 { DWORD hwnd, message, wparam, lparam, time; POINT pt; };
     struct Paint32 { DWORD dc; BOOL erase; RECT rect; BOOL restore, update; BYTE reserved[32]; };
@@ -17,11 +20,26 @@ namespace I386 {
 
     class Gui
     {
+        friend struct Desktop;
         x86_context* cpu;
         const std::atomic<bool>& cancelled;
         DWORD error;
         Gui* previous;
-        enum Kind { Window, Dc, Object, Cursor, Icon };
+        enum Kind { Window, Dc, Object, Cursor, Icon, Menu, Images, Key, Search, Pidl, NativeProc };
+        std::map<HWND, DWORD> dialogs;
+        std::map<std::pair<HWND, UINT_PTR>, DWORD> timers;
+        void (CALLBACK *dispatchTimer)(HWND, UINT, UINT_PTR, DWORD) = nullptr;
+        void ForgetTimers(HWND hwnd)
+        {
+            for (auto it = timers.begin(); it != timers.end(); )
+                if (it->first.first == hwnd) it = timers.erase(it);
+                else ++it;
+        }
+        std::map<DWORD, DWORD> locks;
+        DWORD pendingDialog = 0;
+        std::map<DWORD, std::shared_ptr<void>> owned;
+        struct Proxy { DWORD iid, refs; std::shared_ptr<void> object; };
+        std::map<DWORD, Proxy> proxies;
         struct Handle { Kind kind; void* value; };
         std::map<DWORD, Handle> handles;
         DWORD next = 0x7100'0000;
@@ -90,7 +108,7 @@ namespace I386 {
         static bool Scalar(UINT msg)
         {
             using namespace GuestAbi;
-            return msg == WmDestroy || msg == WmNcDestroy || msg == WmSize || msg == WmMove ||
+            return msg == 0x113 || msg == WmDestroy || msg == WmNcDestroy || msg == WmSize || msg == WmMove ||
                 msg == WmPaint || msg == WmClose || msg == WmQuit || msg == WmShowWindow ||
                 msg == WmEnable || msg == WmActivateApp || msg == WmGetTextLength ||
                 msg == WmSysCommand || msg == WmNcHitTest || (msg >= WmKeyDown && msg <= 0x109) ||
@@ -148,7 +166,7 @@ namespace I386 {
             if (cpu->regs.esp != top) { cpu->execution = X86_EXEC_GUEST_ERROR; return 0; }
             const LONG result = static_cast<LONG>(cpu->regs.eax);
             cpu->regs = saved;
-            if (msg == WmNcDestroy) { procedures.erase(hwnd); handles.erase(handle); }
+            if (msg == WmNcDestroy) { ForgetTimers(hwnd); procedures.erase(hwnd); handles.erase(handle); }
             return result;
         }
         DWORD Register(DWORD address, bool extended, bool ansi)
@@ -206,6 +224,7 @@ namespace I386 {
             return Token(Window, hwnd);
         }
     public:
+        void SwitchError(DWORD cell) { error=cell; }
         void* DecodeHandle(short field, DWORD id) const
         {
             return Get<void*>(field == WindowHandle || field == OptionalWindowHandle ? Window : Dc, id);
@@ -218,6 +237,7 @@ namespace I386 {
             : cpu(context), cancelled(stop), error(lastError), previous(CurrentGui()) { CurrentGui() = this; }
         ~Gui() { CurrentGui() = previous; }
         DWORD Call(std::wstring_view name, const DWORD* a);
+        DWORD DesktopCall(const Entry&, const DWORD*, Files&, Heap&, std::function<bool(DWORD,DWORD)>);
     };
 
     inline DWORD Gui::Call(std::wstring_view name, const DWORD* a)
@@ -277,6 +297,11 @@ namespace I386 {
             if (m.message == WmCommand) m.lParam = reinterpret_cast<LPARAM>(Get<HWND>(Window, data.lparam));
             else if (!Scalar(m.message)) return Fail(ERROR_NOT_SUPPORTED);
             if (name == L"TranslateMessage") return BridgeTranslateMessage(&m);
+            if (m.message == 0x113 && dispatchTimer && timers.count({m.hwnd, m.wParam}))
+            {
+                dispatchTimer(m.hwnd, m.message, m.wParam, data.time);
+                return 0;
+            }
             return DWORD(BridgeDispatchMessageW(&m));
         }
         if (name == L"SendDlgItemMessageW" || name == L"GetDlgItemTextW" || name == L"SetDlgItemTextW")

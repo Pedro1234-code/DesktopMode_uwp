@@ -1,6 +1,7 @@
 <UserControl
     x:Class="factoryos_10x_shell.Controls.FileOperationWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:i18n="using:factoryos_10x_shell"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Width="480" MinWidth="320">
     <Border Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
@@ -20,14 +21,14 @@
                         PointerReleased="Title_PointerReleased" PointerCaptureLost="Title_PointerCaptureLost">
                     <StackPanel Orientation="Horizontal" Spacing="8" Margin="12,0" VerticalAlignment="Center">
                         <Image Source="ms-appx:///Assets/Files/files.png" Width="18" Height="18" />
-                        <TextBlock Text="Files" VerticalAlignment="Center" />
+                        <TextBlock Text="{i18n:Translate Text='Files'}" VerticalAlignment="Center" />
                     </StackPanel>
                 </Border>
                 <Button Grid.Column="1" Background="Transparent" BorderThickness="0" Padding="0"
-                        Click="Minimize_Click" ToolTipService.ToolTip="Minimize">
+                        Click="Minimize_Click" ToolTipService.ToolTip="{i18n:Translate Text='Minimize'}">
                     <FontIcon FontFamily="Segoe MDL2 Assets" FontSize="11" Glyph="&#xE921;" />
                 </Button>
-                <Button Grid.Column="2" Style="{StaticResource ShellCloseButtonStyle}" Click="Close_Click" ToolTipService.ToolTip="Cancel / Close">
+                <Button Grid.Column="2" Style="{StaticResource ShellCloseButtonStyle}" Click="Close_Click" ToolTipService.ToolTip="{i18n:Translate Text='Cancel / Close'}">
                     <FontIcon FontFamily="Segoe MDL2 Assets" FontSize="11" Glyph="&#xE8BB;" />
                 </Button>
             </Grid>
@@ -41,8 +42,8 @@
                     <TextBlock Text="{Binding Item}" TextTrimming="CharacterEllipsis" />
                     <TextBlock Text="{Binding Summary}" TextWrapping="Wrap" Opacity="0.8" />
                     <StackPanel Visibility="{Binding PasswordVisibility}" Spacing="8">
-                        <PasswordBox x:Name="ArchivePassword" PlaceholderText="Archive password" />
-                        <Button Content="Continue" Click="Password_Click" HorizontalAlignment="Right" />
+                        <PasswordBox x:Name="ArchivePassword" PlaceholderText="{i18n:Translate Text='Password'}" />
+                        <Button Content="{i18n:Translate Text='Continue'}" Click="Password_Click" HorizontalAlignment="Right" />
                     </StackPanel>
                     <TextBlock Text="{Binding ErrorDetails}" Visibility="{Binding ErrorVisibility}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                     <Button Content="{Binding ActionText}" IsEnabled="{Binding CanCancel}" Click="Action_Click" HorizontalAlignment="Right" MinWidth="96" />

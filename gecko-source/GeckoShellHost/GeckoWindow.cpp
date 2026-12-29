@@ -14,6 +14,14 @@
 
 namespace winrt::DesktopMode::Gecko::implementation {
 namespace {
+double EmbeddedWindowScale(double raw) {
+  // GeckoHost sets this before creating secondary windows.
+  wchar_t xbox[2]{};
+  return ::GetEnvironmentVariableW(L"STRAWFOX_XBOX", xbox, 2) == 1 &&
+                 xbox[0] == L'1'
+             ? raw * 0.70
+             : raw;
+}
 // This is diagnostic only: always continue the exception search. Gecko can
 // intentionally handle access violations (for example Wasm guard faults), so
 // an entry alone does not prove that the exception terminated the process.
@@ -247,7 +255,7 @@ GeckoWindow::GeckoWindow(hstring const& url, bool appMode)
     : url_(url), appMode_(appMode) {
   api_ = std::make_shared<Api>();
   dispatcher_ = Windows::UI::Core::CoreWindow::GetForCurrentThread().Dispatcher();
-  scale_ = Windows::Graphics::Display::DisplayInformation::GetForCurrentView().RawPixelsPerViewPixel();
+  scale_ = EmbeddedWindowScale(Windows::Graphics::Display::DisplayInformation::GetForCurrentView().RawPixelsPerViewPixel());
   if (!std::isfinite(scale_) || scale_ <= 0) scale_ = 1;
   root_ = Windows::UI::Xaml::Controls::Grid();
   panel_ = Windows::UI::Xaml::Controls::SwapChainPanel();
@@ -348,7 +356,7 @@ void GeckoWindow::SetViewport(double width, double height) {
   if (closing_ || width <= 0 || height <= 0) return;
   const bool confirmViewport = id_ && !viewportConfirmed_ && State() == 2;
   const auto display = Windows::Graphics::Display::DisplayInformation::GetForCurrentView();
-  const double currentScale = display.RawPixelsPerViewPixel();
+  const double currentScale = EmbeddedWindowScale(display.RawPixelsPerViewPixel());
   if (std::isfinite(currentScale) && currentScale > 0) scale_ = currentScale;
   int32_t w = Pixels(width, scale_), h = Pixels(height, scale_);
   if (w <= 0 || h <= 0) return;

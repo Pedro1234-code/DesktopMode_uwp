@@ -47,6 +47,9 @@ namespace factoryos_10x_shell.Controls
             HomeTiles.Loaded += (s, e) => UpdateHomeTileLayout();
             HomeTiles.SizeChanged += (s, e) => UpdateHomeTileLayout();
             Loaded += (s, e) => {
+                MainPage.CursorStatusChanged -= UpdateCursorHelp;
+                MainPage.CursorStatusChanged += UpdateCursorHelp;
+                UpdateCursorHelp();
                 m_webApps.InstalledApps.CollectionChanged -= InstalledWebApps_CollectionChanged;
                 m_webApps.InstalledApps.CollectionChanged += InstalledWebApps_CollectionChanged;
                 RefreshWebApps();
@@ -55,6 +58,7 @@ namespace factoryos_10x_shell.Controls
                 if (m_workspaceHost != null) m_workspaceHost.SizeChanged += Workspace_SizeChanged;
             };
             Unloaded += (s, e) => {
+                MainPage.CursorStatusChanged -= UpdateCursorHelp;
                 CancelPortalLoad();
                 m_webApps.InstalledApps.CollectionChanged -= InstalledWebApps_CollectionChanged;
                 if (m_workspaceHost != null) m_workspaceHost.SizeChanged -= Workspace_SizeChanged;
@@ -65,6 +69,7 @@ namespace factoryos_10x_shell.Controls
             Win32SupportToggle.IsOn = Win32WindowManagerService.Instance.IsAppSupportEnabled;
             AutomaticUpdateCheckToggle.IsOn = UpdateCheckService.IsAutomaticCheckEnabled;
             CustomCursorToggle.IsOn = MainPage.IsCustomCursorEnabled;
+            UpdateCursorHelp();
             DisableAllLoggingToggle.IsOn = ShellDiagnostics.DisableAllLogging;
             DisableLivePackageTrackingToggle.IsOn = !App.ServiceProvider
                 .GetRequiredService<AppHelper>().IsLivePackageTrackingEnabled;
@@ -74,6 +79,29 @@ namespace factoryos_10x_shell.Controls
             ActualThemeChanged += (sender, args) => UpdateDefaultWallpaperPreview();
             TaskbarAutoHideToggle.IsOn = AppState.Instance.TaskbarAutoHide;
             TaskbarAlignmentCombo.SelectedIndex = AppState.Instance.TaskbarAlignLeft ? 1 : 0;
+            foreach (int percent in AppState.TaskbarScaleOptions)
+                TaskbarScaleCombo.Items.Add(percent == 0 ? ShellText.Get("Automatic") : percent < 0 ? ShellText.Get("Custom") : $"{percent}%");
+            TaskbarDensityCombo.SelectedIndex = AppState.Instance.CompactTaskbar ? 1 : 0;
+            TaskbarScaleCombo.SelectedIndex = Array.IndexOf(AppState.TaskbarScaleOptions, AppState.Instance.TaskbarScalePercent);
+            TaskbarCustomSlider.Value = AppState.Instance.CustomTaskbarScale;
+            TaskbarDensityCombo.SelectionChanged += (sender, args) =>
+            {
+                if (TaskbarDensityCombo.SelectedIndex >= 0)
+                    AppState.Instance.CompactTaskbar = TaskbarDensityCombo.SelectedIndex == 1;
+            };
+            TaskbarScaleCombo.SelectionChanged += (sender, args) =>
+            {
+                if (TaskbarScaleCombo.SelectedIndex >= 0)
+                    AppState.Instance.TaskbarScalePercent = AppState.TaskbarScaleOptions[TaskbarScaleCombo.SelectedIndex];
+            };
+            TaskbarCustomSlider.ValueChanged += (sender, args) =>
+                AppState.Instance.CustomTaskbarScale = (int)Math.Round(args.NewValue);
+            Loaded += (sender, args) =>
+            {
+                AppState.Instance.TaskbarPreferencesChanged += UpdateTaskbarScalePreview;
+                UpdateTaskbarScalePreview();
+            };
+            Unloaded += (sender, args) => AppState.Instance.TaskbarPreferencesChanged -= UpdateTaskbarScalePreview;
             TaskbarSizeCombo.SelectedIndex = (int)AppState.Instance.TaskbarSize;
             TaskbarSearchModeCombo.SelectedIndex = (int)AppState.Instance.Windows11TaskbarSearchMode;
             UpdateTaskbarSearchSetting();
@@ -146,6 +174,36 @@ namespace factoryos_10x_shell.Controls
         private void Personalization_Click(object sender, RoutedEventArgs e) => OpenPersonalization();
 
         internal void OpenPersonalization() => OpenDetail("Personalization", "Background");
+        private void Language_Click(object sender, RoutedEventArgs e) =>
+            OpenDetail("Time & Language", "Language settings");
+
+        private bool loadingLanguages;
+        private void LoadLanguages()
+        {
+            loadingLanguages = true;
+            try
+            {
+                var code = ShellText.PreferredLanguage;
+                DisplayLanguageCombo.Items.Clear();
+                foreach (var pair in ShellText.Languages().OrderBy(item => item.Value.GetString()))
+                {
+                    var option = new ComboBoxItem { Content = pair.Value.GetString(), Tag = pair.Key };
+                    DisplayLanguageCombo.Items.Add(option);
+                    if (pair.Key == code) DisplayLanguageCombo.SelectedItem = option;
+                }
+                LanguageRestartHint.Visibility = code == ShellText.Language ? Visibility.Collapsed : Visibility.Visible;
+            }
+            finally { loadingLanguages = false; }
+        }
+
+        private void DisplayLanguage_Changed(object sender, SelectionChangedEventArgs e)
+        {
+            if (loadingLanguages || m_initializing || !(DisplayLanguageCombo.SelectedItem is ComboBoxItem item)) return;
+            var code = (string)item.Tag;
+            ShellText.PreferredLanguage = code;
+            LanguageRestartHint.Visibility = code == ShellText.Language ? Visibility.Collapsed : Visibility.Visible;
+        }
+
         private void Accounts_Click(object sender, RoutedEventArgs e)
         {
             OpenDetail("Accounts", "Users");
@@ -163,13 +221,13 @@ namespace factoryos_10x_shell.Controls
             ClearPasswords();
             var profile = LocalProfile.Current;
             bool protectedAccount = profile != null && !LocalProfile.PasswordDisabled(profile);
-            ProfileName.Text = profile?["Name"] as string ?? "Create a profile";
+            ProfileName.Text = profile?["Name"] as string ?? ShellText.Get("Create a profile");
             ProfilePhoto.Fill = LocalProfile.Photo();
             ChoosePhoto.Visibility = profile == null ? Visibility.Collapsed : Visibility.Visible;
             NewUserName.Visibility = profile == null ? Visibility.Visible : Visibility.Collapsed;
             CurrentSecret.Visibility = DisableSecret.Visibility = protectedAccount ? Visibility.Visible : Visibility.Collapsed;
-            PasswordHeading.Text = protectedAccount ? "Password" : "Set a password";
-            SaveSecret.Content = profile == null ? "Create account" : protectedAccount ? "Change password" : "Set password";
+            PasswordHeading.Text = protectedAccount ? ShellText.Get("Password") : ShellText.Get("Set a password");
+            SaveSecret.Content = profile == null ? ShellText.Get("Create account") : protectedAccount ? ShellText.Get("Change password") : ShellText.Get("Set password");
         }
 
         private async void ChoosePhoto_Click(object sender, RoutedEventArgs e)
@@ -185,7 +243,7 @@ namespace factoryos_10x_shell.Controls
                 await LocalProfile.SetPhotoAsync(file);
                 ProfilePhoto.Fill = LocalProfile.Photo();
             }
-            catch (Exception) { AccountStatus.Text = "Could not load this picture. Choose a valid PNG file."; }
+            catch (Exception) { AccountStatus.Text = ShellText.Get("Could not load this picture. Choose a valid PNG file."); }
             finally { ChoosePhoto.IsEnabled = true; }
         }
 
@@ -197,21 +255,21 @@ namespace factoryos_10x_shell.Controls
             string current = CurrentSecret.Password;
             string password = NewSecret.Password;
             bool disable = sender == DisableSecret;
-            if (name.Length == 0) { AccountStatus.Text = "Enter a user name."; return; }
+            if (name.Length == 0) { AccountStatus.Text = ShellText.Get("Enter a user name."); return; }
             if (!disable && (password.Length == 0 || password != ConfirmSecret.Password))
             {
-                AccountStatus.Text = "Enter a new password and confirm it in both fields.";
+                AccountStatus.Text = ShellText.Get("Enter a new password and confirm it in both fields.");
                 return;
             }
             PasswordForm.IsEnabled = false;
             ClearPasswords();
-            AccountStatus.Text = "Saving…";
+            AccountStatus.Text = ShellText.Get("Saving...");
             try
             {
                 if (profile != null && !LocalProfile.PasswordDisabled(profile) &&
                     !await System.Threading.Tasks.Task.Run(() => LocalProfile.Verify(profile, current)))
                 {
-                    AccountStatus.Text = "The current password is incorrect.";
+                    AccountStatus.Text = ShellText.Get("The current password is incorrect.");
                     return;
                 }
                 var updated = disable
@@ -219,9 +277,9 @@ namespace factoryos_10x_shell.Controls
                     : await System.Threading.Tasks.Task.Run(() => LocalProfile.Create(name, password));
                 LocalProfile.Save(updated);
                 RefreshUser();
-                AccountStatus.Text = disable ? "Password disabled." : "Password saved.";
+                AccountStatus.Text = disable ? ShellText.Get("Password disabled.") : ShellText.Get("Password saved.");
             }
-            catch (Exception) { AccountStatus.Text = "Could not save your account settings."; }
+            catch (Exception) { AccountStatus.Text = ShellText.Get("Could not save your account settings."); }
             finally { PasswordForm.IsEnabled = true; }
         }
 
@@ -249,13 +307,15 @@ namespace factoryos_10x_shell.Controls
             string query = WebAppSearch.Text.Trim();
             var apps = m_webApps.InstalledApps.Where(app => string.IsNullOrEmpty(query)
                 || (app.Name ?? string.Empty).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+                || ShellText.ContainsText(app.Name ?? string.Empty, query)
                 || (app.StartUri ?? string.Empty).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+            var comparer = StringComparer.Create(ShellText.FormattingCulture, true);
             var sorted = WebAppSort.SelectedIndex == 1
-                ? apps.OrderByDescending(app => app.Name, StringComparer.CurrentCultureIgnoreCase).ToList()
-                : apps.OrderBy(app => app.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+                ? apps.OrderByDescending(app => app.Name, comparer).ToList()
+                : apps.OrderBy(app => app.Name, comparer).ToList();
             WebAppsList.ItemsSource = sorted;
             if (selected is WebAppDefinition previous && sorted.Contains(previous)) WebAppsList.SelectedItem = previous;
-            WebAppCount.Text = sorted.Count == 1 ? "1 app found" : $"{sorted.Count} apps found";
+            WebAppCount.Text = ShellText.Format(sorted.Count == 1 ? "{0} app found" : "{0} apps found", sorted.Count);
         }
 
         private static FrameworkElement FindAppActions(DependencyObject root)
@@ -309,7 +369,7 @@ namespace factoryos_10x_shell.Controls
             catch
             {
                 if (WebAppsList.SelectedItem == app)
-                    WebAppStatus.Text = "Couldn't use that file as an app icon.";
+                    WebAppStatus.Text = ShellText.Get("Couldn't use that file as an app icon.");
             }
             finally
             {
@@ -344,8 +404,21 @@ namespace factoryos_10x_shell.Controls
                 WallpaperPreview.Source = new BitmapImage(new Uri(AppState.Instance.DefaultWallpaper(ActualTheme)));
         }
 
+        private void UpdateTaskbarScalePreview()
+        {
+            var state = AppState.Instance;
+            if (!state.UseWindows11Skin) return;
+            int percent = state.TaskbarScalePercent;
+            TaskbarCustomSlider.Visibility = percent < 0 ? Visibility.Visible : Visibility.Collapsed;
+            double scale = percent == 0 ? state.TaskbarPixelsPerUnit * 100 : percent < 0 ? state.CustomTaskbarScale : percent;
+            TaskbarScalePreview.Text = ShellText.Format("{0}% - {1} px high", scale.ToString("0.##"), state.TaskbarHeightInPixels.ToString("0"));
+        }
+
         private void UpdateTaskbarSearchSetting()
         {
+            Windows11TaskbarSizing.Visibility = AppState.Instance.UseWindows11Skin ? Visibility.Visible : Visibility.Collapsed;
+            TaskbarSizeCombo.Visibility = AppState.Instance.UseWindows11Skin ? Visibility.Collapsed : Visibility.Visible;
+            UpdateTaskbarScalePreview();
             TaskbarSearchModeCombo.Visibility = AppState.Instance.UseWindows11Skin
                 ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -382,7 +455,7 @@ namespace factoryos_10x_shell.Controls
                 SystemHomeTile.Focus(FocusState.Programmatic);
             SettingsBackButton.Visibility = Visibility.Collapsed;
             DetailPage.Visibility = Visibility.Collapsed;
-            TitleText.Text = "Settings";
+            TitleText.Text = ShellText.Get("Settings");
             SelectNavigationItem("Home");
         }
         private void OpenDetail(string section, string page)
@@ -391,13 +464,15 @@ namespace factoryos_10x_shell.Controls
             bool enteringFromHome = HomePage.Visibility == Visibility.Visible;
             SettingsBackButton.Visibility = Visibility.Visible;
             DetailPage.Visibility = Visibility.Visible;
-            SectionTitle.Text = section;
-            TitleText.Text = "Settings";
+            SectionTitle.Tag = section;
+            SectionTitle.Text = ShellText.Get(section);
+            TitleText.Text = ShellText.Get("Settings");
             bool system = section == "System";
             bool updateSecurity = section == "Update & Security";
             SystemNavigation.Visibility = system ? Visibility.Visible : Visibility.Collapsed;
             NetworkNavigation.Visibility = section == "Network & Internet" ? Visibility.Visible : Visibility.Collapsed;
             UpdateSecurityNavigation.Visibility = updateSecurity ? Visibility.Visible : Visibility.Collapsed;
+            LanguageNavigation.Visibility = section == "Time & Language" ? Visibility.Visible : Visibility.Collapsed;
             AccountsNavigation.Visibility = section == "Accounts" ? Visibility.Visible : Visibility.Collapsed;
             AppsNavigation.Visibility = section == "Apps" ? Visibility.Visible : Visibility.Collapsed;
             PersonalizationNavigation.Visibility = section == "Personalization" ? Visibility.Visible : Visibility.Collapsed;
@@ -438,6 +513,7 @@ namespace factoryos_10x_shell.Controls
         {
             ListView navigation = page == "Home"
                 ? HomeNavigation
+                : page == "Language settings" ? LanguageNavigation
                 : page == "Users" ? AccountsNavigation
                 : page == "Apps" ? AppsNavigation
                 : page == "Status" ? NetworkNavigation
@@ -473,6 +549,7 @@ namespace factoryos_10x_shell.Controls
             if (PersonalizationNavigation != activeNavigation) PersonalizationNavigation.SelectedItem = null;
             if (SystemNavigation != activeNavigation) SystemNavigation.SelectedItem = null;
             if (UpdateSecurityNavigation != activeNavigation) UpdateSecurityNavigation.SelectedItem = null;
+            if (LanguageNavigation != activeNavigation) LanguageNavigation.SelectedItem = null;
             if (AccountsNavigation != activeNavigation) AccountsNavigation.SelectedItem = null;
             if (AppsNavigation != activeNavigation) AppsNavigation.SelectedItem = null;
             if (NetworkNavigation != activeNavigation) NetworkNavigation.SelectedItem = null;
@@ -489,28 +566,31 @@ namespace factoryos_10x_shell.Controls
             DebugPanel.Visibility = page == "Debug" ? Visibility.Visible : Visibility.Collapsed;
             WindowsUpdatePanel.Visibility = page == "Windows Update" ? Visibility.Visible : Visibility.Collapsed;
             ForDevelopersPanel.Visibility = page == "For developers" ? Visibility.Visible : Visibility.Collapsed;
+            LanguagePanel.Visibility = page == "Language settings" ? Visibility.Visible : Visibility.Collapsed;
+            if (page == "Language settings") LoadLanguages();
             UsersPanel.Visibility = page == "Users" ? Visibility.Visible : Visibility.Collapsed;
             AppsPanel.Visibility = page == "Apps" ? Visibility.Visible : Visibility.Collapsed;
-            DetailTitle.Text = page == "Apps" ? "Apps & features" : page;
+            DetailTitle.Tag = page;
+            DetailTitle.Text = ShellText.Get(page == "Apps" ? "Apps & features" : page);
             UpdatePortalPage(page);
         }
         private async void CheckForUpdates_Click(object sender, RoutedEventArgs e)
         {
             CheckForUpdatesButton.IsEnabled = false;
-            UpdateStatusText.Text = "Checking for updates...";
+            UpdateStatusText.Text = ShellText.Get("Checking for updates...");
             try
             {
                 UpdateCheckResult result = await UpdateCheckService.CheckAsync(true);
                 switch (result.Status)
                 {
                     case UpdateCheckStatus.UpdateAvailable:
-                        UpdateStatusText.Text = string.Format("Version {0} is available.", result.AvailableVersion);
+                        UpdateStatusText.Text = ShellText.Format("Version {0} is available.", result.AvailableVersion);
                         break;
                     case UpdateCheckStatus.UpToDate:
-                        UpdateStatusText.Text = "You're up to date.";
+                        UpdateStatusText.Text = ShellText.Get("You're up to date.");
                         break;
                     default:
-                        UpdateStatusText.Text = "We couldn't check for updates. Check your internet connection and try again.";
+                        UpdateStatusText.Text = ShellText.Get("We couldn't check for updates. Check your internet connection and try again.");
                         break;
                 }
             }
@@ -601,7 +681,20 @@ namespace factoryos_10x_shell.Controls
         }
         private void LauncherSize_Click(object sender, RoutedEventArgs e) => ApplicationData.Current.LocalSettings.Values["CoreShell.LauncherSize"] = (sender as FrameworkElement)?.Tag as string;
         private void BackgroundToggle_Toggled(object sender, RoutedEventArgs e) { if (!m_initializing) { AppState.Instance.IsBgChangeButtonVisible = BackgroundToggle.IsOn; ApplicationData.Current.LocalSettings.Values["IsBgChangeButtonVisible"] = BackgroundToggle.IsOn; } }
-        private void CustomCursorToggle_Toggled(object sender, RoutedEventArgs e) { if (!m_initializing) MainPage.SetCustomCursorEnabled(CustomCursorToggle.IsOn); }
+        private void CustomCursorToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (m_initializing) return;
+            MainPage.SetCustomCursorEnabled(CustomCursorToggle.IsOn);
+            UpdateCursorHelp();
+        }
+
+        private void UpdateCursorHelp()
+        {
+            if (CursorHelp == null || Windows.System.Profile.AnalyticsInfo.VersionInfo.DeviceFamily != "Windows.Xbox") return;
+            CursorHelp.Text = CustomCursorToggle.IsOn
+                ? ShellText.Get(MainPage.CursorStatus ?? "Move the mouse to activate the Desktop Mode pointer.")
+                : ShellText.Get("Turn this option on to use the Desktop Mode pointer.");
+        }
         private void ReplayOobe_Click(object sender, RoutedEventArgs e)
         {
             if ((Window.Current.Content as Frame)?.Content is MainPage shell)

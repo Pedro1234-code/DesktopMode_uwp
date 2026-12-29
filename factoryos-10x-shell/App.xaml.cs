@@ -404,10 +404,10 @@ namespace factoryos_10x_shell
                 panel.Children.Add(new TextBlock { Text = site.GetLeftPart(UriPartial.Authority), TextWrapping = TextWrapping.Wrap });
                 var dialog = new ContentDialog
                 {
-                    Title = "Install Web App",
+                    Title = ShellText.Get("Install web app"),
                     Content = panel,
-                    PrimaryButtonText = "Install app",
-                    CloseButtonText = "Cancel"
+                    PrimaryButtonText = ShellText.Get("Install app"),
+                    CloseButtonText = ShellText.Get("Cancel")
                 };
 
                 MainPage.SetPopupCursorVisibility(true);

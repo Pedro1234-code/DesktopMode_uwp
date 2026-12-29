@@ -1947,7 +1947,7 @@ DWORD WINAPI BridgeFormatMessageA(
     DWORD flags, LPCVOID source, DWORD messageId, DWORD languageId,
     LPSTR buffer, DWORD size, va_list* arguments)
 {
-    return ::FormatMessageA(flags, source, messageId, languageId,
+    return FormatGuestMessage(::FormatMessageA, flags, source, messageId, languageId,
         buffer, size, arguments);
 }
 

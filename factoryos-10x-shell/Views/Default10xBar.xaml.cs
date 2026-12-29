@@ -59,8 +59,8 @@ namespace factoryos_10x_shell.Views
         {
             if (Windows11Tray.Visibility != Visibility.Visible) return;
             var now = DateTime.Now;
-            TrayTime.Text = now.ToString("HH:mm");
-            Windows11TrayDate.Text = now.ToShortDateString();
+            TrayTime.Text = now.ToString("t", ShellText.FormattingCulture);
+            Windows11TrayDate.Text = now.ToString("d", ShellText.FormattingCulture);
             try
             {
                 var culture = System.Globalization.CultureInfo.GetCultureInfo(Windows.Globalization.Language.CurrentInputMethodLanguageTag);
@@ -92,7 +92,6 @@ namespace factoryos_10x_shell.Views
         private void ApplyShellSkin()
         {
             bool windows11 = AppState.Instance.UseWindows11Skin;
-            bool dark = ActualTheme == ElementTheme.Dark;
             Height = TaskbarGrid.Height = TrayLayout.Height = ActionCenterButton.Height = windows11 ? 48 : 50;
             var visibility = windows11 ? Visibility.Visible : Visibility.Collapsed;
             Windows11TaskbarPlate.Visibility = visibility;
@@ -108,9 +107,6 @@ namespace factoryos_10x_shell.Views
             TaskViewButton.Visibility = legacyVisibility;
             if (windows11)
             {
-                Windows11TaskbarPlate.BorderBrush = new SolidColorBrush(dark
-                    ? Color.FromArgb(36, 255, 255, 255)
-                    : Color.FromArgb(32, 0, 0, 0));
                 UpdateTrayDate();
             }
             if (_shellWindowCoordinator == null) return;
@@ -328,7 +324,7 @@ namespace factoryos_10x_shell.Views
                     }
                 }
                 button.Content = stack;
-                ToolTipService.SetToolTip(button, app.IconName);
+                ToolTipService.SetToolTip(button, ShellText.AppName(app.AppId, app.IconName));
 
                 button.Click += async (s, e) =>
                 {
@@ -819,7 +815,7 @@ namespace factoryos_10x_shell.Views
 
                 if (item is AppInstallerWindow installer)
                 {
-                    string title = "App Installer — " + installer.PackageTitle;
+                    string title = ShellText.Get("App Installer") + " — " + installer.PackageTitle;
                     if (!Equals(ToolTipService.GetToolTip(button), title))
                         ToolTipService.SetToolTip(button, title);
                 }
@@ -858,17 +854,17 @@ namespace factoryos_10x_shell.Views
                     break;
                 case "CoreShell.Files":
                     button.Content = CreateFilesIcon(28);
-                    ToolTipService.SetToolTip(button, "Files");
+                    ToolTipService.SetToolTip(button, ShellText.Get("Files"));
                     button.Click += (s, e) => AppState.Instance.RequestFilesOpen();
                     break;
                 case "CoreShell.Notepad":
                     button.Content = CreateNotepadIcon(27);
-                    ToolTipService.SetToolTip(button, "Notepad");
+                    ToolTipService.SetToolTip(button, ShellText.Get("Notepad"));
                     button.Click += (s, e) => AppState.Instance.RequestNotepadOpen();
                     break;
                 case "CoreShell.Settings":
                     button.Content = CreateSettingsIcon(25);
-                    ToolTipService.SetToolTip(button, "Settings");
+                    ToolTipService.SetToolTip(button, ShellText.Get("Settings"));
                     button.Click += (s, e) => AppState.Instance.RequestSettingsOpen();
                     break;
                 case "CoreShell.Store":
@@ -878,7 +874,7 @@ namespace factoryos_10x_shell.Views
                     break;
                 case "CoreShell.Calculator":
                     button.Content = CreateCalculatorIcon(24);
-                    ToolTipService.SetToolTip(button, "Calculator");
+                    ToolTipService.SetToolTip(button, ShellText.Get("Calculator"));
                     button.Click += (s, e) => AppState.Instance.RequestCalculatorOpen();
                     break;
                 case "CoreShell.Firefox":
@@ -894,6 +890,14 @@ namespace factoryos_10x_shell.Views
     public sealed class Windows11SearchButton : Button
     {
         private bool _showSearchBox;
+        private readonly UISettings _motionSettings = new UISettings();
+        private FrameworkElement _searchIcon;
+
+        public Windows11SearchButton()
+        {
+            RegisterPropertyChangedCallback(IsPressedProperty, (sender, property) =>
+                Default10xBar.AnimateIconPress(_searchIcon, IsPressed, _motionSettings));
+        }
 
         internal void SetSearchBoxMode(bool showSearchBox)
         {
@@ -906,12 +910,27 @@ namespace factoryos_10x_shell.Views
         protected override void OnApplyTemplate()
         {
             base.OnApplyTemplate();
+            _searchIcon = GetTemplateChild("IconHost") as FrameworkElement;
+            Default10xBar.ResetIconPress(_searchIcon, IsPressed);
             SetSearchBoxMode(_showSearchBox);
         }
     }
 
     public sealed class ShellTaskbarButton : Button
     {
+        private FrameworkElement _pressArtwork;
+        private UISettings _motionSettings;
+
+        public ShellTaskbarButton()
+        {
+            RegisterPropertyChangedCallback(IsPressedProperty, (sender, property) =>
+            {
+                if (_pressArtwork == null) return;
+                if (_motionSettings == null) _motionSettings = new UISettings();
+                Default10xBar.AnimateIconPress(_pressArtwork, IsPressed, _motionSettings);
+            });
+        }
+
         private bool _isOpen;
         private bool _isActive;
         private bool _isGrouped;
@@ -930,6 +949,9 @@ namespace factoryos_10x_shell.Views
         protected override void OnApplyTemplate()
         {
             base.OnApplyTemplate();
+            // The legacy 10X template does not opt into this animation.
+            _pressArtwork = GetTemplateChild("AppPressHost") as FrameworkElement;
+            Default10xBar.ResetIconPress(_pressArtwork, IsPressed);
             UpdateWindowStates();
         }
 

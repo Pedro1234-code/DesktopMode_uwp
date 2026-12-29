@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en" dir="ltr" focus-visible="false"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="css/oobe-light.css"><link rel="stylesheet" href="shell.css">
+<title>Desktop Mode setup</title></head><body>
+<svg class="wallpaper" aria-hidden="true" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <defs>
+        <filter id="frost" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+            <feGaussianBlur stdDeviation="105"/>
+        </filter>
+    </defs>
+    <image xlink:href="../Assets/Windows11/wallpaper_white.jpg" x="-180" y="-101" width="2280" height="1282" preserveAspectRatio="xMidYMid slice" filter="url(#frost)"/>
+</svg>
+<div class="Container">
+    <div class="content" id="oobeLightFrameView">
+        <backstack-chrome-breadcrumb></backstack-chrome-breadcrumb>
+        <div class="graphic halfSection" role="img" data-bind="attr: {'aria-label': document.title}">
+            <div id="animation"></div>
+            <div id="loopback" hidden>
+                <canvas hidden aria-label="QR code for loopback instructions"></canvas>
+                <span>DesktopMode_uwp / LOOPBACK.md</span>
+            </div>
+        </div>
+        <!-- light frame content -->
+        <div class="controls halfSection" id="_view">
+    <oobe-light-progress aria-hidden="true">
+        <svg class="radialSize" viewBox="0 0 16 16">
+            <circle class="radial radial-infinite" cx="8px" cy="8px" r="7px"></circle>
+        </svg>
+    </oobe-light-progress>
+    <div class="body-container" data-bind="oobePageDefaultAction: pageDefaultAction">
+        <div class="container-content no-scroll">
+            <oobe-header params="title: $root.title, supportClickableTitle: $root.supportClickableTitle"></oobe-header>
+            <!-- ko if: accountField -->
+            <div class="content-box input-container_withToolTip scrollable oobe-localaccount">
+                <h3 class="input-label"><label for="accountInput" data-bind="text: accountField"></label></h3>
+                <input id="accountInput" autocomplete="off" spellcheck="false"
+                       data-bind="attr: { type: accountType(), maxlength: accountType() === 'text' ? 64 : 128, placeholder: accountField }"
+                       aria-describedby="accountError">
+                <div id="accountError" role="alert" data-bind="text: accountError"></div>
+            </div>
+            <!-- /ko -->
+            <!-- ko if: networkPage -->
+            <div class="content-box">
+                <!-- ko if: networkType -->
+                <div class="list-item md connected-network" role="status">
+                    <span aria-hidden="true" data-bind="text: networkType() === 'Wi-Fi' ? '&#xE701;' : '&#xE839;'"></span>
+                    <div><strong data-bind="text: networkName"></strong><br><span id="connectedLabel" data-bind="text: connectedLabel">Connected</span></div>
+                </div>
+                <!-- /ko -->
+                <!-- ko if: networkType() === '' -->
+                <button id="connections" type="button" class="list-item md" data-bind="click: loadConnections">
+                    <span class="listItemHeader" data-bind="text: loadLabel">Load connections</span>
+                </button>
+                <!-- /ko -->
+            </div>
+            <!-- /ko -->
+            <div class="content-box" data-bind="visible: items().length > 0">
+                <oobe-listview params="items: $root.items, selectedItem: $root.selectedItem, listAccessibleName: $root.listAccessibleName" data-bind="oobePageActionGamepadA: $root.pageDefaultAction">
+                    <div class="listItemHeader" data-bind="text: displayName"></div>
+                </oobe-listview>
+            </div>
+        </div>
+        <oobe-footer params="flexEndButtons: $root.flexEndButtons" data-bind="event: {keydown: $root.onFooterKeyDown}"></oobe-footer>
+    </div>
+</div>
+    </div>
+    <div style="display: flex; justify-content: space-between">
+        <!-- This wrapper div ensures that even when .gamepadLegend isn't visible (display:none), the .footerView alignment is unaffected. -->
+        <div>
+            <div class="gamepadLegend" data-bind="visible: showGamepadLegend, attr: {'aria-label': gamepadButtonAAccName}">
+                <div class="f-bottomBar icon icon-buttonA">
+                    <!-- Glyph -->
+                    <span aria-hidden="true"></span>
+                    <!-- Label -->
+                    <span aria-hidden="true" data-bind="text: gamepadButtonAText"></span>
+                </div>
+                <div class="f-bottomBar icon icon-buttonB" data-bind="visible: showGamepadBButton, attr: {'aria-label': gamepadButtonBAccName}">
+                    <!-- Glyph -->
+                    <span aria-hidden="true"></span>
+                    <!-- Label -->
+                    <span aria-hidden="true" data-bind="text: gamepadButtonBText"></span>
+                </div>
+            </div>
+        </div>
+        <!-- light frame footer which only shows up for desktop -->
+        <!-- footer webview is inserted in next element via code, to avoid having an extraneous webview from KnockoutJS precreating templates and duplicating their DOM trees into the real page -->
+        <!-- ko if: showLightFooter -->
+        <div class="footerView" data-bind="addFooterWebView: true"></div>
+        <!-- /ko -->
+    </div>
+</div>
+
+
+
+<script type="text/html" id="header"><!--Page header-->
+<div class="content-header">
+    <div class="body-header">
+        <h1 data-bind="text: title, click: onHeaderClickHandler"></h1>
+    </div>
+    <div class="body-sub-header" data-bind="html: subtitle"></div>
+</div></script>
+<script type="text/html" id="listview"><div class="scroll-view" role="group">
+    <div class="list" role="listbox" tabIndex="0" aria-multiselectable="false" aria-required="true" data-bind="event: { focus: onListFocus, focusin: onListFocusIn, focusout: onListFocusOut }, attr: { 'aria-label': listAccessibleName }">
+        <!-- ko foreach: items -->
+        <div class="list-item md" tabIndex="-1" role="option" data-bind="click: $parent.selectedItem,
+             event: { keyup: $parent.onItemKeyUp, keydown: $parent.onItemKeyDown, focus: $parent.selectionFollowsFocus ? $parent.selectedItem : null },
+             attr: { 'aria-selected': $parent.selectedItem() == $data, lang: $parent.itemLangValues ? $parent.itemLangValues[$index()] : null },
+             css: { selected: $parent.selectedItem() == $data }">
+            <!-- ko template: { nodes: $componentTemplateNodes, data: $data } -->
+            <!-- /ko -->
+        </div>
+        <!-- /ko -->
+    </div>
+</div></script>
+<script type="text/html" id="button"><button type="button" class="win-button" data-bind="attr: { type: buttonType, accessKey: accessKey, autofocus: autoFocus, id: id}, text: buttonText, css: { button_primary: isPrimaryButton, button_secondary: !isPrimaryButton }, click: buttonClickHandler, disable: disableControl, visible: isVisible"></button></script>
+
+<script src="lib/knockout-3.4.0.js"></script>
+<script src="lib/lottie.js"></script>
+<script src="animations.js"></script>
+<script src="setup.js"></script></body></html>

@@ -2053,6 +2053,86 @@ int WINAPI BridgeSHCreateDirectory(HWND, LPCWSTR path)
     return error == ERROR_ALREADY_EXISTS ? ERROR_SUCCESS : static_cast<int>(error);
 }
 
+// Shell parsing differs from CRT argv parsing for argv[0] and runs of
+// quotes. Reference: ReactOS dll/win32/shell32/wine/shell32_main.c.
+static LPWSTR* WINAPI BridgeCommandLineToArgvW(LPCWSTR command, int* count)
+{
+    using namespace Win32Bridge::Bridge;
+    if (!command || !count) { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+    *count = 0;
+    try
+    {
+        std::vector<std::wstring> args(1);
+        auto blank = [](wchar_t c) { return c == L' ' || c == L'\t'; };
+        std::vector<wchar_t> path;
+        if (!*command)
+        {
+            // Windows feeds the unquoted executable path through the same
+            // parser. Always use the guest image, never the shell host path.
+            path.resize(32768);
+            const DWORD n = BridgeGetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+            if (!n || n >= path.size()) return nullptr;
+            command = path.data();
+        }
+        const wchar_t* p = command;
+        if (*p == L'"')
+        {
+            const wchar_t* start = ++p;
+            while (*p && *p != L'"') ++p;
+            args[0].assign(start, p);
+            if (*p) ++p;
+        }
+        else
+        {
+            while (*p && !blank(*p)) ++p;
+            args[0].assign(command, p);
+        }
+        while (*p)
+        {
+            while (blank(*p)) ++p;
+            if (!*p) break;
+            args.emplace_back();
+            auto& arg = args.back();
+            bool quoted = false;
+            while (*p && (quoted || !blank(*p)))
+            {
+                const wchar_t* start = p;
+                while (*p == L'\\') ++p;
+                const size_t slashes = p - start;
+                if (*p != L'"')
+                {
+                    arg.append(slashes, L'\\');
+                    if (*p && (quoted || !blank(*p))) arg.push_back(*p++);
+                    continue;
+                }
+                arg.append(slashes / 2, L'\\');
+                if (slashes & 1) { arg.push_back(L'"'); ++p; }
+                size_t quotes = quoted ? 1 : 0;
+                while (*p == L'"') { ++quotes; ++p; }
+                arg.append(quotes / 3, L'"');
+                quoted = quotes % 3 == 1;
+            }
+        }
+        if (args.size() > INT_MAX) { BridgeSetLastError(ERROR_ARITHMETIC_OVERFLOW); return nullptr; }
+        size_t bytes = (args.size() + 1) * sizeof(LPWSTR);
+        for (const auto& arg : args) bytes += (arg.size() + 1) * sizeof(wchar_t);
+        auto argv = static_cast<LPWSTR*>(BridgeLocalAlloc(LMEM_FIXED, bytes));
+        if (!argv) return nullptr;
+        auto dest = reinterpret_cast<LPWSTR>(argv + args.size() + 1);
+        for (size_t i = 0; i < args.size(); ++i)
+        {
+            argv[i] = dest;
+            const size_t length = args[i].size() + 1;
+            memcpy(dest, args[i].c_str(), length * sizeof(wchar_t));
+            dest += length;
+        }
+        argv[args.size()] = nullptr;
+        *count = static_cast<int>(args.size());
+        return argv;
+    }
+    catch (const std::bad_alloc&) { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return nullptr; }
+}
+
 Win32Bridge::Bridge::ImportResolution Win32Bridge::Bridge::ResolveShell32Import(const ImportedSymbol& symbol)
 {
     auto resolution = CompatibilityCatalog::Resolve(symbol);
@@ -2075,7 +2155,9 @@ Win32Bridge::Bridge::ImportResolution Win32Bridge::Bridge::ResolveShell32Import(
         }
         return resolution;
     }
-    if (_wcsicmp(symbol.name.c_str(), L"shbrowseforfolderw") == 0)
+    if (_wcsicmp(symbol.name.c_str(), L"commandlinetoargvw") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCommandLineToArgvW);
+    else if (_wcsicmp(symbol.name.c_str(), L"shbrowseforfolderw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHBrowseForFolderW);
     else if (_wcsicmp(symbol.name.c_str(), L"shgetfileinfow") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSHGetFileInfoW);

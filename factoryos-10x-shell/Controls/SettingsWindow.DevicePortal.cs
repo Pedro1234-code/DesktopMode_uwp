@@ -16,7 +16,7 @@ namespace factoryos_10x_shell.Controls
         private CancellationTokenSource m_portalLoad;
         private JArray m_consoleSettings;
         private JArray m_networkAdapters;
-        private string m_portalStatus = "Xbox Device Portal is unavailable.";
+        private string m_portalStatus = ShellText.Get("Xbox Device Portal is unavailable.");
 
         private static bool IsPortalSystemPage(string page) =>
             page == "Display" || page == "Sound" || page == "Power & sleep";
@@ -33,7 +33,7 @@ namespace factoryos_10x_shell.Controls
                 m_portalLoad = load;
                 m_consoleSettings = null;
                 m_networkAdapters = null;
-                m_portalStatus = "Connecting to Xbox Device Portal…";
+                m_portalStatus = ShellText.Get("Connecting to Xbox Device Portal…");
                 RefreshPortalControls();
 
                 try
@@ -49,9 +49,9 @@ namespace factoryos_10x_shell.Controls
                         result.Status == DevicePortalSettingsService.ReadStatus.Unreachable);
                     bool authRequired = results.Any(result =>
                         result.Status == DevicePortalSettingsService.ReadStatus.AuthenticationRequired);
-                    m_portalStatus = unreachable ? "Could not connect to localhost."
-                        : authRequired ? "Xbox Device Portal requires authentication."
-                        : "This Xbox Device Portal does not provide data for this page.";
+                    m_portalStatus = unreachable ? ShellText.Get("Could not connect to localhost")
+                        : authRequired ? ShellText.Get("Xbox Device Portal requires authentication.")
+                        : ShellText.Get("This Xbox Device Portal does not provide data for this page.");
                     RefreshPortalControls();
                     if (unreachable || (authRequired && m_consoleSettings == null && m_networkAdapters == null))
                         await ShowPortalErrorAsync(unreachable, load.Token);
@@ -62,7 +62,7 @@ namespace factoryos_10x_shell.Controls
                     factoryos_10x_shell.Services.Helpers.ShellDiagnostics.WriteDebug("Settings Device Portal HRESULT: " + error.HResult);
                     if (!load.IsCancellationRequested)
                     {
-                        m_portalStatus = "Xbox Device Portal is unavailable.";
+                        m_portalStatus = ShellText.Get("Xbox Device Portal is unavailable.");
                         RefreshPortalControls();
                     }
                 }
@@ -80,7 +80,7 @@ namespace factoryos_10x_shell.Controls
             SetPortalItemEnabled(NetworkStatusNav, m_networkAdapters != null);
             NetworkTile.IsEnabled = m_networkAdapters != null;
             NetworkTile.Opacity = NetworkTile.IsEnabled ? 1 : .45;
-            UpdatePortalPage(DetailTitle.Text);
+            UpdatePortalPage(DetailTitle.Tag as string);
         }
 
         private static void SetPortalItemEnabled(ListViewItem item, bool enabled)
@@ -124,11 +124,11 @@ namespace factoryos_10x_shell.Controls
                     var ip = addresses == null ? string.Empty : string.Join(", ", addresses);
                     string name = TextValue(adapter["Description"]);
                     if (name.Length == 0) name = TextValue(adapter["Name"]);
-                    AddPortalRow(name.Length == 0 ? "Network adapter" : name,
-                        ip.Length == 0 ? "No IP address reported." : ip);
+                    AddPortalRow(name.Length == 0 ? ShellText.Get("Network adapter") : name,
+                        ip.Length == 0 ? ShellText.Get("No IP address reported.") : ip);
                 }
                 PortalPageStatus.Text = PortalRows.Children.Count == 0
-                    ? "No network adapters reported." : "Network properties";
+                    ? ShellText.Get("No network adapters reported.") : ShellText.Get("Network properties");
                 return;
             }
 
@@ -138,7 +138,7 @@ namespace factoryos_10x_shell.Controls
                 if (name.Length != 0) AddPortalRow(name, TextValue(setting["Value"]));
             }
             PortalPageStatus.Text = PortalRows.Children.Count == 0
-                ? m_portalStatus : "Current console settings (read-only)";
+                ? m_portalStatus : ShellText.Get("Current console settings (read-only)");
         }
 
         private static string TextValue(JToken token) =>
@@ -163,8 +163,8 @@ namespace factoryos_10x_shell.Controls
             content.Children.Add(new TextBlock
             {
                 Text = unreachable
-                    ? "Settings could not reach Xbox Device Portal on localhost. Make sure Device Portal is enabled in Dev Home and that Desktop Mode has loopback access."
-                    : "Xbox Device Portal denied access. Console settings are unavailable while the portal requires authentication.",
+                    ? LoopbackHelp.Instructions
+                    : ShellText.Get("Console settings are unavailable while the portal requires authentication."),
                 TextWrapping = TextWrapping.Wrap
             });
             if (unreachable)
@@ -179,7 +179,7 @@ namespace factoryos_10x_shell.Controls
 
             var dialog = new ContentDialog
             {
-                Title = unreachable ? "Could not connect to localhost" : "Device Portal access denied",
+                Title = unreachable ? ShellText.Get("Could not connect to localhost") : ShellText.Get("Device Portal access denied"),
                 Content = content,
                 CloseButtonText = "OK"
             };

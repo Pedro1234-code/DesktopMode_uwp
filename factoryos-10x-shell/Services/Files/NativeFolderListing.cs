@@ -42,6 +42,16 @@ namespace factoryos_10x_shell.Services.Files
         [DllImport(FileApi, ExactSpelling = true)]
         private static extern uint GetLogicalDrives();
 
+        [DllImport(FileApi, ExactSpelling = true, CharSet = CharSet.Unicode)]
+        private static extern uint GetDriveTypeW(string root);
+
+        internal static bool IsRemovable(string root)
+        {
+            try { return GetDriveTypeW(root) == 2; }
+            catch (DllNotFoundException) { return false; }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+
         internal static IReadOnlyList<Entry> TryRead(string path)
         {
             if (string.IsNullOrEmpty(path)) return null;

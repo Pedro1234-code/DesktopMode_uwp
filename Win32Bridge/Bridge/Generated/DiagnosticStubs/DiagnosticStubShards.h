@@ -47,6 +47,6 @@ namespace Win32Bridge::Bridge
         {DiagnosticStubShard17, 4096},
         {DiagnosticStubShard18, 4096},
         {DiagnosticStubShard19, 4096},
-        {DiagnosticStubShard20, 565},
+        {DiagnosticStubShard20, 437},
     };
 }

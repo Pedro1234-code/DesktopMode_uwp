@@ -1,0 +1,46 @@
+@font-face{font-family:OobeMDL2;src:url('fonts/OOBMDL2.ttf')}
+html,body{height:100%;margin:0;overflow:hidden;font:16px "Segoe UI",sans-serif;color:#1b1b1b}
+body{background:#9ca0a8}
+.wallpaper{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;opacity:.42}
+.gamepadLegend{display:none}
+/* WinJS.UI.Animation.crossFade */
+#_view .body-container,oobe-light-progress{transition:opacity 167ms linear}
+oobe-light-progress{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);opacity:0;pointer-events:none;display:none}
+#_view.busy oobe-light-progress{display:block}
+#_view.busy .body-container{pointer-events:none}
+#_view.progress .body-container{opacity:0}
+#_view.progress oobe-light-progress{opacity:1}
+#loopback:not([hidden]){display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;width:100%;height:100%;box-sizing:border-box;padding:12px}
+#loopback canvas:not([hidden]){display:block;width:auto;height:auto;max-width:95%;max-height:75%;object-fit:contain}
+#loopback span{margin-top:12px;max-width:100%;word-break:break-word}
+#loopback [hidden],#loopback[hidden]{display:none}
+#animation svg{max-height:100%;width:100%}
+#_view .body-container{display:flex;flex-direction:column;height:100%;min-height:0}
+#_view .container-content{flex:1;overflow:auto;min-height:0}
+oobe-header,oobe-listview,oobe-button{display:block}
+.body-header h1{margin:0 0 16px}
+.body-sub-header{margin-bottom:24px;line-height:1.45}
+#accountInput{box-sizing:border-box;width:100%;min-height:40px;padding:7px 12px;font:inherit;color:#191919;background:rgba(255,255,255,.85);border:1px solid rgba(0,0,0,.12);border-bottom-color:#888;border-radius:4px}
+#accountInput:focus{outline:none;background:white;border-bottom:2px solid #0067c0}
+#accountError{color:#b10e1c;margin-top:8px}
+#_view .content-box{min-height:0}
+#_view .list-item{cursor:pointer;border-radius:5px;margin:3px;padding:13px 16px;height:auto;box-sizing:border-box}
+.list-item:hover{background:#0000000a}
+#connections{width:calc(100% - 6px);font:inherit;text-align:left;border:1px solid rgba(0,0,0,.08);background:rgba(255,255,255,.65)}
+#connections:hover{background:rgba(255,255,255,.9)}
+#connections:active,#connections.key-pressed{background:#0067c0;color:white}
+#_view .connected-network{display:flex;align-items:center;background:rgba(255,255,255,.65);cursor:default;line-height:1.5;overflow-wrap:anywhere}
+.connected-network>span{font:24px "Segoe MDL2 Assets";margin-right:16px;color:#0067c0}
+.connected-network strong{font-weight:600}
+#_view .list-item.selected{background:#0067c0;color:white}
+oobe-footer{display:flex;justify-content:flex-end;gap:12px;padding:12px 2px 3px}
+#_view .win-button{font-family:inherit;cursor:pointer;max-width:100%}
+.win-button.button_primary.key-pressed{background:#0078D4}
+.win-button.button_secondary.key-pressed{background:transparent;color:#0067C0}
+#_view .list-item:focus{outline:2px solid #152944;outline-offset:1px}
+@media(-ms-high-contrast:active),(forced-colors:active){.wallpaper{display:none}}
+@media(max-height:520px){#_view{padding:2%}.body-header h1{font-size:21px;line-height:25px}.body-sub-header{margin-bottom:8px}}
+
+html[dir=rtl] #connections, html[dir=rtl] .controls { text-align:right; }
+html[dir=rtl] .connected-network>span { margin-right:0; margin-left:16px; }
+#loopback canvas { direction:ltr; }

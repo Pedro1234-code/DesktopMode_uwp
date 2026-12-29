@@ -1,4 +1,5 @@
-<UserControl x:Class="factoryos_10x_shell.Controls.SettingsWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Width="1040" Height="650">
+<UserControl x:Class="factoryos_10x_shell.Controls.SettingsWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:i18n="using:factoryos_10x_shell"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Width="1040" Height="650">
   <UserControl.Resources><ResourceDictionary>
 <ResourceDictionary.ThemeDictionaries>
 <ResourceDictionary x:Key="Light"><SolidColorBrush x:Key="ModernSurface" Color="#F3F5FA"/><SolidColorBrush x:Key="ModernCard" Color="#BFFFFFFF"/><SolidColorBrush x:Key="SettingsSurface" Color="White"/><SolidColorBrush x:Key="SettingsHover" Color="#FFEAEAEA"/><SolidColorBrush x:Key="SettingsPressed" Color="#FFDADADA"/><AcrylicBrush x:Key="SettingsSidebar" BackgroundSource="Backdrop" TintColor="#FFEFEDEC" TintOpacity="0.72" FallbackColor="#FFEFEDEC"/></ResourceDictionary>
@@ -103,26 +104,26 @@
         <Button x:Name="SettingsBackButton" Visibility="Collapsed" Width="45" HorizontalAlignment="Left" Background="Transparent" BorderThickness="0" Click="SettingsBack_Click"><Grid>
           <SymbolIcon x:Name="LegacyBackIcon" Symbol="Back"/>
           <FontIcon x:Name="ModernBackIcon" Glyph="&#xE72B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="12" Visibility="Collapsed"/>
-        </Grid></Button><TextBlock x:Name="TitleText" Margin="52,0,150,0" VerticalAlignment="Center" Foreground="{ThemeResource SystemControlForegroundBaseHighBrush}" FontWeight="SemiBold" Text="Settings"/>
+        </Grid></Button><TextBlock x:Name="TitleText" Margin="52,0,150,0" VerticalAlignment="Center" Foreground="{ThemeResource SystemControlForegroundBaseHighBrush}" FontWeight="SemiBold" Text="{i18n:Translate Text='Settings'}"/>
         <StackPanel HorizontalAlignment="Right" Orientation="Horizontal"><Button Style="{StaticResource ShellCaptionButtonStyle}" Click="Minimize_Click"><TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Foreground="{ThemeResource SystemControlForegroundBaseHighBrush}" Text="&#xE921;"/></Button><Button Style="{StaticResource ShellCaptionButtonStyle}" Click="Maximize_Click"><TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Foreground="{ThemeResource SystemControlForegroundBaseHighBrush}" Text="&#xE922;"/></Button><Button Style="{StaticResource ShellCloseButtonStyle}" Click="Close_Click"><TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="10" Foreground="{ThemeResource SystemControlForegroundBaseHighBrush}" Text="&#xE8BB;"/></Button></StackPanel>
       </Grid>
-      <Button x:Name="ModernMenu" Click="ModernMenu_Click" Visibility="Collapsed" HorizontalAlignment="Left" Margin="44,0,0,0" Background="Transparent" BorderThickness="0" AutomationProperties.Name="Navigation"><FontIcon Glyph="&#xE700;" FontSize="16"/></Button>
-      <Button x:Name="ModernSearchButton" Visibility="Collapsed" AutomationProperties.HelpText="Search settings"
+      <Button x:Name="ModernMenu" Click="ModernMenu_Click" Visibility="Collapsed" HorizontalAlignment="Left" Margin="44,0,0,0" Background="Transparent" BorderThickness="0" AutomationProperties.Name="{i18n:Translate Text='Navigation'}"><FontIcon Glyph="&#xE700;" FontSize="16"/></Button>
+      <Button x:Name="ModernSearchButton" Visibility="Collapsed" AutomationProperties.HelpText="{i18n:Translate Text='Search settings'}"
               Margin="184,0,0,0" HorizontalAlignment="Left" Background="Transparent" BorderThickness="0"
-              AutomationProperties.Name="Find a setting">
+              AutomationProperties.Name="{i18n:Translate Text='Find a setting'}">
         <Button.Flyout>
           <Flyout x:Name="CompactSearchFlyout" Placement="Bottom" AreOpenCloseAnimationsEnabled="False" Opened="CompactSearch_Opened">
             <Flyout.FlyoutPresenterStyle>
               <Style TargetType="FlyoutPresenter"><Setter Property="Padding" Value="0"/><Setter Property="MaxWidth" Value="560"/></Style>
             </Flyout.FlyoutPresenterStyle>
-            <AutoSuggestBox x:Name="CompactSearch" PlaceholderText="Find a setting" QueryIcon="Find" CornerRadius="18"
+            <AutoSuggestBox x:Name="CompactSearch" PlaceholderText="{i18n:Translate Text='Find a setting'}" QueryIcon="Find" CornerRadius="18"
                             TextChanged="ModernSearch_TextChanged" QuerySubmitted="ModernSearch_QuerySubmitted"/>
           </Flyout>
         </Button.Flyout>
         <FontIcon Glyph="&#xE721;" FontSize="16"/>
       </Button>
       <Grid x:Name="SearchFrame" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center">
-        <AutoSuggestBox x:Name="ModernSearch" PlaceholderText="Find a setting" CornerRadius="18"
+        <AutoSuggestBox x:Name="ModernSearch" PlaceholderText="{i18n:Translate Text='Find a setting'}" CornerRadius="18"
                         TextChanged="ModernSearch_TextChanged" QuerySubmitted="ModernSearch_QuerySubmitted">
           <AutoSuggestBox.TextBoxStyle>
             <Style TargetType="TextBox" BasedOn="{StaticResource DefaultTextBoxStyle}">
@@ -134,19 +135,19 @@
         <FontIcon Glyph="&#xE721;" FontSize="14" HorizontalAlignment="Left" Margin="14,0,0,0" IsHitTestVisible="False"/>
       </Grid>
       <Grid Grid.Row="1">
-<Grid x:Name="HomePage" Background="{ThemeResource SettingsSurface}"><ScrollViewer HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"><StackPanel Margin="36,40,36,40" MaxWidth="960"><Grid Margin="10,0,10,32"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Text="Settings" FontSize="35" FontWeight="SemiBold" VerticalAlignment="Center"/><Border Grid.Column="1" MaxWidth="320" Height="40" Style="{StaticResource SettingsSearchPlaceholder}"><TextBlock Text="Find a setting" VerticalAlignment="Center" Opacity="0.65"/></Border></Grid>
+<Grid x:Name="HomePage" Background="{ThemeResource SettingsSurface}"><ScrollViewer HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"><StackPanel Margin="36,40,36,40" MaxWidth="960"><Grid Margin="10,0,10,32"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Text="{i18n:Translate Text='Settings'}" FontSize="35" FontWeight="SemiBold" VerticalAlignment="Center"/><Border Grid.Column="1" MaxWidth="320" Height="40" Style="{StaticResource SettingsSearchPlaceholder}"><TextBlock Text="{i18n:Translate Text='Find a setting'}" VerticalAlignment="Center" Opacity="0.65"/></Border></Grid>
 <GridView x:Name="HomeTiles" SelectionMode="None" IsTabStop="False" IsSwipeEnabled="False" HorizontalAlignment="Stretch" Padding="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollMode="Disabled"><GridView.ItemsPanel><ItemsPanelTemplate><ItemsWrapGrid Orientation="Horizontal" MaximumRowsOrColumns="3" ItemHeight="110"/></ItemsPanelTemplate></GridView.ItemsPanel><GridView.ItemContainerStyle><Style TargetType="GridViewItem"><Setter Property="Padding" Value="0"/><Setter Property="Margin" Value="0"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="VerticalContentAlignment" Value="Stretch"/><Setter Property="IsTabStop" Value="False"/></Style></GridView.ItemContainerStyle>
-<Button x:Name="SystemHomeTile" Style="{StaticResource SettingsTile}" Click="System_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE770;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="System" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="Display, sounds, notifications, battery" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
-<Button Style="{StaticResource SettingsTile}" IsEnabled="False"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE772;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="Devices" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="Bluetooth, printers, mouse" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
-<Button x:Name="NetworkTile" Style="{StaticResource SettingsTile}" IsEnabled="False" Click="Network_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE774;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="Network &amp; Internet" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="Wi-Fi, airplane mode, VPN" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
-<Button Style="{StaticResource SettingsTile}" Click="Personalization_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE771;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="Personalization" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="Background, colors, taskbar" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
-<Button Style="{StaticResource SettingsTile}" Click="Apps_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE71D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="Apps" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="Manage installed Web Apps" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
-<Button Style="{StaticResource SettingsTile}" Click="Accounts_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE77B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="Accounts" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="Users, profile picture, password" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
-<Button Style="{StaticResource SettingsTile}" IsEnabled="False"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE823;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="Time &amp; Language" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="Region, keyboard" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
-<Button Style="{StaticResource SettingsTile}" IsEnabled="False"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE776;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="Ease of Access" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="Narrator, text size" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
-<Button Style="{StaticResource SettingsTile}" IsEnabled="False"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="Search" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="Find my files, permissions" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
-<Button Style="{StaticResource SettingsTile}" IsEnabled="False"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE72E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="Privacy" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="Location, camera, microphone, feedback" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
-<Button Style="{StaticResource SettingsTile}" Click="UpdateSecurity_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE777;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="Update &amp; Security" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="Windows Update, recovery, backup" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
+<Button x:Name="SystemHomeTile" Style="{StaticResource SettingsTile}" Click="System_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE770;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="{i18n:Translate Text='System'}" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="{i18n:Translate Text='Display, sounds, notifications, battery'}" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
+<Button Style="{StaticResource SettingsTile}" IsEnabled="False"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE772;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="{i18n:Translate Text='Devices'}" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="{i18n:Translate Text='Bluetooth, printers, mouse'}" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
+<Button x:Name="NetworkTile" Style="{StaticResource SettingsTile}" IsEnabled="False" Click="Network_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE774;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="{i18n:Translate Text='Network &amp; Internet'}" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="{i18n:Translate Text='Wi-Fi, airplane mode, VPN'}" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
+<Button Style="{StaticResource SettingsTile}" Click="Personalization_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE771;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="{i18n:Translate Text='Personalization'}" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="{i18n:Translate Text='Background, colors, taskbar'}" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
+<Button Style="{StaticResource SettingsTile}" Click="Apps_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE71D;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="{i18n:Translate Text='Apps'}" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="{i18n:Translate Text='Manage installed Web Apps'}" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
+<Button Style="{StaticResource SettingsTile}" Click="Accounts_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE77B;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="{i18n:Translate Text='Accounts'}" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="{i18n:Translate Text='Users, profile picture, password'}" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
+<Button Style="{StaticResource SettingsTile}" Click="Language_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE823;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="{i18n:Translate Text='Time &amp; Language'}" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="{i18n:Translate Text='Desktop Mode display language'}" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
+<Button Style="{StaticResource SettingsTile}" IsEnabled="False"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE776;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="{i18n:Translate Text='Ease of Access'}" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="{i18n:Translate Text='Narrator, text size'}" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
+<Button Style="{StaticResource SettingsTile}" IsEnabled="False"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE721;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="{i18n:Translate Text='Search'}" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="{i18n:Translate Text='Find my files, permissions'}" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
+<Button Style="{StaticResource SettingsTile}" IsEnabled="False"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE72E;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="{i18n:Translate Text='Privacy'}" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="{i18n:Translate Text='Location, camera, microphone, feedback'}" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
+<Button Style="{StaticResource SettingsTile}" Click="UpdateSecurity_Click"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><FontIcon Glyph="&#xE777;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="40" Foreground="{ThemeResource SystemControlHighlightAccentBrush}" VerticalAlignment="Center"/><StackPanel Grid.Column="1" Margin="15,0,0,0" VerticalAlignment="Center" Spacing="4"><TextBlock Text="{i18n:Translate Text='Update &amp; Security'}" FontSize="16" FontWeight="SemiBold"/><TextBlock Text="{i18n:Translate Text='Windows Update, recovery, backup'}" FontSize="13" Opacity=".6" TextWrapping="Wrap"/></StackPanel></Grid></Button>
 </GridView></StackPanel></ScrollViewer></Grid>
         <Grid x:Name="DetailPage" Visibility="Collapsed"><SplitView x:Name="SettingsSplitView" DisplayMode="Inline" IsPaneOpen="True" OpenPaneLength="300" CompactPaneLength="48" PanePlacement="Left" Style="{StaticResource LegacySettingsPane}">
           <SplitView.Pane>
@@ -161,7 +162,7 @@
                       </Grid>
                       <StackPanel VerticalAlignment="Center">
                         <TextBlock x:Name="ModernName" FontWeight="SemiBold" MaxWidth="180" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock Text="Local account" FontSize="12" Opacity=".75"/>
+                        <TextBlock Text="{i18n:Translate Text='Local account'}" FontSize="12" Opacity=".75"/>
                       </StackPanel>
                     </StackPanel>
                   </Button>
@@ -170,37 +171,40 @@
               </ScrollViewer>
             <StackPanel x:Name="LegacyPane" Background="Transparent" Margin="0,18,0,0">
               <ListView x:Name="HomeNavigation" Background="Transparent" SelectionMode="Single" SelectionChanged="SettingsNavigation_SelectionChanged" ItemContainerStyle="{StaticResource SettingsNavItem}">
-                <ListViewItem Tag="Home"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE80F;"/><TextBlock Text="Home" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="Home"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE80F;"/><TextBlock Text="{i18n:Translate Text='Home'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
               </ListView>
-              <Border Margin="14,8" Height="32" Style="{StaticResource SettingsSearchPlaceholder}"><TextBlock Text="Find a setting" VerticalAlignment="Center" Opacity="0.65"/></Border>
+              <Border Margin="14,8" Height="32" Style="{StaticResource SettingsSearchPlaceholder}"><TextBlock Text="{i18n:Translate Text='Find a setting'}" VerticalAlignment="Center" Opacity="0.65"/></Border>
               <TextBlock x:Name="SectionTitle" Margin="16,12" FontWeight="SemiBold"/>
               <ListView x:Name="PersonalizationNavigation" Background="Transparent" SelectionMode="Single" SelectionChanged="SettingsNavigation_SelectionChanged" ItemContainerStyle="{StaticResource SettingsNavItem}">
-                <ListViewItem Tag="Background"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE91B;"/><TextBlock Text="Background" VerticalAlignment="Center"/></StackPanel></ListViewItem>
-                <ListViewItem Tag="Colors"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE790;"/><TextBlock Text="Colors" VerticalAlignment="Center"/></StackPanel></ListViewItem>
-                <ListViewItem Tag="Themes"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE771;"/><TextBlock Text="Themes" VerticalAlignment="Center"/></StackPanel></ListViewItem>
-                <ListViewItem Tag="Launcher"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE71D;"/><TextBlock Text="Launcher" VerticalAlignment="Center"/></StackPanel></ListViewItem>
-                <ListViewItem Tag="Mouse"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE962;"/><TextBlock Text="Mouse" VerticalAlignment="Center"/></StackPanel></ListViewItem>
-                <ListViewItem Tag="Taskbar"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE7F4;"/><TextBlock Text="Taskbar" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="Background"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE91B;"/><TextBlock Text="{i18n:Translate Text='Background'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="Colors"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE790;"/><TextBlock Text="{i18n:Translate Text='Colors'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="Themes"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE771;"/><TextBlock Text="{i18n:Translate Text='Themes'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="Launcher"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE71D;"/><TextBlock Text="{i18n:Translate Text='Launcher'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="Mouse"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE962;"/><TextBlock Text="{i18n:Translate Text='Mouse'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="Taskbar"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE7F4;"/><TextBlock Text="{i18n:Translate Text='Taskbar'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+              </ListView>
+              <ListView x:Name="LanguageNavigation" Background="Transparent" Visibility="Collapsed" SelectionMode="Single" SelectionChanged="SettingsNavigation_SelectionChanged" ItemContainerStyle="{StaticResource SettingsNavItem}">
+                <ListViewItem Tag="Language settings"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE774;"/><TextBlock Text="{i18n:Translate Text='Language settings'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
               </ListView>
               <ListView x:Name="AccountsNavigation" Background="Transparent" Visibility="Collapsed" SelectionMode="Single" SelectionChanged="SettingsNavigation_SelectionChanged" ItemContainerStyle="{StaticResource SettingsNavItem}">
-                <ListViewItem Tag="Users"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE77B;"/><TextBlock Text="Users" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="Users"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE77B;"/><TextBlock Text="{i18n:Translate Text='Users'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
               </ListView>
               <ListView x:Name="AppsNavigation" Background="Transparent" Visibility="Collapsed" SelectionMode="Single" SelectionChanged="SettingsNavigation_SelectionChanged" ItemContainerStyle="{StaticResource SettingsNavItem}">
-                <ListViewItem Tag="Apps"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE71D;"/><TextBlock Text="Apps &amp; features" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="Apps"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE71D;"/><TextBlock Text="{i18n:Translate Text='Apps &amp; features'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
               </ListView>
               <ListView x:Name="NetworkNavigation" Background="Transparent" Visibility="Collapsed" SelectionMode="Single" SelectionChanged="SettingsNavigation_SelectionChanged" ItemContainerStyle="{StaticResource SettingsNavItem}">
-                <ListViewItem x:Name="NetworkStatusNav" Tag="Status" IsEnabled="False" Opacity=".45"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE774;"/><TextBlock Text="Status" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem x:Name="NetworkStatusNav" Tag="Status" IsEnabled="False" Opacity=".45"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE774;"/><TextBlock Text="{i18n:Translate Text='Status'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
               </ListView>
               <ListView x:Name="SystemNavigation" Background="Transparent" Visibility="Collapsed" SelectionMode="Single" SelectionChanged="SettingsNavigation_SelectionChanged" ItemContainerStyle="{StaticResource SettingsNavItem}">
-                <ListViewItem x:Name="DisplayNav" Tag="Display" IsEnabled="False" Opacity=".45"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE7F4;"/><TextBlock Text="Display" VerticalAlignment="Center"/></StackPanel></ListViewItem>
-                <ListViewItem x:Name="SoundNav" Tag="Sound"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE767;"/><TextBlock Text="Sound" VerticalAlignment="Center"/></StackPanel></ListViewItem>
-                <ListViewItem x:Name="PowerNav" Tag="Power &amp; sleep" IsEnabled="False" Opacity=".45"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE7E8;"/><TextBlock Text="Power &amp; sleep" VerticalAlignment="Center"/></StackPanel></ListViewItem>
-                <ListViewItem Tag="About"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE946;"/><TextBlock Text="About" VerticalAlignment="Center"/></StackPanel></ListViewItem>
-                <ListViewItem Tag="Debug"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE943;"/><TextBlock Text="Debug" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem x:Name="DisplayNav" Tag="Display" IsEnabled="False" Opacity=".45"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE7F4;"/><TextBlock Text="{i18n:Translate Text='Display'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem x:Name="SoundNav" Tag="Sound"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE767;"/><TextBlock Text="{i18n:Translate Text='Sound'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem x:Name="PowerNav" Tag="Power &amp; sleep" IsEnabled="False" Opacity=".45"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE7E8;"/><TextBlock Text="{i18n:Translate Text='Power &amp; sleep'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="About"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE946;"/><TextBlock Text="{i18n:Translate Text='About'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="Debug"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE943;"/><TextBlock Text="{i18n:Translate Text='Debug'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
               </ListView>
               <ListView x:Name="UpdateSecurityNavigation" Background="Transparent" Visibility="Collapsed" SelectionMode="Single" SelectionChanged="SettingsNavigation_SelectionChanged" ItemContainerStyle="{StaticResource SettingsNavItem}">
-                <ListViewItem Tag="Windows Update"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE777;"/><TextBlock Text="Windows Update" VerticalAlignment="Center"/></StackPanel></ListViewItem>
-                <ListViewItem Tag="For developers"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xEC7A;"/><TextBlock Text="For developers" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="Windows Update"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xE777;"/><TextBlock Text="{i18n:Translate Text='Windows Update'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
+                <ListViewItem Tag="For developers"><StackPanel Orientation="Horizontal" Spacing="12"><FontIcon Style="{StaticResource SettingsNavIcon}" Glyph="&#xEC7A;"/><TextBlock Text="{i18n:Translate Text='For developers'}" VerticalAlignment="Center"/></StackPanel></ListViewItem>
               </ListView>
             </StackPanel>
           </Grid></SplitView.Pane>
@@ -225,7 +229,7 @@
               <StackPanel Grid.Column="1" VerticalAlignment="Center">
                 <TextBlock Text="{Binding Text,ElementName=DeviceNameValue}" FontWeight="SemiBold" FontSize="18" TextTrimming="CharacterEllipsis"/>
                 <TextBlock Text="{Binding Text,ElementName=ModelValue}" TextTrimming="CharacterEllipsis"/>
-                <HyperlinkButton Content="About" MinHeight="20" Padding="0" Tag="About" Click="ModernNavigate_Click"/>
+                <HyperlinkButton Content="{i18n:Translate Text='About'}" MinHeight="20" Padding="0" Tag="About" Click="ModernNavigate_Click"/>
               </StackPanel>
               <StackPanel x:Name="DeviceActions" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                 <Button x:Name="NetworkSummary" Style="{StaticResource ModernRow}" MinHeight="56" Background="Transparent" Padding="10,6" Tag="Network &amp; Internet" Click="ModernNavigate_Click">
@@ -240,8 +244,8 @@
                 <Button Style="{StaticResource ModernRow}" MinHeight="56" Background="Transparent" Padding="10,6" Tag="Windows Update" Click="ModernNavigate_Click">
                   <StackPanel Orientation="Horizontal" Spacing="14">
                     <BitmapIcon Width="20" Height="20" ShowAsMonochrome="False" UriSource="ms-appx:///Assets/Windows11/Settings/WindowsUpdate.png"/>
-                    <StackPanel><TextBlock Text="Windows Update" FontWeight="SemiBold"/>
-                      <TextBlock Text="Check for updates" FontSize="12" Opacity=".65"/>
+                    <StackPanel><TextBlock Text="{i18n:Translate Text='Windows Update'}" FontWeight="SemiBold"/>
+                      <TextBlock Text="{i18n:Translate Text='Check for updates'}" FontSize="12" Opacity=".65"/>
                     </StackPanel>
                   </StackPanel>
                 </Button>
@@ -249,7 +253,11 @@
             </Grid>
             <StackPanel x:Name="ModernLanding" Visibility="Collapsed" Spacing="5"/>
             <Border x:Name="DetailCard" CornerRadius="8">
-            <StackPanel x:Name="DetailContent" Margin="40,34,32,40"><TextBlock x:Name="DetailTitle" FontSize="30" FontWeight="SemiBold" Text="Background"/>
+            <StackPanel x:Name="DetailContent" Margin="40,34,32,40"><TextBlock x:Name="DetailTitle" FontSize="30" FontWeight="SemiBold" Text="{i18n:Translate Text='Background'}"/>
+            <StackPanel x:Name="LanguagePanel" Visibility="Collapsed" Margin="0,24,0,0" Spacing="12" HorizontalAlignment="Left" MaxWidth="460">
+              <ComboBox x:Name="DisplayLanguageCombo" Header="{i18n:Translate Text='Desktop Mode display language'}" HorizontalAlignment="Stretch" MinWidth="220" SelectionChanged="DisplayLanguage_Changed"/>
+              <TextBlock x:Name="LanguageRestartHint" Visibility="Collapsed" Text="{i18n:Translate Text='Restart Desktop Mode to apply the language.'}" TextWrapping="Wrap"/>
+            </StackPanel>
             <StackPanel x:Name="UsersPanel" Visibility="Collapsed" Margin="0,24,0,0" Spacing="14" HorizontalAlignment="Left" MaxWidth="420">
               <StackPanel Orientation="Horizontal" Spacing="18">
                 <Grid Width="100" Height="100">
@@ -259,32 +267,40 @@
                 </Grid>
                 <StackPanel VerticalAlignment="Center" Spacing="4">
                   <TextBlock x:Name="ProfileName" FontSize="20" FontWeight="SemiBold" MaxWidth="240" TextTrimming="CharacterEllipsis"/>
-                  <TextBlock Text="Desktop Mode local account" Opacity=".75"/>
+                  <TextBlock Text="{i18n:Translate Text='Desktop Mode local account'}" Opacity=".75"/>
                 </StackPanel>
               </StackPanel>
-              <Button x:Name="ChoosePhoto" Content="Choose a picture" Click="ChoosePhoto_Click"/>
-              <TextBox x:Name="NewUserName" Header="User name" MaxLength="64" Width="310" HorizontalAlignment="Left"/>
+              <Button x:Name="ChoosePhoto" Content="{i18n:Translate Text='Choose a picture'}" Click="ChoosePhoto_Click"/>
+              <TextBox x:Name="NewUserName" Header="{i18n:Translate Text='User name'}" MaxLength="64" Width="310" HorizontalAlignment="Left"/>
               <TextBlock x:Name="PasswordHeading" FontSize="20" Margin="0,12,0,0"/>
               <ContentControl x:Name="PasswordForm" Width="310" HorizontalAlignment="Left" HorizontalContentAlignment="Stretch">
                 <StackPanel Spacing="12">
-                <PasswordBox x:Name="CurrentSecret" Header="Current password" MaxLength="128"/>
-                <PasswordBox x:Name="NewSecret" Header="New password" MaxLength="128"/>
-                <PasswordBox x:Name="ConfirmSecret" Header="Confirm password" MaxLength="128"/>
+                <PasswordBox x:Name="CurrentSecret" Header="{i18n:Translate Text='Current password'}" MaxLength="128"/>
+                <PasswordBox x:Name="NewSecret" Header="{i18n:Translate Text='New password'}" MaxLength="128"/>
+                <PasswordBox x:Name="ConfirmSecret" Header="{i18n:Translate Text='Confirm password'}" MaxLength="128"/>
                 <StackPanel Orientation="Horizontal" Spacing="8">
                   <Button x:Name="SaveSecret" Click="SaveSecret_Click"/>
-                  <Button x:Name="DisableSecret" Content="Disable password" Click="SaveSecret_Click"/>
+                  <Button x:Name="DisableSecret" Content="{i18n:Translate Text='Disable password'}" Click="SaveSecret_Click"/>
                 </StackPanel>
               </StackPanel>
               </ContentControl>
               <TextBlock x:Name="AccountStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
             <StackPanel x:Name="AppsPanel" Margin="0,24,0,0" MaxWidth="680" HorizontalAlignment="Stretch" Visibility="Collapsed">
-  <TextBlock Text="Search, sort, and manage the Web Apps installed in Desktop Mode." TextWrapping="Wrap" Margin="0,0,0,20"/>
-  <TextBox x:Name="WebAppSearch" PreventKeyboardDisplayOnProgrammaticFocus="True" IsFocusEngagementEnabled="True" PlaceholderText="Search this list" AutomationProperties.Name="Search installed Web Apps" Width="{Binding ActualWidth, ElementName=AppsPanel, Mode=OneWay}" MaxWidth="360" HorizontalAlignment="Left" Margin="0,0,0,16" TextChanged="WebAppSearch_TextChanged"/>
+  <TextBlock Text="{i18n:Translate Text='Search, sort, and manage the Web Apps installed in Desktop Mode.'}" TextWrapping="Wrap" Margin="0,0,0,20"/>
+  <Grid Margin="0,0,0,16">
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*" MaxWidth="360"/>
+      <ColumnDefinition Width="Auto"/>
+    </Grid.ColumnDefinitions>
+    <TextBox x:Name="WebAppSearch" PreventKeyboardDisplayOnProgrammaticFocus="True" IsFocusEngagementEnabled="True"
+             PlaceholderText="{i18n:Translate Text='Search this list'}" AutomationProperties.Name="{i18n:Translate Text='Search installed Web Apps'}"
+             HorizontalAlignment="Stretch" VerticalContentAlignment="Center" TextChanged="WebAppSearch_TextChanged"/>
+  </Grid>
   <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,0,0,20">
-    <TextBlock Text="Sort by:" VerticalAlignment="Center"/>
+    <TextBlock Text="{i18n:Translate Text='Sort by:'}" VerticalAlignment="Center"/>
     <ComboBox x:Name="WebAppSort" SelectedIndex="0" MinWidth="150" SelectionChanged="WebAppSort_SelectionChanged">
-      <ComboBoxItem Content="Name (A–Z)"/><ComboBoxItem Content="Name (Z–A)"/>
+      <ComboBoxItem Content="{i18n:Translate Text='Name (A–Z)'}"/><ComboBoxItem Content="{i18n:Translate Text='Name (Z–A)'}"/>
     </ComboBox>
   </StackPanel>
   <TextBlock x:Name="WebAppCount" Margin="0,0,0,12"/>
@@ -306,8 +322,8 @@
           <TextBlock Text="{Binding StartUri}" FontSize="12" Opacity="0.65" TextTrimming="CharacterEllipsis"/>
         </StackPanel>
         <StackPanel x:Name="AppRowActions" Grid.Row="1" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8" Margin="0,16,0,0" Visibility="Collapsed" Loaded="AppRowActions_Loaded">
-          <Button Content="Change Icon" MinWidth="110" Click="ChangeWebAppIcon_Click"/>
-          <Button Content="Uninstall" MinWidth="110" Click="UninstallWebApp_Click"/>
+          <Button Content="{i18n:Translate Text='Change Icon'}" MinWidth="110" Click="ChangeWebAppIcon_Click"/>
+          <Button Content="{i18n:Translate Text='Uninstall'}" MinWidth="110" Click="UninstallWebApp_Click"/>
         </StackPanel>
       </Grid>
     </DataTemplate></ListView.ItemTemplate>
@@ -323,61 +339,91 @@
     </StackPanel>
   </Border>
   <Border Height="16" VerticalAlignment="Bottom" Background="{ThemeResource SettingsSidebar}"><StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="5"><TextBlock Text="&#xE80F;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="9"/><TextBlock Text="&#xE8B7;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="9"/><TextBlock Text="&#xE713;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="9"/></StackPanel></Border>
-</Grid></Border><TextBlock Margin="0,22,0,8" FontWeight="SemiBold" Text="Static wallpaper"/><VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="98" ItemHeight="98">
+</Grid></Border><TextBlock Margin="0,22,0,8" FontWeight="SemiBold" Text="{i18n:Translate Text='Static wallpaper'}"/><VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="98" ItemHeight="98">
     <Button Width="90" Height="90" Padding="0" Tag="ms-appx:///Windows10x-js-main/Walls/wall1.jpg" Click="Wallpaper_Click"><Image Source="ms-appx:///Windows10x-js-main/Walls/wall1.jpg" Stretch="UniformToFill"/></Button>
     <Button Width="90" Height="90" Padding="0" Tag="ms-appx:///Windows10x-js-main/Walls/wall2.jpg" Click="Wallpaper_Click"><Image Source="ms-appx:///Windows10x-js-main/Walls/wall2.jpg" Stretch="UniformToFill"/></Button>
     <Button Width="90" Height="90" Padding="0" Tag="ms-appx:///Windows10x-js-main/Walls/wall3.jpg" Click="Wallpaper_Click"><Image Source="ms-appx:///Windows10x-js-main/Walls/wall3.jpg" Stretch="UniformToFill"/></Button>
     <Button Width="90" Height="90" Padding="0" Tag="ms-appx:///Windows10x-js-main/Walls/wall4.jpg" Click="Wallpaper_Click"><Image Source="ms-appx:///Windows10x-js-main/Walls/wall4.jpg" Stretch="UniformToFill"/></Button>
     <Button Width="90" Height="90" Padding="0" Tag="ms-appx:///Windows10x-js-main/Walls/wall5.jpg" Click="Wallpaper_Click"><Image Source="ms-appx:///Windows10x-js-main/Walls/wall5.jpg" Stretch="UniformToFill"/></Button>
-    <Button Width="90" Height="90" Padding="0" Tag="ms-appx:///Assets/Windows11/wallpaper_dark.jpg" Click="Wallpaper_Click" AutomationProperties.Name="Windows 11 dark wallpaper"><Image Stretch="UniformToFill"><Image.Source><BitmapImage UriSource="ms-appx:///Assets/Windows11/wallpaper_dark.jpg" DecodePixelWidth="180"/></Image.Source></Image></Button>
-    <Button Width="90" Height="90" Padding="0" Tag="ms-appx:///Assets/Windows11/wallpaper_white.jpg" Click="Wallpaper_Click" AutomationProperties.Name="Windows 11 light wallpaper"><Image Stretch="UniformToFill"><Image.Source><BitmapImage UriSource="ms-appx:///Assets/Windows11/wallpaper_white.jpg" DecodePixelWidth="180"/></Image.Source></Image></Button>
-</VariableSizedWrapGrid><Button Margin="0,22,0,0" HorizontalAlignment="Left" Content="Browse for a picture" Click="BrowseWallpaper_Click"/></StackPanel></Grid>
-            <StackPanel x:Name="ColorsPanel" Margin="0,25,0,0" Visibility="Collapsed"><ComboBox x:Name="ShellColorModeCombo" Header="Choose your color" Width="220" Margin="0,0,0,24" HorizontalAlignment="Left" SelectionChanged="ShellColorMode_Changed"><ComboBoxItem Content="System"/><ComboBoxItem Content="Light"/><ComboBoxItem Content="Dark"/></ComboBox><TextBlock FontSize="17" FontWeight="SemiBold" Text="Choose your accent color"/><StackPanel Margin="0,16" Orientation="Horizontal" Spacing="10"><Button Tag="#FF3D7FD5" Background="#FF3D7FD5" Width="42" Height="42" Click="Accent_Click"/><Button Tag="#FF30AEAA" Background="#FF30AEAA" Width="42" Height="42" Click="Accent_Click"/><Button Tag="#FFB32B1D" Background="#FFB32B1D" Width="42" Height="42" Click="Accent_Click"/><Button Tag="#FF0283E5" Background="#FF0283E5" Width="42" Height="42" Click="Accent_Click"/><Button Tag="#FFC67AB8" Background="#FFC67AB8" Width="42" Height="42" Click="Accent_Click"/></StackPanel></StackPanel>
-            <StackPanel x:Name="LauncherPanel" Margin="0,25,0,0" Visibility="Collapsed"><TextBlock FontSize="17" FontWeight="SemiBold" Text="Launcher size"/><StackPanel Margin="0,16" Orientation="Horizontal" Spacing="10"><Button Tag="Normal" Content="Normal" Click="LauncherSize_Click"/><Button Tag="Wide" Content="Wide" Click="LauncherSize_Click"/></StackPanel><TextBlock Margin="0,20" Opacity=".65" Text="The Launcher will automatically shrink if your screen is too small."/></StackPanel>
-            <StackPanel x:Name="MousePanel" Margin="0,25,0,0" Visibility="Collapsed"><TextBlock FontSize="17" FontWeight="SemiBold" Text="Mouse pointer"/><ToggleSwitch x:Name="CustomCursorToggle" Margin="0,18,0,0" Header="Use the custom Desktop Mode pointer" Toggled="CustomCursorToggle_Toggled"/><TextBlock Margin="0,12,0,0" MaxWidth="560" HorizontalAlignment="Left" TextWrapping="Wrap" Opacity=".65" Text="The system pointer returns if the custom pointer stops receiving mouse movement."/></StackPanel>
+    <Button Width="90" Height="90" Padding="0" Tag="ms-appx:///Assets/Windows11/wallpaper_dark.jpg" Click="Wallpaper_Click" AutomationProperties.Name="{i18n:Translate Text='Windows 11 dark wallpaper'}"><Image Stretch="UniformToFill"><Image.Source><BitmapImage UriSource="ms-appx:///Assets/Windows11/wallpaper_dark.jpg" DecodePixelWidth="180"/></Image.Source></Image></Button>
+    <Button Width="90" Height="90" Padding="0" Tag="ms-appx:///Assets/Windows11/wallpaper_white.jpg" Click="Wallpaper_Click" AutomationProperties.Name="{i18n:Translate Text='Windows 11 light wallpaper'}"><Image Stretch="UniformToFill"><Image.Source><BitmapImage UriSource="ms-appx:///Assets/Windows11/wallpaper_white.jpg" DecodePixelWidth="180"/></Image.Source></Image></Button>
+</VariableSizedWrapGrid><Button Margin="0,22,0,0" HorizontalAlignment="Left" Content="{i18n:Translate Text='Browse for a picture'}" Click="BrowseWallpaper_Click"/></StackPanel></Grid>
+            <StackPanel x:Name="ColorsPanel" Margin="0,25,0,0" Visibility="Collapsed"><ComboBox x:Name="ShellColorModeCombo" Header="{i18n:Translate Text='Choose your color'}" Width="220" Margin="0,0,0,24" HorizontalAlignment="Left" SelectionChanged="ShellColorMode_Changed"><ComboBoxItem Content="{i18n:Translate Text='System'}"/><ComboBoxItem Content="{i18n:Translate Text='Light'}"/><ComboBoxItem Content="{i18n:Translate Text='Dark'}"/></ComboBox><TextBlock FontSize="17" FontWeight="SemiBold" Text="{i18n:Translate Text='Choose your accent color'}"/><StackPanel Margin="0,16" Orientation="Horizontal" Spacing="10"><Button Tag="#FF3D7FD5" Background="#FF3D7FD5" Width="42" Height="42" Click="Accent_Click"/><Button Tag="#FF30AEAA" Background="#FF30AEAA" Width="42" Height="42" Click="Accent_Click"/><Button Tag="#FFB32B1D" Background="#FFB32B1D" Width="42" Height="42" Click="Accent_Click"/><Button Tag="#FF0283E5" Background="#FF0283E5" Width="42" Height="42" Click="Accent_Click"/><Button Tag="#FFC67AB8" Background="#FFC67AB8" Width="42" Height="42" Click="Accent_Click"/></StackPanel></StackPanel>
+            <StackPanel x:Name="LauncherPanel" Margin="0,25,0,0" Visibility="Collapsed"><TextBlock FontSize="17" FontWeight="SemiBold" Text="{i18n:Translate Text='Launcher size'}"/><StackPanel Margin="0,16" Orientation="Horizontal" Spacing="10"><Button Tag="Normal" Content="{i18n:Translate Text='Normal'}" Click="LauncherSize_Click"/><Button Tag="Wide" Content="{i18n:Translate Text='Wide'}" Click="LauncherSize_Click"/></StackPanel><TextBlock Margin="0,20" Opacity=".65" Text="{i18n:Translate Text='The Launcher will automatically shrink if your screen is too small.'}"/></StackPanel>
+            <StackPanel x:Name="MousePanel" Margin="0,25,0,0" Visibility="Collapsed"><TextBlock FontSize="17" FontWeight="SemiBold" Text="{i18n:Translate Text='Mouse pointer'}"/><ToggleSwitch x:Name="CustomCursorToggle" Margin="0,18,0,0" Header="{i18n:Translate Text='Use the custom Desktop Mode pointer'}" Toggled="CustomCursorToggle_Toggled"/><TextBlock x:Name="CursorHelp" Margin="0,12,0,0" MaxWidth="560" HorizontalAlignment="Left" TextWrapping="Wrap" Opacity=".65" Text="{i18n:Translate Text='The system pointer returns if the custom pointer stops receiving mouse movement.'}"/></StackPanel>
             <StackPanel x:Name="ThemesPanel" Margin="0,25,0,0" Spacing="12" Visibility="Collapsed">
-                <TextBlock FontSize="17" FontWeight="SemiBold" Text="Choose a shell theme" />
-                <TextBlock Text="Changes the appearance of Start and the taskbar." TextWrapping="Wrap" />
-                <ComboBox x:Name="ShellSkinCombo" Header="Shell theme" Width="220" HorizontalAlignment="Left" SelectionChanged="ShellSkin_Changed">
+                <TextBlock FontSize="17" FontWeight="SemiBold" Text="{i18n:Translate Text='Choose a shell theme'}" />
+                <TextBlock Text="{i18n:Translate Text='Changes the appearance of Start and the taskbar.'}" TextWrapping="Wrap" />
+                <ComboBox x:Name="ShellSkinCombo" Header="{i18n:Translate Text='Shell theme'}" Width="220" HorizontalAlignment="Left" SelectionChanged="ShellSkin_Changed">
                     <ComboBoxItem Content="Windows 10X" />
                     <ComboBoxItem Content="Windows 11" />
                 </ComboBox>
             </StackPanel>
             <StackPanel x:Name="TaskbarPanel" Margin="0,25,0,0" Visibility="Collapsed">
-                <TextBlock FontSize="17" FontWeight="SemiBold" Text="Taskbar"/>
-                <ToggleSwitch x:Name="TaskbarAutoHideToggle" Margin="0,18,0,20" Header="Automatically hide the taskbar" Toggled="TaskbarAutoHide_Toggled"/>
-                <ComboBox x:Name="TaskbarAlignmentCombo" Header="Taskbar button alignment" Width="220" HorizontalAlignment="Left" Margin="0,0,0,24" SelectionChanged="TaskbarAlignment_Changed">
-                    <ComboBoxItem Content="Center"/>
-                    <ComboBoxItem Content="Left"/>
+                <TextBlock FontSize="17" FontWeight="SemiBold" Text="{i18n:Translate Text='Taskbar'}"/>
+                <ToggleSwitch x:Name="TaskbarAutoHideToggle" Margin="0,18,0,20" Header="{i18n:Translate Text='Automatically hide the taskbar'}" Toggled="TaskbarAutoHide_Toggled"/>
+                <ComboBox x:Name="TaskbarAlignmentCombo" Header="{i18n:Translate Text='Taskbar button alignment'}" Width="220" HorizontalAlignment="Left" Margin="0,0,0,24" SelectionChanged="TaskbarAlignment_Changed">
+                    <ComboBoxItem Content="{i18n:Translate Text='Center'}"/>
+                    <ComboBoxItem Content="{i18n:Translate Text='Left'}"/>
                 </ComboBox>
-                <ComboBox x:Name="TaskbarSizeCombo" Header="Taskbar size" Width="220" HorizontalAlignment="Left"
+                <ComboBox x:Name="TaskbarSizeCombo" Header="{i18n:Translate Text='Taskbar size'}" Width="220" HorizontalAlignment="Left"
                           Margin="0,0,0,24" SelectionChanged="TaskbarSize_Changed">
-                    <ComboBoxItem Content="Small (100%)"/>
-                    <ComboBoxItem Content="Medium (125%)"/>
-                    <ComboBoxItem Content="Big (150%)"/>
+                    <ComboBoxItem Content="{i18n:Translate Text='Small (100%)'}"/>
+                    <ComboBoxItem Content="{i18n:Translate Text='Medium (125%)'}"/>
+                    <ComboBoxItem Content="{i18n:Translate Text='Big (150%)'}"/>
                 </ComboBox>
-                <ComboBox x:Name="TaskbarSearchModeCombo" Header="Search" Width="220" HorizontalAlignment="Left"
+                <StackPanel x:Name="Windows11TaskbarSizing" Visibility="Collapsed" Margin="0,0,0,24">
+                    <ComboBox x:Name="TaskbarDensityCombo" Header="{i18n:Translate Text='Taskbar size'}" Width="220" HorizontalAlignment="Left">
+                        <ComboBoxItem Content="{i18n:Translate Text='Default'}"/>
+                        <ComboBoxItem Content="{i18n:Translate Text='Small'}"/>
+                    </ComboBox>
+                    <ComboBox x:Name="TaskbarScaleCombo" Header="{i18n:Translate Text='Taskbar scale'}" Margin="0,16,0,0"
+                              Width="220" HorizontalAlignment="Left"/>
+                    <Slider x:Name="TaskbarCustomSlider" Header="{i18n:Translate Text='Custom scale (%)'}" Visibility="Collapsed"
+                            Margin="0,12,0,0" Maximum="300" Minimum="75" StepFrequency="5"
+                            Width="220" HorizontalAlignment="Left"/>
+                    <TextBlock x:Name="TaskbarScalePreview" Margin="0,6,0,0" FontSize="12"
+                               Opacity="0.8" TextWrapping="Wrap"/>
+                </StackPanel>
+                <ComboBox x:Name="TaskbarSearchModeCombo" Header="{i18n:Translate Text='Search'}" Width="220" HorizontalAlignment="Left"
                           Margin="0,0,0,24" Visibility="Collapsed" SelectionChanged="TaskbarSearchMode_Changed">
-                    <ComboBoxItem Content="Search icon only"/>
-                    <ComboBoxItem Content="Search box"/>
-                    <ComboBoxItem Content="Hide"/>
+                    <ComboBoxItem Content="{i18n:Translate Text='Search icon only'}"/>
+                    <ComboBoxItem Content="{i18n:Translate Text='Search box'}"/>
+                    <ComboBoxItem Content="{i18n:Translate Text='Hide'}"/>
                 </ComboBox>
-                <ToggleSwitch x:Name="BackgroundToggle" Header="Show background button" Toggled="BackgroundToggle_Toggled"/>
+                <ToggleSwitch x:Name="BackgroundToggle" Header="{i18n:Translate Text='Show background button'}" Toggled="BackgroundToggle_Toggled"/>
             </StackPanel>
-            <StackPanel x:Name="AboutPanel" Margin="0,25,0,0" Visibility="Collapsed"><TextBlock FontSize="20" FontWeight="SemiBold" Text="Device specifications"/><Grid Margin="0,18,0,0"><Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="145"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Grid.Row="0" Grid.Column="0" Text="Device name"/><TextBlock x:Name="DeviceNameValue" Grid.Row="0" Grid.Column="1"/><TextBlock Grid.Row="1" Grid.Column="0" Margin="0,8,0,0" Text="Manufacturer"/><TextBlock x:Name="ManufacturerValue" Grid.Row="1" Grid.Column="1" Margin="0,8,0,0"/><TextBlock Grid.Row="2" Grid.Column="0" Margin="0,8,0,0" Text="Model"/><TextBlock x:Name="ModelValue" Grid.Row="2" Grid.Column="1" Margin="0,8,0,0"/><TextBlock Grid.Row="3" Grid.Column="0" Margin="0,8,0,0" Text="System type"/><TextBlock x:Name="SystemTypeValue" Grid.Row="3" Grid.Column="1" Margin="0,8,0,0"/></Grid><TextBlock Margin="0,30,0,8" FontSize="20" FontWeight="SemiBold" Text="Windows specifications"/><Grid><Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="145"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Grid.Row="0" Grid.Column="0" Text="Edition"/><TextBlock x:Name="EditionValue" Grid.Row="0" Grid.Column="1"/><TextBlock Grid.Row="1" Grid.Column="0" Margin="0,8,0,0" Text="OS build"/><TextBlock x:Name="BuildValue" Grid.Row="1" Grid.Column="1" Margin="0,8,0,0"/><TextBlock Grid.Row="2" Grid.Column="0" Margin="0,8,0,0" Text="Experience"/><TextBlock Grid.Row="2" Grid.Column="1" Margin="0,8,0,0" Text="Windows 10X experience"/></Grid></StackPanel>
-            <ToggleSwitch x:Name="DisableNavigationSoundsToggle" Header="Disable navigation sounds"
+            <StackPanel x:Name="AboutPanel" Margin="0,25,0,0" Visibility="Collapsed"><TextBlock FontSize="20" FontWeight="SemiBold" Text="{i18n:Translate Text='Device specifications'}"/><Grid Margin="0,18,0,0"><Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="145"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Grid.Row="0" Grid.Column="0" Text="{i18n:Translate Text='Device name'}"/><TextBlock x:Name="DeviceNameValue" Grid.Row="0" Grid.Column="1"/><TextBlock Grid.Row="1" Grid.Column="0" Margin="0,8,0,0" Text="{i18n:Translate Text='Manufacturer'}"/><TextBlock x:Name="ManufacturerValue" Grid.Row="1" Grid.Column="1" Margin="0,8,0,0"/><TextBlock Grid.Row="2" Grid.Column="0" Margin="0,8,0,0" Text="{i18n:Translate Text='Model'}"/><TextBlock x:Name="ModelValue" Grid.Row="2" Grid.Column="1" Margin="0,8,0,0"/><TextBlock Grid.Row="3" Grid.Column="0" Margin="0,8,0,0" Text="{i18n:Translate Text='System type'}"/><TextBlock x:Name="SystemTypeValue" Grid.Row="3" Grid.Column="1" Margin="0,8,0,0"/></Grid><TextBlock Margin="0,30,0,8" FontSize="20" FontWeight="SemiBold" Text="{i18n:Translate Text='Windows specifications'}"/><Grid><Grid.RowDefinitions><RowDefinition/><RowDefinition/><RowDefinition/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition Width="145"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><TextBlock Grid.Row="0" Grid.Column="0" Text="{i18n:Translate Text='Edition'}"/><TextBlock x:Name="EditionValue" Grid.Row="0" Grid.Column="1"/><TextBlock Grid.Row="1" Grid.Column="0" Margin="0,8,0,0" Text="{i18n:Translate Text='OS build'}"/><TextBlock x:Name="BuildValue" Grid.Row="1" Grid.Column="1" Margin="0,8,0,0"/><TextBlock Grid.Row="2" Grid.Column="0" Margin="0,8,0,0" Text="{i18n:Translate Text='Experience'}"/><TextBlock Grid.Row="2" Grid.Column="1" Margin="0,8,0,0" Text="{i18n:Translate Text='Windows 10X experience'}"/></Grid>
+                <StackPanel Margin="0,30,0,16" Spacing="8">
+                    <TextBlock FontSize="20" FontWeight="SemiBold" Text="{i18n:Translate Text='Credits'}"/>
+                    <TextBlock FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap" Text="{i18n:Translate Text='Created by Pedro Miguel'}"/>
+                    <TextBlock Margin="0,8,0,0" FontWeight="SemiBold" Text="Desktop Mode"/>
+                    <TextBlock TextWrapping="Wrap" Text="{i18n:Translate Text='Pdawg-bytes — Original Windows 10X shell recreation.'}"/>
+                    <TextBlock TextWrapping="Wrap" Text="{i18n:Translate Text='Futur3Sn0w — Windows 10X design inspiration and icons.'}"/>
+                    <TextBlock TextWrapping="Wrap" Text="{i18n:Translate Text='Files Community — Icons and interface design for Files.'}"/>
+                    <TextBlock Margin="0,8,0,0" FontWeight="SemiBold" Text="Strawfox"/>
+                    <TextBlock TextWrapping="Wrap" Text="{i18n:Translate Text='Pedro Miguel and Computershik73 — Strawfox browser.'}"/>
+                    <TextBlock TextWrapping="Wrap" Text="{i18n:Translate Text='Mozilla and Firefox contributors — Firefox and the Gecko engine.'}"/>
+                    <TextBlock Margin="0,8,0,0" FontWeight="SemiBold" Text="Win32Bridge"/>
+                    <TextBlock TextWrapping="Wrap" Text="{i18n:Translate Text='xanstomper and Tiramisu UWP contributors — x86 emulation and block cache code.'}"/>
+                    <TextBlock TextWrapping="Wrap" Text="{i18n:Translate Text='Wine and ReactOS contributors — Win32 implementation references and ReactOS module specifications.'}"/>
+                    <TextBlock TextWrapping="Wrap" Text="{i18n:Translate Text='eanjohnson and Greenhouse contributors — References for diagnostics and compatibility reports.'}"/>
+                    <TextBlock TextWrapping="Wrap" Text="{i18n:Translate Text='boykopovar — AnyPS5 inspired the compatibility and export maps.'}"/>
+                </StackPanel>
+            </StackPanel>
+            <ToggleSwitch x:Name="DisableNavigationSoundsToggle" Header="{i18n:Translate Text='Disable navigation sounds'}"
                           Margin="0,25,0,0" Visibility="Collapsed" Toggled="DisableNavigationSounds_Toggled"/>
             <StackPanel x:Name="PortalPanel" Margin="0,25,0,0" Spacing="16" Visibility="Collapsed">
               <TextBlock x:Name="PortalPageStatus" TextWrapping="Wrap" Opacity=".72"/>
               <StackPanel x:Name="PortalRows" Spacing="16"/>
             </StackPanel>
             <StackPanel x:Name="DebugPanel" Margin="0,25,0,0" Visibility="Collapsed">
-                <Button x:Name="ReplayOobeButton" Content="Run OOBE again" Margin="0,0,0,24" Click="ReplayOobe_Click"/>
-                <ToggleSwitch x:Name="DisableAllLoggingToggle" Header="Disable all logging" Margin="0,0,0,24" Toggled="DisableAllLoggingToggle_Toggled"/><TextBlock FontSize="20" FontWeight="SemiBold" Text="Package monitoring"/><ToggleSwitch x:Name="DisableLivePackageTrackingToggle" Margin="0,18,0,0" Header="Disable real-time package change tracking" Toggled="DisableLivePackageTrackingToggle_Toggled"/><TextBlock Margin="0,12,0,0" MaxWidth="560" HorizontalAlignment="Left" TextWrapping="Wrap" Opacity=".65" Text="Installed apps will still be loaded when Desktop Mode starts, but the Start menu will not refresh automatically after packages are installed, updated, or removed."/></StackPanel>
-            <StackPanel x:Name="WindowsUpdatePanel" Margin="0,25,0,0" Visibility="Collapsed"><TextBlock FontSize="20" FontWeight="SemiBold" Text="Windows Update"/><TextBlock Margin="0,14,0,0" Text="Keep your device up to date with the latest features and security improvements."/><TextBlock Margin="0,22,0,4" FontWeight="SemiBold" Text="Current version"/><TextBlock x:Name="CurrentVersionText" Opacity=".72"/><Button x:Name="CheckForUpdatesButton" Margin="0,24,0,0" HorizontalAlignment="Left" Click="CheckForUpdates_Click"><StackPanel Orientation="Horizontal" Spacing="8"><TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE777;"/><TextBlock Text="Check for updates"/></StackPanel></Button><TextBlock x:Name="UpdateStatusText" Margin="0,14,0,0" Opacity=".7" Text="Ready to check for updates."/><ToggleSwitch x:Name="AutomaticUpdateCheckToggle" Margin="0,28,0,0" Header="Enable automatic update check on startup" Toggled="AutomaticUpdateCheckToggle_Toggled"/></StackPanel>
+                <Button x:Name="ReplayOobeButton" Content="{i18n:Translate Text='Run OOBE again'}" Margin="0,0,0,24" Click="ReplayOobe_Click"/>
+                <ToggleSwitch x:Name="DisableAllLoggingToggle" Header="{i18n:Translate Text='Disable all logging'}" Margin="0,0,0,24" Toggled="DisableAllLoggingToggle_Toggled"/><TextBlock FontSize="20" FontWeight="SemiBold" Text="{i18n:Translate Text='Package monitoring'}"/><ToggleSwitch x:Name="DisableLivePackageTrackingToggle" Margin="0,18,0,0" Header="{i18n:Translate Text='Disable real-time package change tracking'}" Toggled="DisableLivePackageTrackingToggle_Toggled"/><TextBlock Margin="0,12,0,0" MaxWidth="560" HorizontalAlignment="Left" TextWrapping="Wrap" Opacity=".65" Text="{i18n:Translate Text='Installed apps will still be loaded when Desktop Mode starts, but the Start menu will not refresh automatically after packages are installed, updated, or removed.'}"/></StackPanel>
+            <StackPanel x:Name="WindowsUpdatePanel" Margin="0,25,0,0" Visibility="Collapsed"><TextBlock FontSize="20" FontWeight="SemiBold" Text="{i18n:Translate Text='Windows Update'}"/><TextBlock Margin="0,14,0,0" Text="{i18n:Translate Text='Keep your device up to date with the latest features and security improvements.'}"/><TextBlock Margin="0,22,0,4" FontWeight="SemiBold" Text="{i18n:Translate Text='Current version'}"/><TextBlock x:Name="CurrentVersionText" Opacity=".72"/><Button x:Name="CheckForUpdatesButton" Margin="0,24,0,0" HorizontalAlignment="Left" Click="CheckForUpdates_Click"><StackPanel Orientation="Horizontal" Spacing="8"><TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE777;"/><TextBlock Text="{i18n:Translate Text='Check for updates'}"/></StackPanel></Button><TextBlock x:Name="UpdateStatusText" Margin="0,14,0,0" Opacity=".7" Text="{i18n:Translate Text='Ready to check for updates.'}"/><ToggleSwitch x:Name="AutomaticUpdateCheckToggle" Margin="0,28,0,0" Header="{i18n:Translate Text='Enable automatic update check on startup'}" Toggled="AutomaticUpdateCheckToggle_Toggled"/></StackPanel>
             <StackPanel x:Name="ForDevelopersPanel" Margin="0,25,0,0" Visibility="Collapsed">
-              <TextBlock FontSize="20" FontWeight="SemiBold" Text="Win32 app support (beta)"/>
-              <TextBlock Margin="0,8,0,0" FontSize="13" Opacity=".7" Text="Allow to execute legacy Win32 applications"/>
+              <TextBlock FontSize="20" FontWeight="SemiBold" Text="{i18n:Translate Text='Win32 app support (beta)'}"/>
+              <TextBlock Margin="0,8,0,0" FontSize="13" Opacity=".7" Text="{i18n:Translate Text='Allow to execute legacy Win32 applications'}"/>
               <ToggleSwitch x:Name="Win32SupportToggle" Margin="0,18,0,0" HorizontalAlignment="Left" Toggled="Win32SupportToggle_Toggled"/>
             </StackPanel>
           </StackPanel></Border></StackPanel></ScrollViewer></Grid></SplitView></Grid>

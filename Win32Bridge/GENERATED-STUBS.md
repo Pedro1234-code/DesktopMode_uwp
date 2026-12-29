@@ -12,7 +12,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 
 | Library | Exports | Binding | Existing limited | Generated typed | Diagnostic only | Pending forwarder | Data | Unclassified | Diagnostic coverage |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **Total** | 121051 | 3697 | 338 | 3 | 82485 | 1900 | 3432 | 29196 | 71.5% |
+| **Total** | 121051 | 3825 | 338 | 3 | 82357 | 1900 | 3432 | 29196 | 71.5% |
 | `1394bus.sys` | 3 | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 100.0% |
 | `accessibilitycpl.dll` | 6 | 0 | 0 | 0 | 2 | 0 | 0 | 4 | 33.3% |
 | `acgenral.dll` | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 100.0% |
@@ -34,7 +34,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `adsldpc.dll` | 175 | 0 | 0 | 0 | 132 | 0 | 0 | 43 | 75.4% |
 | `adsmsext.dll` | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 100.0% |
 | `adsnt.dll` | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 100.0% |
-| `advapi32.dll` | 806 | 78 | 4 | 0 | 711 | 7 | 0 | 6 | 98.4% |
+| `advapi32.dll` | 806 | 92 | 4 | 0 | 697 | 7 | 0 | 6 | 98.4% |
 | `advpack.dll` | 84 | 0 | 0 | 0 | 84 | 0 | 0 | 0 | 100.0% |
 | `aelupsvc.dll` | 2 | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 50.0% |
 | `aepic.dll` | 6 | 0 | 0 | 0 | 3 | 0 | 0 | 3 | 50.0% |
@@ -59,7 +59,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `api-ms-win-core-io-l1-1-0.dll` | 7 | 0 | 0 | 0 | 0 | 0 | 0 | 7 | 0.0% |
 | `api-ms-win-core-libraryloader-l1-1-0.dll` | 23 | 0 | 0 | 0 | 0 | 0 | 0 | 23 | 0.0% |
 | `api-ms-win-core-localization-l1-1-0.dll` | 47 | 0 | 0 | 0 | 0 | 0 | 0 | 47 | 0.0% |
-| `api-ms-win-core-localization-l1-2-0.dll` | 59 | 39 | 0 | 0 | 20 | 0 | 0 | 0 | 100.0% |
+| `api-ms-win-core-localization-l1-2-0.dll` | 59 | 43 | 0 | 0 | 16 | 0 | 0 | 0 | 100.0% |
 | `api-ms-win-core-localregistry-l1-1-0.dll` | 40 | 0 | 0 | 0 | 0 | 0 | 0 | 40 | 0.0% |
 | `api-ms-win-core-memory-l1-1-0.dll` | 16 | 0 | 0 | 0 | 0 | 0 | 0 | 16 | 0.0% |
 | `api-ms-win-core-misc-l1-1-0.dll` | 34 | 0 | 0 | 0 | 0 | 0 | 0 | 34 | 0.0% |
@@ -94,11 +94,11 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `api-ms-win-crt-string-l1-1-0.dll` | 178 | 0 | 0 | 0 | 106 | 71 | 1 | 0 | 59.6% |
 | `api-ms-win-crt-time-l1-1-0.dll` | 72 | 0 | 0 | 0 | 37 | 35 | 0 | 0 | 51.4% |
 | `api-ms-win-crt-utility-l1-1-0.dll` | 30 | 0 | 0 | 0 | 12 | 18 | 0 | 0 | 40.0% |
-| `api-ms-win-downlevel-advapi32-l1-1-0.dll` | 145 | 38 | 0 | 0 | 106 | 1 | 0 | 0 | 99.3% |
+| `api-ms-win-downlevel-advapi32-l1-1-0.dll` | 145 | 53 | 0 | 0 | 91 | 1 | 0 | 0 | 99.3% |
 | `api-ms-win-downlevel-advapi32-l2-1-0.dll` | 14 | 4 | 0 | 0 | 10 | 0 | 0 | 0 | 100.0% |
 | `api-ms-win-downlevel-normaliz-l1-1-0.dll` | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0 | 100.0% |
 | `api-ms-win-downlevel-ole32-l1-1-0.dll` | 48 | 32 | 0 | 0 | 16 | 0 | 0 | 0 | 100.0% |
-| `api-ms-win-downlevel-shell32-l1-1-0.dll` | 3 | 0 | 0 | 0 | 3 | 0 | 0 | 0 | 100.0% |
+| `api-ms-win-downlevel-shell32-l1-1-0.dll` | 3 | 1 | 0 | 0 | 2 | 0 | 0 | 0 | 100.0% |
 | `api-ms-win-downlevel-shlwapi-l1-1-0.dll` | 155 | 107 | 0 | 0 | 48 | 0 | 0 | 0 | 100.0% |
 | `api-ms-win-downlevel-shlwapi-l2-1-0.dll` | 56 | 30 | 0 | 0 | 26 | 0 | 0 | 0 | 100.0% |
 | `api-ms-win-downlevel-user32-l1-1-0.dll` | 22 | 7 | 0 | 0 | 15 | 0 | 0 | 0 | 100.0% |
@@ -1221,8 +1221,8 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `kdcom.dll` | 9 | 0 | 0 | 0 | 9 | 0 | 0 | 0 | 100.0% |
 | `kdusb.dll` | 9 | 0 | 0 | 0 | 9 | 0 | 0 | 0 | 100.0% |
 | `kerberos.dll` | 10 | 0 | 0 | 0 | 9 | 0 | 0 | 1 | 90.0% |
-| `kernel32.dll` | 1387 | 582 | 67 | 3 | 707 | 4 | 0 | 24 | 98.0% |
-| `kernelbase.dll` | 626 | 356 | 15 | 0 | 243 | 0 | 0 | 12 | 98.1% |
+| `kernel32.dll` | 1387 | 598 | 67 | 3 | 691 | 4 | 0 | 24 | 98.0% |
+| `kernelbase.dll` | 626 | 365 | 15 | 0 | 234 | 0 | 0 | 12 | 98.1% |
 | `keyiso.dll` | 2 | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 100.0% |
 | `keymgr.dll` | 10 | 0 | 0 | 0 | 9 | 0 | 0 | 1 | 90.0% |
 | `kmddsp.tsp` | 37 | 0 | 0 | 0 | 37 | 0 | 0 | 0 | 100.0% |
@@ -1450,7 +1450,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `msvcr120_clr0400.dll` | 1925 | 0 | 0 | 0 | 1362 | 0 | 36 | 527 | 70.8% |
 | `msvcr80.dll` | 1417 | 0 | 0 | 0 | 1017 | 0 | 47 | 353 | 71.8% |
 | `msvcr90.dll` | 1404 | 0 | 0 | 0 | 971 | 0 | 42 | 391 | 69.2% |
-| `msvcrt.dll` | 1298 | 735 | 0 | 0 | 478 | 0 | 34 | 51 | 93.5% |
+| `msvcrt.dll` | 1298 | 751 | 0 | 0 | 462 | 0 | 34 | 51 | 93.5% |
 | `msvfw32.dll` | 47 | 0 | 0 | 0 | 47 | 0 | 0 | 0 | 100.0% |
 | `msvidc32.dll` | 1 | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 100.0% |
 | `mswmdm.dll` | 4 | 0 | 0 | 0 | 2 | 0 | 0 | 2 | 50.0% |
@@ -1546,7 +1546,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `nshwfp.dll` | 7 | 0 | 0 | 0 | 7 | 0 | 0 | 0 | 100.0% |
 | `nsi.dll` | 26 | 0 | 0 | 0 | 26 | 0 | 0 | 0 | 100.0% |
 | `nsisvc.dll` | 2 | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 50.0% |
-| `ntdll.dll` | 1992 | 180 | 81 | 0 | 1712 | 0 | 5 | 14 | 99.0% |
+| `ntdll.dll` | 1992 | 226 | 81 | 0 | 1666 | 0 | 5 | 14 | 99.0% |
 | `ntdsapi.dll` | 113 | 0 | 0 | 0 | 105 | 0 | 0 | 8 | 92.9% |
 | `ntevt.dll` | 4 | 0 | 0 | 0 | 4 | 0 | 0 | 0 | 100.0% |
 | `ntlanman.dll` | 18 | 0 | 0 | 0 | 15 | 0 | 0 | 3 | 83.3% |
@@ -1804,7 +1804,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `sfc_os.dll` | 18 | 0 | 0 | 0 | 10 | 0 | 0 | 8 | 55.6% |
 | `shacct.dll` | 2 | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 50.0% |
 | `shdocvw.dll` | 125 | 0 | 0 | 0 | 35 | 89 | 0 | 1 | 28.0% |
-| `shell32.dll` | 650 | 63 | 20 | 0 | 433 | 130 | 0 | 4 | 79.4% |
+| `shell32.dll` | 650 | 64 | 20 | 0 | 432 | 130 | 0 | 4 | 79.4% |
 | `shfolder.dll` | 2 | 0 | 2 | 0 | 0 | 0 | 0 | 0 | 100.0% |
 | `shfusion.dll` | 8 | 0 | 0 | 0 | 5 | 0 | 0 | 3 | 62.5% |
 | `shfusres.dll` | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 1 | 0.0% |
@@ -2160,7 +2160,7 @@ python Win32Bridge/Tools/Generate-ExportMap.py
 | `wmdrmdev.dll` | 2 | 0 | 0 | 0 | 1 | 0 | 0 | 1 | 50.0% |
 | `wmdrmnet.dll` | 3 | 0 | 0 | 0 | 2 | 0 | 0 | 1 | 66.7% |
 | `wmdrmsdk.dll` | 9 | 0 | 0 | 0 | 5 | 0 | 0 | 4 | 55.6% |
-| `wmi.dll` | 45 | 0 | 0 | 0 | 45 | 0 | 0 | 0 | 100.0% |
+| `wmi.dll` | 45 | 6 | 0 | 0 | 39 | 0 | 0 | 0 | 100.0% |
 | `wmi2xml.dll` | 8 | 0 | 0 | 0 | 7 | 0 | 0 | 1 | 87.5% |
 | `wmiadap.exe` | 191 | 0 | 0 | 0 | 130 | 0 | 2 | 59 | 68.1% |
 | `wmiaprpl.dll` | 5 | 0 | 0 | 0 | 5 | 0 | 0 | 0 | 100.0% |

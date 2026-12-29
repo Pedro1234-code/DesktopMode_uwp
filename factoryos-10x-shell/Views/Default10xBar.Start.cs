@@ -1,4 +1,7 @@
 using System;
+using System.Numerics;
+using Windows.UI.Composition;
+using Windows.UI.Xaml.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Windows.UI;
 using Windows.UI.Xaml;
@@ -15,32 +18,273 @@ namespace factoryos_10x_shell.Views
         private readonly IStartManagerService startState = App.ServiceProvider.GetRequiredService<IStartManagerService>();
         private readonly Windows.UI.ViewManagement.UISettings motionSettings = new Windows.UI.ViewManagement.UISettings();
         private Storyboard startMotion;
-        private Storyboard startPressMotion;
         private string startPose;
         private bool startOpen;
 
         private void InitializeStartVisual()
         {
+            foreach (var child in Windows11Tray.Children)
+            {
+                if (child is Button button)
+                    button.RegisterPropertyChangedCallback(ButtonBase.IsPressedProperty, (sender, property) =>
+                        AnimateIconPress(button.Content as FrameworkElement, button.IsPressed, motionSettings));
+            }
+            OverviewHost.Loaded += (sender, args) => RefreshOverview();
+            OverviewHost.SizeChanged += (sender, args) => RefreshOverview();
+            OverviewHost.ActualThemeChanged += (sender, args) => RefreshOverview();
+            Windows11TaskViewButton.RegisterPropertyChangedCallback(UIElement.VisibilityProperty,
+                (sender, property) => RefreshOverview());
+            Windows11TaskViewButton.RegisterPropertyChangedCallback(ButtonBase.IsPressedProperty, TaskViewInteractionChanged);
             Windows11StartButton.RegisterPropertyChangedCallback(ButtonBase.IsPressedProperty, StartInteractionChanged);
             Windows11StartButton.RegisterPropertyChangedCallback(ButtonBase.IsPointerOverProperty, StartInteractionChanged);
             Loaded += (sender, args) =>
             {
                 startState.StartVisibilityChanged += StartVisibilityChanged;
+                _windowManager.TaskViewChanged += TaskViewStateChanged;
+                UpdateTaskViewPose(false);
                 ResetStartVisual();
             };
             Unloaded += (sender, args) =>
             {
                 startState.StartVisibilityChanged -= StartVisibilityChanged;
                 startMotion?.Stop();
-                startPressMotion?.Stop();
+                ResetIconPress(StartArtwork, false);
+                ResetIconPress(OverviewArtwork, false);
+                _windowManager.TaskViewChanged -= TaskViewStateChanged;
+                ReleaseOverview();
             };
+        }
+
+        private void RefreshOverview()
+        {
+            ReleaseOverview();
+            if (!OverviewHost.IsLoaded) return;
+            try { CreateOverview(); }
+            catch (Exception error)
+            {
+                System.Diagnostics.Debug.WriteLine("Task View composition unavailable: " + error);
+                ReleaseOverview();
+            }
+        }
+
+        // TaskView-resolved.csv: both panes use the 24-unit coordinate system.
+        // The large scale track belongs to the intersection inside the upper pane.
+        private enum OverviewPose { Closed, Pressed, Open, PressedOn }
+        private OverviewPose overviewPose;
+        private ContainerVisual overviewLower, overviewUpper, overviewIntersection;
+        private SpriteVisual overviewEdge, overviewShadow;
+        private CompositionMaskBrush overviewOverlapBrush;
+        private CompositionBrush overviewClosedMask, overviewOpenMask;
+        private CompositionEasingFunction[] overviewCurves;
+
+        private void TaskViewStateChanged(object sender, EventArgs args)
+            => UpdateTaskViewPose(motionSettings.AnimationsEnabled);
+
+        private void TaskViewInteractionChanged(DependencyObject sender, DependencyProperty property)
+        {
+            AnimateIconPress(OverviewArtwork, Windows11TaskViewButton.IsPressed, motionSettings);
+            if (Windows11TaskViewButton.IsPressed)
+                UpdateTaskViewPose(motionSettings.AnimationsEnabled);
+            else
+                // Let Click publish the new window-manager state first.
+                _ = Dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Normal,
+                    () => UpdateTaskViewPose(motionSettings.AnimationsEnabled));
+        }
+
+        private void ReleaseOverview()
+        {
+            ElementCompositionPreview.SetElementChildVisual(OverviewHost, null);
+            overviewLower = overviewUpper = overviewIntersection = null;
+            overviewEdge = overviewShadow = null;
+            overviewCurves = null;
+            overviewOverlapBrush = null;
+            overviewClosedMask = overviewOpenMask = null;
+            OverviewFallback.Visibility = Visibility.Visible;
+        }
+
+        private void CreateOverview()
+        {
+            if (OverviewHost.ActualWidth <= 0 || Windows11TaskViewButton.Visibility != Visibility.Visible ||
+                new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast) return;
+            var c = ElementCompositionPreview.GetElementVisual(OverviewHost).Compositor;
+            var root = c.CreateContainerVisual();
+            root.Size = new Vector2(24);
+            var size = new Vector2(32);
+            var origin = new Vector3(16, 16, 0);
+            bool dark = ActualTheme == ElementTheme.Dark;
+
+            CompositionLinearGradientBrush Gradient(Vector2 start, Vector2 end, uint a, uint b)
+            {
+                var brush = c.CreateLinearGradientBrush();
+                brush.StartPoint = (start + new Vector2(16)) / 32;
+                brush.EndPoint = (end + new Vector2(16)) / 32;
+                Color Rgb(uint rgb) => Color.FromArgb(255, (byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb);
+                brush.ColorStops.Add(c.CreateColorGradientStop(0, Rgb(a)));
+                brush.ColorStops.Add(c.CreateColorGradientStop(1, Rgb(b)));
+                return brush;
+            }
+
+            SpriteVisual Tile(ContainerVisual parent, CompositionBrush paint, CompositionBrush mask)
+            {
+                var clipped = c.CreateMaskBrush();
+                clipped.Source = paint;
+                clipped.Mask = mask;
+                var tile = c.CreateSpriteVisual();
+                tile.Size = size;
+                tile.Offset = -origin;
+                tile.Brush = clipped;
+                parent.Children.InsertAtTop(tile);
+                return tile;
+            }
+
+            var lowerGradient = Gradient(new Vector2(5.373f, 8.344f), new Vector2(-6.202f, -7.603f),
+                dark ? 0x565656u : 0x1f1f1fu, dark ? 0x717171u : 0x474644u);
+            if (dark) lowerGradient.ColorStops.Add(c.CreateColorGradientStop(.5f, Color.FromArgb(255, 100, 100, 100)));
+            overviewLower = c.CreateContainerVisual();
+            root.Children.InsertAtTop(overviewLower);
+            Tile(overviewLower, lowerGradient, OverviewPath1.GetAlphaMask());
+            Tile(overviewLower, c.CreateColorBrush(Color.FromArgb(63, 0, 0, 0)), OverviewPath2.GetAlphaMask());
+
+            overviewUpper = c.CreateContainerVisual();
+            root.Children.InsertAtTop(overviewUpper);
+            var pane = OverviewPath4.GetAlphaMask();
+            Tile(overviewUpper, Gradient(new Vector2(-5.875f, -8.125f), new Vector2(3.25f, 7.875f),
+                0xffffff, 0xe6e6e6), pane);
+
+            // DestinationIn: render the edge and moving overlap off-tree, then
+            // multiply their combined alpha by path 4. Keep the pane itself opaque.
+            var details = c.CreateContainerVisual();
+            details.Size = size;
+            var black = c.CreateColorBrush(Colors.Black);
+            overviewEdge = Tile(details, black, OverviewPath5.GetAlphaMask());
+            overviewEdge.Offset = Vector3.Zero;
+            overviewIntersection = c.CreateContainerVisual();
+            overviewIntersection.Offset = origin + new Vector3(-6.058f, 5.125f, 0);
+            overviewIntersection.CenterPoint = new Vector3(-2.842f, 2.443f, 0);
+            details.Children.InsertAtTop(overviewIntersection);
+            var overlap = Gradient(new Vector2(5.373f, 8.344f), new Vector2(-6.202f, -7.603f), 0x1f1f1f, 0x474644);
+            overviewClosedMask = OverviewPath6.GetAlphaMask();
+            overviewOpenMask = OverviewPath7.GetAlphaMask();
+            var overlapTile = Tile(overviewIntersection, overlap, overviewClosedMask);
+            overlapTile.Opacity = .25f;
+            overviewOverlapBrush = (CompositionMaskBrush)overlapTile.Brush;
+            var surface = c.CreateVisualSurface();
+            surface.SourceVisual = details;
+            surface.SourceSize = size;
+            Tile(overviewUpper, c.CreateSurfaceBrush(surface), pane);
+
+            // Shadow shares the overlap pivot but sits behind the upper pane.
+            var shadowHost = c.CreateContainerVisual();
+            root.Children.InsertBelow(shadowHost, overviewUpper);
+            void Follow(ContainerVisual destination, ContainerVisual source, string property)
+            {
+                var binding = c.CreateExpressionAnimation("layer." + property);
+                binding.SetReferenceParameter("layer", source);
+                destination.StartAnimation(property, binding);
+            }
+            Follow(shadowHost, overviewUpper, "Offset");
+            Follow(shadowHost, overviewUpper, "Scale");
+            var shadowPivot = c.CreateContainerVisual();
+            shadowHost.Children.InsertAtTop(shadowPivot);
+            shadowPivot.Offset = overviewIntersection.Offset - origin;
+            shadowPivot.CenterPoint = overviewIntersection.CenterPoint;
+            Follow(shadowPivot, overviewIntersection, "Scale");
+            overviewShadow = Tile(shadowPivot, black, OverviewPath3.GetAlphaMask());
+            overviewShadow.Scale = new Vector3(.69928f, .69121f, 1);
+            overviewShadow.Offset = new Vector3(2.84f, -2.535f, 0) - origin * overviewShadow.Scale;
+
+            overviewCurves = new CompositionEasingFunction[]
+            {
+                c.CreateCubicBezierEasingFunction(new Vector2(.167f), new Vector2(0, 1)),
+                c.CreateCubicBezierEasingFunction(new Vector2(.85f, 0), new Vector2(.75f, 1)),
+                c.CreateCubicBezierEasingFunction(new Vector2(.35f, 0), new Vector2(0, 1)),
+                c.CreateCubicBezierEasingFunction(new Vector2(.167f), new Vector2(.833f)),
+                c.CreateCubicBezierEasingFunction(new Vector2(.167f), new Vector2(.45f, 1))
+            };
+            UpdateTaskViewPose(false);
+            ElementCompositionPreview.SetElementChildVisual(OverviewHost, root);
+            OverviewFallback.Visibility = Visibility.Collapsed;
+        }
+
+        // Columns: lower offset, upper offset, lower scale, upper scale, mask scale.
+        private static readonly Vector3[,] OverviewTracks =
+        {
+            { new Vector3(8.877f,14.531f,0), new Vector3(14.936f,9.406f,0), Vector3.One, Vector3.One, Vector3.One },
+            { new Vector3(10.830f,12.484f,0), new Vector3(12.998f,11.438f,0), new Vector3(1.1f,1.12f,1), new Vector3(1.1f,1.12f,1), new Vector3(1.34973f,1.42f,1) },
+            { new Vector3(8.877f,15.594f,0), new Vector3(14.998f,8.344f,0), new Vector3(.88f,.87f,1), new Vector3(.88f,.87f,1), new Vector3(.94068f,.67268f,1) },
+            { new Vector3(7.158f,17.375f,0), new Vector3(16.717f,7.219f,0), new Vector3(.8f,.78488f,1), new Vector3(.8f,.76f,1), new Vector3(.6714f,.39141f,1) }
+        };
+
+        private void UpdateTaskViewPose(bool animate)
+        {
+            if (overviewCurves == null) return;
+            bool open = _windowManager.IsTaskViewOpen;
+            bool pressed = Windows11TaskViewButton.IsPressed;
+            var next = pressed ? (open ? OverviewPose.PressedOn : OverviewPose.Pressed)
+                               : (open ? OverviewPose.Open : OverviewPose.Closed);
+            var previous = overviewPose;
+            if (animate && previous == next) return;
+            overviewPose = next;
+            if (animate && ((previous == OverviewPose.Open && next == OverviewPose.PressedOn) ||
+                            (previous == OverviewPose.PressedOn && next == OverviewPose.Open))) return;
+
+            overviewOverlapBrush.Mask = open ? overviewOpenMask : overviewClosedMask;
+            int target = open ? 2 : pressed ? 1 : 0;
+            bool bounce = open && !pressed && (previous == OverviewPose.Pressed ||
+                (previous == OverviewPose.Closed && !Windows11TaskViewButton.IsPointerOver));
+            int lead = bounce && previous == OverviewPose.Closed ? 10 : 0;
+            double frames = bounce ? lead + 19 :
+                previous == OverviewPose.Open && !Windows11TaskViewButton.IsPointerOver ? 9.05 : 9;
+            var c = overviewLower.Compositor;
+            TimeSpan Duration(double count) => TimeSpan.FromTicks((long)Math.Round(count * TimeSpan.TicksPerSecond / 60));
+            void Track(ContainerVisual layer, string property, int channel)
+            {
+                var end = OverviewTracks[target, channel];
+                if (!animate)
+                {
+                    layer.StopAnimation(property);
+                    if (property == "Scale") layer.Scale = end;
+                    else layer.Offset = end;
+                    return;
+                }
+                var motion = c.CreateVector3KeyFrameAnimation();
+                motion.Duration = Duration(frames);
+                motion.InsertExpressionKeyFrame(0, "this.StartingValue");
+                if (lead > 0) motion.InsertKeyFrame((float)(lead / frames), OverviewTracks[1, channel], overviewCurves[0]);
+                if (bounce) motion.InsertKeyFrame((float)((lead + 7) / frames), OverviewTracks[3, channel], overviewCurves[1]);
+                motion.InsertKeyFrame(1, end, overviewCurves[bounce ? 2 : pressed ? 0 : 4]);
+                layer.StartAnimation(property, motion);
+            }
+            Track(overviewLower, "Offset", 0);
+            Track(overviewUpper, "Offset", 1);
+            Track(overviewLower, "Scale", 2);
+            Track(overviewUpper, "Scale", 3);
+            Track(overviewIntersection, "Scale", 4);
+
+            void Fade(SpriteVisual layer, float end, int hold, int length)
+            {
+                if (!animate)
+                {
+                    layer.StopAnimation("Opacity");
+                    layer.Opacity = end;
+                    return;
+                }
+                var fade = c.CreateScalarKeyFrameAnimation();
+                fade.Duration = Duration(length);
+                fade.InsertExpressionKeyFrame(0, "this.StartingValue");
+                if (hold > 0) fade.InsertExpressionKeyFrame((float)hold / length, "this.StartingValue");
+                fade.InsertKeyFrame(1, end, overviewCurves[3]);
+                layer.StartAnimation("Opacity", fade);
+            }
+            Fade(overviewEdge, target == 0 ? .08f : .07f, pressed || lead > 0 ? 2 : 0,
+                lead > 0 ? 10 : pressed ? 9 : 5);
+            Fade(overviewShadow, open ? .10f : .05f, bounce ? lead + 7 : 0, bounce ? lead + 17 : 5);
         }
 
         private void ResetStartVisual()
         {
             startMotion?.Stop();
-            startPressMotion?.Stop();
-            StartIconScale.ScaleX = StartIconScale.ScaleY = Windows11StartButton.IsPressed ? 0.8 : 1;
+            ResetIconPress(StartArtwork, Windows11StartButton.IsPressed);
             startOpen = startState.IsStartOpen;
             startPose = null;
             RefreshStartVisual();
@@ -55,7 +299,7 @@ namespace factoryos_10x_shell.Views
         private void StartInteractionChanged(DependencyObject sender, DependencyProperty property)
         {
             if (property == ButtonBase.IsPressedProperty)
-                AnimateStartPress(Windows11StartButton.IsPressed);
+                AnimateIconPress(StartArtwork, Windows11StartButton.IsPressed, motionSettings);
 
             // Button releases before invoking its command. Let the menu visibility
             // event select the pressed-to-open segment during this input turn.
@@ -67,30 +311,49 @@ namespace factoryos_10x_shell.Views
             RefreshStartVisual();
         }
 
-        private void AnimateStartPress(bool pressed)
-        {
-            // Sample before stopping so a quick release reverses from the current size.
-            double current = StartIconScale.ScaleX;
-            double target = pressed ? 0.8 : 1;
-            startPressMotion?.Stop();
-            StartIconScale.ScaleX = StartIconScale.ScaleY = target;
-            if (!motionSettings.AnimationsEnabled || current == target) return;
+        private static readonly Vector3 PressedIconScale = new Vector3(.8f, .8f, 1);
 
-            startPressMotion = new Storyboard { FillBehavior = FillBehavior.Stop };
-            foreach (string axis in new[] { "ScaleX", "ScaleY" })
+        internal static void ResetIconPress(FrameworkElement artwork, bool pressed)
+        {
+            if (artwork == null) return;
+            var visual = ElementCompositionPreview.GetElementVisual(artwork);
+            visual.StopAnimation("Scale");
+            visual.CenterPoint = new Vector3((float)artwork.ActualWidth / 2, (float)artwork.ActualHeight / 2, 0);
+            visual.Scale = pressed ? PressedIconScale : Vector3.One;
+        }
+
+        // Taskbar.View.dll SharedAnimations::Initialize, RVA 0x2CE3C7..0x2CE530.
+        // Animate the artwork alone. Omitting frame zero lets Composition pick
+        // up the currently displayed scale when the user reverses mid-press.
+        internal static void AnimateIconPress(FrameworkElement artwork, bool pressed,
+            Windows.UI.ViewManagement.UISettings settings)
+        {
+            if (artwork == null) return;
+            if (!settings.AnimationsEnabled || !artwork.IsLoaded)
             {
-                var animation = new DoubleAnimation
-                {
-                    From = current,
-                    To = target,
-                    Duration = new Duration(TimeSpan.FromMilliseconds(pressed ? 70 : 180))
-                };
-                if (!pressed) animation.EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut };
-                Storyboard.SetTarget(animation, StartIconScale);
-                Storyboard.SetTargetProperty(animation, axis);
-                startPressMotion.Children.Add(animation);
+                ResetIconPress(artwork, pressed);
+                return;
             }
-            startPressMotion.Begin();
+
+            var visual = ElementCompositionPreview.GetElementVisual(artwork);
+            visual.CenterPoint = new Vector3((float)artwork.ActualWidth / 2, (float)artwork.ActualHeight / 2, 0);
+            var compositor = visual.Compositor;
+            var motion = compositor.CreateVector3KeyFrameAnimation();
+            if (pressed)
+            {
+                motion.Duration = TimeSpan.FromMilliseconds(167);
+                motion.InsertKeyFrame(1, PressedIconScale,
+                    compositor.CreateCubicBezierEasingFunction(Vector2.Zero, Vector2.UnitY));
+            }
+            else
+            {
+                motion.Duration = TimeSpan.FromMilliseconds(500);
+                motion.InsertKeyFrame(.33f, new Vector3(1.02f, 1.02f, 1),
+                    compositor.CreateCubicBezierEasingFunction(new Vector2(.85f, 0), new Vector2(.75f, 1)));
+                motion.InsertKeyFrame(1, Vector3.One,
+                    compositor.CreateCubicBezierEasingFunction(new Vector2(.35f, 0), Vector2.UnitY));
+            }
+            visual.StartAnimation("Scale", motion);
         }
 
         private void RefreshStartVisual()

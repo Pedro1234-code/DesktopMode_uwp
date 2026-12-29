@@ -55,8 +55,8 @@ namespace factoryos_10x_shell.Services.Files
                 }
                 Progress.Report(new FileOperationProgress
                 {
-                    Status = preparing ? "Calculating items..." : Kind == FileOperationKind.Copy ? "Copying..."
-                        : Kind == FileOperationKind.Move ? "Moving..." : "Deleting...",
+                    Status = preparing ? ShellText.Get("Calculating items...") : Kind == FileOperationKind.Copy ? ShellText.Get("Copying...")
+                        : Kind == FileOperationKind.Move ? ShellText.Get("Moving...") : ShellText.Get("Deleting..."),
                     Item = item,
                     Summary = summary,
                     Percent = percent

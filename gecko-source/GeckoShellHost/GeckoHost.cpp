@@ -10,11 +10,13 @@
 
 #include <winrt/Windows.Foundation.Metadata.h>
 #include <winrt/Windows.Graphics.Display.h>
+#include <winrt/Windows.System.Profile.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 
 #include "client/DownloadBroker.h"
 #include "client/DrmBridge.h"
 #include "client/Log.h"
+#include "client/MemoryPressure.h"
 #include "engine/GeckoRuntimeHost.h"
 
 using namespace winrt;
@@ -41,7 +43,6 @@ namespace
     std::mutex g_wallpaperMutex;
     std::wstring g_wallpaperPath;
     std::once_flag g_memoryHooks;
-    std::atomic<unsigned long long> g_lastMemoryPressure{ 0 };
 
     void QueueWindowCommand(int32_t command) noexcept
     {
@@ -87,57 +88,33 @@ namespace
             try
             {
                 using Windows::System::MemoryManager;
-                gecko_w10m::client::Log::Write(
-                    L"mem: Shell limit " + Megabytes(MemoryManager::AppMemoryUsageLimit()) +
-                    L", using " + Megabytes(MemoryManager::AppMemoryUsage()));
-
-                MemoryManager::AppMemoryUsageLimitChanging([](auto const&, auto const& args)
+                auto reportLevel = [](auto const&, auto const&)
                 {
-                    gecko_w10m::client::Log::Write(
-                        L"mem: Shell limit changing from " + Megabytes(args.OldLimit()) +
-                        L" to " + Megabytes(args.NewLimit()));
-                });
-                MemoryManager::AppMemoryUsageIncreased([](auto const&, auto const&)
-                {
-                    const auto level = MemoryManager::AppMemoryUsageLevel();
-                    const int32_t numericLevel = static_cast<int32_t>(level);
-                    gecko_w10m::client::Log::Write(
-                        L"mem: Shell usage increased to level " +
-                        std::to_wstring(numericLevel) + L", " +
-                        Megabytes(MemoryManager::AppMemoryUsage()));
-
-                    if (numericLevel < 1)
-                    {
-                        return;
-                    }
-
-                    const unsigned long long now = ::GetTickCount64();
-                    const unsigned long long gap = numericLevel >= 3 ? 0ull :
-                                                    numericLevel >= 2 ? 5000ull : 30000ull;
-                    const unsigned long long last = g_lastMemoryPressure.load();
-                    if (last && now - last < gap)
-                    {
-                        return;
-                    }
-                    g_lastMemoryPressure.store(now);
-
-                    if (HMODULE xul = ::GetModuleHandleW(L"xul.dll"))
-                    {
-                        using PressureFn = void(__cdecl*)(int32_t);
-                        if (auto fn = reinterpret_cast<PressureFn>(
-                                ::GetProcAddress(xul, "gecko_w10m_memory_pressure")))
-                        {
-                            fn(numericLevel);
+                    gecko_w10m::client::SyncMemoryPressure(true);
+                    try {
+                        if (gecko_w10m::client::Log::Enabled()) {
+                            gecko_w10m::client::Log::Write(
+                                L"mem: Shell level " +
+                                std::to_wstring(static_cast<int>(MemoryManager::AppMemoryUsageLevel())) +
+                                L", using " + Megabytes(MemoryManager::AppMemoryUsage()));
                         }
-                    }
-                });
-                MemoryManager::AppMemoryUsageDecreased([](auto const&, auto const&)
-                {
-                    gecko_w10m::client::Log::Write(
-                        L"mem: Shell usage decreased to level " +
-                        std::to_wstring(static_cast<int32_t>(
-                            MemoryManager::AppMemoryUsageLevel())));
-                });
+                    } catch (const winrt::hresult_error&) {}
+                };
+                MemoryManager::AppMemoryUsageIncreased(reportLevel);
+                MemoryManager::AppMemoryUsageDecreased(reportLevel);
+                gecko_w10m::client::SyncMemoryPressure();
+                try {
+                  gecko_w10m::client::Log::Write(
+                      L"mem: Shell limit " + Megabytes(MemoryManager::AppMemoryUsageLimit()) +
+                      L", using " + Megabytes(MemoryManager::AppMemoryUsage()));
+
+                  MemoryManager::AppMemoryUsageLimitChanging([](auto const&, auto const& args)
+                  {
+                      gecko_w10m::client::Log::Write(
+                          L"mem: Shell limit changing from " + Megabytes(args.OldLimit()) +
+                          L" to " + Megabytes(args.NewLimit()));
+                  });
+                } catch (const winrt::hresult_error&) {}
             }
             catch (...)
             {
@@ -252,11 +229,19 @@ namespace winrt::DesktopMode::Gecko::implementation
                 displayPixelsPerViewPixel = 1.0;
             }
 
-            // Gecko's framebuffer and CSS device scale stay in the display's
-            // physical coordinate system. DesktopMode's 70% transform belongs
-            // to the outer XAML desktop and is undone by the swap-chain matrix;
-            // folding it into Gecko changes the browser's native resolution.
+            // Match the composed pixel density of DesktopMode's BrowserSurface.
+            // Keep CSS, framebuffer, and input on the same scale.
             rawPerView_ = displayPixelsPerViewPixel;
+            try {
+                if (winrt::Windows::System::Profile::AnalyticsInfo::VersionInfo()
+                        .DeviceFamily() == L"Windows.Xbox") {
+                    ::SetEnvironmentVariableW(L"STRAWFOX_XBOX", L"1");
+                    // MainPage.XboxDesktopScale in factoryos-10x-shell.
+                    rawPerView_ *= 0.70;
+                }
+            } catch (const winrt::hresult_error&) {
+                // Retain the display scale when device information is absent.
+            }
             gecko_w10m::client::Log::Write(
                 L"view: embedded framebuffer scale " +
                 std::to_wstring(rawPerView_));
@@ -536,6 +521,7 @@ namespace winrt::DesktopMode::Gecko::implementation
     void GeckoHost::Resume()
     {
         suspended_ = false;
+        gecko_w10m::client::SyncMemoryPressure();
         NotifyGeckoAppState(1);
         if (!closed_ && started_ && engineView_)
         {

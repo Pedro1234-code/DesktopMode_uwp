@@ -34,7 +34,7 @@ namespace factoryos_10x_shell.Services.Files
 
     internal sealed class FileOperationModel : INotifyPropertyChanged
     {
-        private string m_status = "Preparing...";
+        private string m_status = ShellText.Get("Preparing...");
         private string m_item = string.Empty;
         private string m_summary = string.Empty;
         private string m_errorDetails = string.Empty;
@@ -62,7 +62,7 @@ namespace factoryos_10x_shell.Services.Files
         public string ProgressText => IsIndeterminate ? string.Empty : Percent.ToString("0") + "%";
         public bool IsRunning => m_running;
         public bool CanCancel => !m_cancelling || !m_running;
-        public string ActionText => m_running ? (m_cancelling ? "Cancelling..." : "Cancel") : "Close";
+        public string ActionText => m_running ? (m_cancelling ? ShellText.Get("Cancelling...") : ShellText.Get("Cancel")) : ShellText.Get("Close");
         public Visibility PasswordVisibility => m_password != null ? Visibility.Visible : Visibility.Collapsed;
         public Visibility ErrorVisibility => string.IsNullOrEmpty(ErrorDetails) ? Visibility.Collapsed : Visibility.Visible;
         public Visibility Visibility { get => m_visibility; internal set => Set(ref m_visibility, value); }
@@ -85,7 +85,7 @@ namespace factoryos_10x_shell.Services.Files
         {
             if (!m_running || m_cancelling) return;
             m_cancelling = true;
-            Status = "Cancelling...";
+            Status = ShellText.Get("Cancelling...");
             Cancellation.Cancel();
             Changed(nameof(CanCancel));
             Changed(nameof(ActionText));
@@ -94,7 +94,7 @@ namespace factoryos_10x_shell.Services.Files
         internal async Task<string> RequestPasswordAsync()
         {
             Cancellation.Token.ThrowIfCancellationRequested();
-            Status = "Password required";
+            Status = ShellText.Get("Password required");
             IsIndeterminate = false;
             m_password = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             Changed(nameof(PasswordVisibility));
@@ -107,7 +107,7 @@ namespace factoryos_10x_shell.Services.Files
             {
                 m_password = null;
                 Changed(nameof(PasswordVisibility));
-                Status = "Preparing...";
+                Status = ShellText.Get("Preparing...");
                 IsIndeterminate = true;
             }
         }
@@ -121,12 +121,13 @@ namespace factoryos_10x_shell.Services.Files
         {
             m_running = false;
             IsIndeterminate = false;
-            Status = result.Cancelled ? "Cancelled" : result.Errors.Count > 0 ? "Finished with errors" : "Completed";
+            Status = result.Cancelled ? ShellText.Get("Cancelled") : result.Errors.Count > 0 ? ShellText.Get("Finished with errors") : ShellText.Get("Completed");
             if (!result.Cancelled && result.Errors.Count == 0) Percent = 100;
             ErrorDetails = string.Join(System.Environment.NewLine, result.Errors);
             Summary = result.Cancelled
-                ? "Completed changes were kept. Partial folders or archives may remain."
-                : result.Errors.Count > 0 ? "Some items could not be processed. See details below." : "All operations completed.";
+                ? ShellText.Get("Completed changes were kept. Partial folders or archives may remain.")
+                : result.Errors.Count > 0 ? ShellText.Get("Some items could not be processed. See details below.")
+                : ShellText.Get("All operations completed.");
             Changed(nameof(IsRunning));
             Changed(nameof(CanCancel));
             Changed(nameof(ActionText));

@@ -52,6 +52,9 @@ namespace
 {
     thread_local DWORD g_guestLastError = ERROR_SUCCESS;
     thread_local DWORD g_guestThreadId = 0;
+    thread_local std::vector<wchar_t> g_guestUiSnapshot;
+    thread_local bool g_guestUiScope = false;
+    thread_local GUID g_guestActivity{};
     thread_local DWORD g_guestProcessId = 1;
     thread_local std::wstring g_guestCommandLine = L"Win32BridgeGuest";
     std::atomic<DWORD> g_nextGuestThreadId{ 1 };
@@ -3628,6 +3631,47 @@ DWORD WINAPI Win32Bridge::Bridge::BridgeGetVersion()
     return 0x0000000a;
 }
 
+#include "Bridge/GuestMessages.h"
+
+namespace
+{
+    template<class Char, class Formatter>
+    DWORD TryFormatGuestMessage(Formatter native, DWORD flags, LPCVOID source, DWORD id,
+        DWORD language, Char* buffer, DWORD capacity, va_list* arguments)
+    {
+        const DWORD saved = BridgeGetLastError();
+        DWORD error = ERROR_SUCCESS;
+        try
+        {
+            const DWORD n = GuestMessages::Format(native, flags, source, id, language,
+                buffer, capacity, arguments, error);
+            SetGuestLastError(n ? saved : error);
+            return n;
+        }
+        catch (const std::bad_alloc&)
+        {
+            SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return 0;
+        }
+    }
+
+    template<class Char, class Formatter>
+    DWORD FormatGuestMessage(Formatter native, DWORD flags, LPCVOID source, DWORD id,
+        DWORD language, Char* buffer, DWORD capacity, va_list* arguments)
+    {
+        __try
+        {
+            return TryFormatGuestMessage(native, flags, source, id, language, buffer, capacity, arguments);
+        }
+        __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ?
+            EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+        {
+            SetGuestLastError(ERROR_NOACCESS);
+            return 0;
+        }
+    }
+}
+
 #include "Bridge/Kernel32LocaleShims.inl"
 #include "Bridge/Kernel32CoreShims.inl"
 #include "Bridge/IoCompletionShims.inl"
@@ -4016,6 +4060,11 @@ GuestCommandLineScope::GuestCommandLineScope(
     g_guestCommandLine = commandLine.empty() ? L"Win32BridgeGuest" : commandLine;
     g_guestProcessId = processId ? processId : 1;
     if (threadId) g_guestThreadId = threadId;
+    m_previousUiScope = g_guestUiScope;
+    m_previousActivity = g_guestActivity;
+    g_guestActivity = {};
+    g_guestUiScope = true;
+    m_previousUiSnapshot.swap(g_guestUiSnapshot);
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeDisableThreadLibraryCalls(HMODULE module)
@@ -4038,6 +4087,15 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeDisableThreadLibraryCalls(HMODULE module)
 
 GuestCommandLineScope::~GuestCommandLineScope()
 {
+    if (!g_guestUiSnapshot.empty())
+    {
+        ULONG count = 0;
+        ::SetThreadPreferredUILanguages(MUI_LANGUAGE_NAME,
+            g_guestUiSnapshot.front() ? g_guestUiSnapshot.data() : nullptr, &count);
+    }
+    g_guestUiSnapshot = std::move(m_previousUiSnapshot);
+    g_guestUiScope = m_previousUiScope;
+    g_guestActivity = m_previousActivity;
     g_guestCommandLine = std::move(m_previous);
     g_guestProcessId = m_previousProcessId;
     g_guestThreadId = m_previousThreadId;
@@ -4052,10 +4110,9 @@ LPWSTR WINAPI Win32Bridge::Bridge::BridgeGetCommandLineW()
     return g_guestCommandLine.empty() ? const_cast<LPWSTR>(L"") : &g_guestCommandLine[0];
 }
 
-void WINAPI Win32Bridge::Bridge::BridgeOutputDebugStringW(LPCWSTR)
+void WINAPI Win32Bridge::Bridge::BridgeOutputDebugStringW(LPCWSTR message)
 {
-    // Debug output is deliberately isolated from the host process. Binding
-    // the common diagnostic import keeps normal release binaries runnable.
+    if (message) ::OutputDebugStringW(message);
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeIsDebuggerPresent()
@@ -4833,28 +4890,10 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeCreateHardLinkW(
     return FALSE;
 }
 
-DWORD WINAPI Win32Bridge::Bridge::BridgeFormatMessageW(DWORD flags, LPCVOID, DWORD messageId, DWORD, LPWSTR buffer, DWORD size, va_list*)
+DWORD WINAPI Win32Bridge::Bridge::BridgeFormatMessageW(DWORD flags, LPCVOID source, DWORD messageId,
+    DWORD languageId, LPWSTR buffer, DWORD size, va_list* arguments)
 {
-    wchar_t message[64]{};
-    const int length = _snwprintf_s(message, _countof(message), _TRUNCATE, L"Win32Bridge error %lu", messageId);
-    if (length < 0) return 0;
-    const size_t needed = static_cast<size_t>(length) + 1;
-    if (flags & FORMAT_MESSAGE_ALLOCATE_BUFFER)
-    {
-        if (!buffer) return 0;
-        LPWSTR allocated = static_cast<LPWSTR>(BridgeLocalAlloc(LMEM_FIXED, needed * sizeof(wchar_t)));
-        if (!allocated) return 0;
-        memcpy(allocated, message, needed * sizeof(wchar_t));
-        *reinterpret_cast<LPWSTR*>(buffer) = allocated;
-        return static_cast<DWORD>(length);
-    }
-    if (!buffer || size < needed)
-    {
-        SetGuestLastError(ERROR_INSUFFICIENT_BUFFER);
-        return 0;
-    }
-    memcpy(buffer, message, needed * sizeof(wchar_t));
-    return static_cast<DWORD>(length);
+    return FormatGuestMessage(::FormatMessageW, flags, source, messageId, languageId, buffer, size, arguments);
 }
 
 HLOCAL WINAPI Win32Bridge::Bridge::BridgeLocalFree(HLOCAL memory)

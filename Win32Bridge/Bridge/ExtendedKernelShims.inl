@@ -238,6 +238,58 @@ DWORD WINAPI BridgeGetModuleFileNameA(HMODULE module,LPSTR output,DWORD length){
     DWORD copied=(std::min)(length-1,static_cast<DWORD>(required));if(!CopyConsoleBytes(output,bytes.data(),copied)||!CopyConsoleBytes(output+copied,"",1)){SetGuestLastError(ERROR_NOACCESS);return 0;}
     SetGuestLastError(static_cast<DWORD>(required)>=length?ERROR_INSUFFICIENT_BUFFER:0);return static_cast<DWORD>(required)>=length?length:copied;
 }
+int WINAPI BridgeLstrlenA(LPCSTR text)
+{
+    __try { return text ? static_cast<int>(strlen(text)) : 0; }
+    __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ?
+        EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) { return 0; }
+}
+
+void WINAPI BridgeOutputDebugStringA(LPCSTR message)
+{
+    if (message) ::OutputDebugStringA(message);
+}
+
+// Capture only the thread's explicit preferences, excluding inherited fallback
+// languages. A nested guest restores the enclosing scope's list on return.
+bool PreserveGuestUiPreferences()
+{
+    if (!g_guestUiScope) { SetGuestLastError(ERROR_INVALID_FUNCTION); return false; }
+    if (!g_guestUiSnapshot.empty()) return true;
+    constexpr DWORD flags = MUI_LANGUAGE_NAME | MUI_THREAD_LANGUAGES;
+    ULONG count = 0, size = 0;
+    if (!::GetThreadPreferredUILanguages(flags, &count, nullptr, &size))
+    { SetGuestLastError(::GetLastError()); return false; }
+    try
+    {
+        std::vector<wchar_t> names(static_cast<size_t>(size) + 2);
+        if (size && !::GetThreadPreferredUILanguages(flags, &count, names.data(), &size))
+        { SetGuestLastError(::GetLastError()); return false; }
+        names.swap(g_guestUiSnapshot);
+        return true;
+    }
+    catch (const std::bad_alloc&) { SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY); return false; }
+}
+
+LANGID WINAPI BridgeSetThreadUILanguage(LANGID language)
+{
+    if (!PreserveGuestUiPreferences()) return 0;
+    const LANGID result = ::SetThreadUILanguage(language);
+    if (!result) SetGuestLastError(::GetLastError());
+    return result;
+}
+
+BOOL WINAPI BridgeSetThreadPreferredUILanguages(DWORD flags, PCZZWSTR names, PULONG count)
+{
+    if (!PreserveGuestUiPreferences()) return FALSE;
+    return GuestNlsResult(::SetThreadPreferredUILanguages(flags, names, count));
+}
+
+BOOL WINAPI BridgeGetThreadPreferredUILanguages(DWORD flags, PULONG count, PZZWSTR names, PULONG size)
+{
+    return GuestNlsResult(::GetThreadPreferredUILanguages(flags, count, names, size));
+}
+
 LCID WINAPI BridgeGetThreadLocale(){return ::GetThreadLocale();}
 BOOL WINAPI BridgeSetThreadLocale(LCID locale){BOOL ok=::SetThreadLocale(locale);SetGuestLastError(ok? 0 : ::GetLastError());return ok;}
 void WINAPI BridgeGetSystemTime(LPSYSTEMTIME time){if(time)::GetSystemTime(time);}
@@ -1676,6 +1728,16 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("InitializeConditionVariable",BridgeInitializeConditionVariable)
     KERNEL_EXTRA("SleepConditionVariableCS",BridgeSleepConditionVariableCS)
     KERNEL_EXTRA("WakeConditionVariable",BridgeWakeConditionVariable)
+    // The x64 guest shares the host SLIST layout. Both generations of the
+    // batch push export use the same four arguments on this architecture.
+    KERNEL_EXTRA("InterlockedPopEntrySList",InterlockedPopEntrySList)
+    KERNEL_EXTRA("InterlockedPushEntrySList",InterlockedPushEntrySList)
+    KERNEL_EXTRA("InterlockedPushListSList",InterlockedPushListSListEx)
+    KERNEL_EXTRA("InterlockedPushListSListEx",InterlockedPushListSListEx)
+    KERNEL_EXTRA("QueryDepthSList",QueryDepthSList)
+    KERNEL_EXTRA("VerSetConditionMask",GuestVerSetConditionMask)
+    KERNEL_EXTRA("VerifyVersionInfoA",BridgeVerifyVersionInfo<OSVERSIONINFOEXA>)
+    KERNEL_EXTRA("VerifyVersionInfoW",BridgeVerifyVersionInfo<OSVERSIONINFOEXW>)
     KERNEL_EXTRA("WaitOnAddress",BridgeWaitOnAddress)
     KERNEL_EXTRA("WakeByAddressSingle",BridgeWakeByAddressSingle)
     KERNEL_EXTRA("WakeByAddressAll",BridgeWakeByAddressAll)
@@ -1715,6 +1777,12 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("ReadFileEx",BridgeReadFileEx)
     KERNEL_EXTRA("WriteFileEx",BridgeWriteFileEx)
     KERNEL_EXTRA("GetModuleFileNameA",BridgeGetModuleFileNameA)
+    KERNEL_EXTRA("lstrlenA",BridgeLstrlenA)
+    KERNEL_EXTRA("OutputDebugStringA",BridgeOutputDebugStringA)
+    KERNEL_EXTRA("GetThreadUILanguage",GetThreadUILanguage)
+    KERNEL_EXTRA("SetThreadUILanguage",BridgeSetThreadUILanguage)
+    KERNEL_EXTRA("GetThreadPreferredUILanguages",BridgeGetThreadPreferredUILanguages)
+    KERNEL_EXTRA("SetThreadPreferredUILanguages",BridgeSetThreadPreferredUILanguages)
     KERNEL_EXTRA("GetThreadLocale",BridgeGetThreadLocale)
     KERNEL_EXTRA("SetThreadLocale",BridgeSetThreadLocale)
     KERNEL_EXTRA("CompareStringA",BridgeCompareStringA)
@@ -1768,6 +1836,8 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("GetCPInfoExW",BridgeGetCPInfoExW)
     KERNEL_EXTRA("GetDateFormatA",BridgeGetDateFormatA)
     KERNEL_EXTRA("GetTimeFormatA",BridgeGetTimeFormatA)
+    KERNEL_EXTRA("GetDurationFormat",BridgeGetDurationFormat)
+    KERNEL_EXTRA("GetDurationFormatEx",BridgeGetDurationFormatEx)
     KERNEL_EXTRA("GetNumberFormatA",BridgeGetNumberFormatA)
     KERNEL_EXTRA("GetNumberFormatW",BridgeGetNumberFormatW)
     KERNEL_EXTRA("GetNumberFormatEx",BridgeGetNumberFormatEx)

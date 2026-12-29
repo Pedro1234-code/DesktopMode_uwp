@@ -60,7 +60,7 @@ namespace factoryos_10x_shell.Library.ViewModels
 
 
             m_timeService.UpdateClockBinding += TimeService_UpdateClockBinding;
-            TimeText = DateTime.Now.ToString(m_timeService.ClockFormat);
+            TimeText = m_timeService.FormatTime(DateTime.Now);
 
             m_powerService.BatteryStatusChanged += BatteryService_BatteryStatusChanged;
             DetectBatteryPresence();
@@ -103,7 +103,7 @@ namespace factoryos_10x_shell.Library.ViewModels
         {
             m_dispatcherService.DispatcherQueue.TryEnqueue(() =>
             {
-                TimeText = DateTime.Now.ToString(m_timeService.ClockFormat);
+                TimeText = m_timeService.FormatTime(DateTime.Now);
             });
         }
 

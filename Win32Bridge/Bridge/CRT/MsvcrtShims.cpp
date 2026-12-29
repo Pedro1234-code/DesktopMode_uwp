@@ -14,6 +14,8 @@
 #include "Bridge/RuntimeDiagnostics.h"
 
 #include <cstdlib>
+#include <exception>
+#include <new>
 #include <algorithm>
 #include <limits>
 #include <cstdarg>
@@ -39,6 +41,63 @@ namespace
     }
     int ConfigureCrtArguments(bool wide, int mode);
     constexpr DWORD GuestCxxExceptionCode = 0xE0425742; // "BWB" bridge exception.
+
+    // MSVCRT x64 exception member signatures match the ReactOS msvcrt.spec
+    // entries. The guest supplies storage, including base subobjects. Use
+    // qualified calls so a derived guest vtable cannot recurse into the shim.
+    using LegacyException = std::exception;
+    static_assert(sizeof(LegacyException) == 24 && alignof(LegacyException) == 8,
+        "Unexpected x64 exception layout");
+    LegacyException* __cdecl LegacyExceptionDefault(void* self)
+    {
+        return ::new (self) LegacyException();
+    }
+    LegacyException* __cdecl LegacyExceptionMessage(void* self, const char* const* message)
+    {
+        return ::new (self) LegacyException(*message);
+    }
+    LegacyException* __cdecl LegacyExceptionBorrow(void* self, const char* const* message, int tag)
+    {
+        return ::new (self) LegacyException(*message, tag);
+    }
+    LegacyException* __cdecl LegacyExceptionCopy(void* self, const LegacyException* source)
+    {
+        return ::new (self) LegacyException(*source);
+    }
+    LegacyException* __cdecl LegacyExceptionAssign(LegacyException* self, const LegacyException* source)
+    {
+        return &self->LegacyException::operator=(*source);
+    }
+    void __cdecl LegacyExceptionDestroy(LegacyException* self)
+    {
+        self->LegacyException::~LegacyException();
+    }
+    const char* __cdecl LegacyExceptionWhat(const LegacyException* self)
+    {
+        return self->LegacyException::what();
+    }
+
+    char* __cdecl GuestStrtok(char* text, const char* separators)
+    {
+        auto state = Win32Bridge::Bridge::CurrentCrtThreadExceptionState();
+        if (!state || !separators || (!text && !state->narrowToken)) return nullptr;
+        return ::strtok_s(text, separators, &state->narrowToken);
+    }
+
+    // The legacy MSVCRT export takes two parameters, unlike ISO wcstok.
+    wchar_t* __cdecl GuestLegacyWcstok(wchar_t* text, const wchar_t* separators)
+    {
+        auto state = Win32Bridge::Bridge::CurrentCrtThreadExceptionState();
+        if (!state || !separators || (!text && !state->wideToken)) return nullptr;
+        return ::wcstok_s(text, separators, &state->wideToken);
+    }
+
+    unsigned char* __cdecl GuestMbstok(unsigned char* text, const unsigned char* separators)
+    {
+        auto state = Win32Bridge::Bridge::CurrentCrtThreadExceptionState();
+        if (!state || !separators || (!text && !state->multibyteToken)) return nullptr;
+        return Win32Bridge::Bridge::CrtMb_mbstok_s(text, separators, &state->multibyteToken);
+    }
 
     bool IsMsvcrt(const std::wstring& library)
     {
@@ -245,6 +304,21 @@ Win32Bridge::Bridge::ImportResolution Win32Bridge::Bridge::ResolveMsvcrtImport(c
 {
     auto resolution = CompatibilityCatalog::Resolve(symbol);
     if (symbol.importedByOrdinal) return resolution;
+    if (IsMsvcrt(symbol.library) && !symbol.importedByOrdinal)
+    {
+        static const struct { const wchar_t* name; ULONGLONG address; } methods[] = {
+            { L"??0exception@@QEAA@XZ", reinterpret_cast<ULONGLONG>(&LegacyExceptionDefault) },
+            { L"??0exception@@QEAA@AEBQEBD@Z", reinterpret_cast<ULONGLONG>(&LegacyExceptionMessage) },
+            { L"??0exception@@QEAA@AEBQEBDH@Z", reinterpret_cast<ULONGLONG>(&LegacyExceptionBorrow) },
+            { L"??0exception@@QEAA@AEBV0@@Z", reinterpret_cast<ULONGLONG>(&LegacyExceptionCopy) },
+            { L"??4exception@@QEAAAEAV0@AEBV0@@Z", reinterpret_cast<ULONGLONG>(&LegacyExceptionAssign) },
+            { L"??1exception@@UEAA@XZ", reinterpret_cast<ULONGLONG>(&LegacyExceptionDestroy) },
+            { L"?what@exception@@UEBAPEBDXZ", reinterpret_cast<ULONGLONG>(&LegacyExceptionWhat) }
+        };
+        for (const auto& method : methods)
+            if (symbol.name == method.name)
+                return {ImportDisposition::NeedsBridge, L"MSVCRT x64 exception object.", method.address};
+    }
     const bool msvcp = _wcsicmp(symbol.library.c_str(), L"msvcp140.dll") == 0 || _wcsicmp(symbol.library.c_str(), L"msvcp140_app.dll") == 0;
     if (msvcp)
     {
@@ -293,6 +367,15 @@ Win32Bridge::Bridge::ImportResolution Win32Bridge::Bridge::ResolveMsvcrtImport(c
     const auto processResolution = ResolveCrtProcessImport(symbol);
     if (processResolution.targetAddress) return processResolution;
     const bool ucrt = _wcsicmp(symbol.library.c_str(), L"ucrtbase.dll") == 0;
+    if (!symbol.importedByOrdinal && (IsMsvcrt(symbol.library) || ucrt))
+    {
+        if (symbol.name == L"strtok")
+            return {ImportDisposition::NeedsBridge, L"Guest thread token cursor.", reinterpret_cast<ULONGLONG>(&GuestStrtok)};
+        if (symbol.name == L"_mbstok")
+            return {ImportDisposition::NeedsBridge, L"Guest multibyte token cursor.", reinterpret_cast<ULONGLONG>(&GuestMbstok)};
+        if (!ucrt && symbol.name == L"wcstok")
+            return {ImportDisposition::NeedsBridge, L"Legacy guest wide token cursor.", reinterpret_cast<ULONGLONG>(&GuestLegacyWcstok)};
+    }
     if (IsMsvcrt(symbol.library) || ucrt)
     {
         if (symbol.name == L"__setusermatherr")

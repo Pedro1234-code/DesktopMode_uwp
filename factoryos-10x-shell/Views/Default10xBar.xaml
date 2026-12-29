@@ -1,6 +1,7 @@
 <Page
     x:Class="factoryos_10x_shell.Views.Default10xBar"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:i18n="using:factoryos_10x_shell"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
     xmlns:local="using:factoryos_10x_shell.Views"
@@ -35,7 +36,7 @@
                                     </VisualState>
                                     <VisualState x:Name="Disabled">
                                         <VisualState.Setters>
-                                            <Setter Target="Icon.Opacity" Value="0.4" />
+                                            <Setter Target="AppPressHost.Opacity" Value="0.4" />
                                         </VisualState.Setters>
                                     </VisualState>
                                 </VisualStateGroup>
@@ -46,7 +47,7 @@
                                             <Setter Target="MultiWindowElement.Visibility" Value="Visible" />
                                             <Setter Target="BackgroundElement.Margin" Value="0,0,4,0" />
                                             <Setter Target="ActivePlate.Margin" Value="0,0,4,0" />
-                                            <Setter Target="Icon.Margin" Value="0,0,4,0" />
+                                            <Setter Target="AppPressHost.Margin" Value="0,0,4,0" />
                                             <Setter Target="RunningIndicator.Margin" Value="0,0,4,3" />
                                         </VisualState.Setters>
                                     </VisualState>
@@ -81,7 +82,7 @@
                                     Background="Transparent" BorderThickness="1" IsHitTestVisible="False">
                                 <Border.BackgroundTransition><BrushTransition Duration="0:0:0.083" /></Border.BackgroundTransition>
                             </Border>
-                            <ContentPresenter x:Name="Icon" Content="{TemplateBinding Content}"
+                            <ContentPresenter x:Name="AppPressHost" Content="{TemplateBinding Content}"
                                               ContentTemplate="{TemplateBinding ContentTemplate}"
                                               Foreground="{TemplateBinding Foreground}" FontSize="{TemplateBinding FontSize}"
                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
@@ -111,23 +112,10 @@
                         <Grid Background="Transparent">
                             <VisualStateManager.VisualStateGroups>
                                 <VisualStateGroup x:Name="CommonStates">
-                                    <VisualStateGroup.Transitions>
-                                        <VisualTransition To="Pressed" GeneratedDuration="0:0:0.07" />
-                                        <VisualTransition From="Pressed" GeneratedDuration="0:0:0.18">
-                                            <VisualTransition.GeneratedEasingFunction>
-                                                <CubicEase EasingMode="EaseOut" />
-                                            </VisualTransition.GeneratedEasingFunction>
-                                        </VisualTransition>
-                                        <VisualTransition GeneratedDuration="0:0:0.12" />
-                                    </VisualStateGroup.Transitions>
                                     <VisualState x:Name="Normal">
                                         <VisualState.Setters>
                                             <Setter Target="InteractionPlate.Opacity" Value="0" />
                                         </VisualState.Setters>
-                                        <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="IconScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0" />
-                                            <DoubleAnimation Storyboard.TargetName="IconScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0" />
-                                        </Storyboard>
                                     </VisualState>
                                     <VisualState x:Name="PointerOver">
                                         <VisualState.Setters>
@@ -135,10 +123,6 @@
                                             <Setter Target="InteractionPlate.Background" Value="{ThemeResource Windows11TaskbarHoverFill}" />
                                             <Setter Target="InteractionPlate.BorderBrush" Value="{ThemeResource Windows11TaskbarHoverStroke}" />
                                         </VisualState.Setters>
-                                        <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="IconScale" Storyboard.TargetProperty="ScaleX" To="1.04" Duration="0" />
-                                            <DoubleAnimation Storyboard.TargetName="IconScale" Storyboard.TargetProperty="ScaleY" To="1.04" Duration="0" />
-                                        </Storyboard>
                                     </VisualState>
                                     <VisualState x:Name="Pressed">
                                         <VisualState.Setters>
@@ -146,10 +130,6 @@
                                             <Setter Target="InteractionPlate.Background" Value="{ThemeResource Windows11ItemPressedFill}" />
                                             <Setter Target="InteractionPlate.BorderBrush" Value="{ThemeResource Windows11TaskbarPressedStroke}" />
                                         </VisualState.Setters>
-                                        <Storyboard>
-                                            <DoubleAnimation Storyboard.TargetName="IconScale" Storyboard.TargetProperty="ScaleX" To="0.85" Duration="0" />
-                                            <DoubleAnimation Storyboard.TargetName="IconScale" Storyboard.TargetProperty="ScaleY" To="0.85" Duration="0" />
-                                        </Storyboard>
                                     </VisualState>
                                     <VisualState x:Name="Disabled">
                                         <VisualState.Setters>
@@ -185,14 +165,13 @@
                                 </Border>
                                 <Grid x:Name="IconHost" HorizontalAlignment="Center" VerticalAlignment="Center"
                                       RenderTransformOrigin="0.5,0.5" AutomationProperties.AccessibilityView="Raw">
-                                    <Grid.RenderTransform><ScaleTransform x:Name="IconScale" /></Grid.RenderTransform>
                                     <Image x:Name="SearchIconImage" Width="24" Height="24" Stretch="Uniform"
                                            Source="{ThemeResource Windows11TaskbarSearchGlyph}" />
                                     <FontIcon x:Name="SearchBoxFontIcon" Glyph="&#xF78B;" FontSize="16"
                                               FontFamily="{ThemeResource SymbolThemeFontFamily}"
                                               Foreground="{TemplateBinding Foreground}" Visibility="Collapsed" />
                                 </Grid>
-                                <TextBlock x:Name="SearchBoxTextBlock" Text="Search" Margin="37,0,16,1" FontSize="14"
+                                <TextBlock x:Name="SearchBoxTextBlock" Text="{i18n:Translate Text='Search'}" Margin="37,0,16,1" FontSize="14"
                                            Foreground="{ThemeResource SystemControlForegroundBaseMediumHighBrush}"
                                            VerticalAlignment="Center" Visibility="Collapsed"
                                            AutomationProperties.AccessibilityView="Raw" />
@@ -227,15 +206,11 @@
                                     <VisualState x:Name="PointerOver">
                                         <Storyboard>
                                             <DoubleAnimation Storyboard.TargetName="HoverPlate" Storyboard.TargetProperty="Opacity" To="1" Duration="0" />
-                                            <DoubleAnimation Storyboard.TargetName="IconScale" Storyboard.TargetProperty="ScaleX" To="1.04" Duration="0" />
-                                            <DoubleAnimation Storyboard.TargetName="IconScale" Storyboard.TargetProperty="ScaleY" To="1.04" Duration="0" />
                                         </Storyboard>
                                     </VisualState>
                                     <VisualState x:Name="Pressed">
                                         <Storyboard>
                                             <DoubleAnimation Storyboard.TargetName="HoverPlate" Storyboard.TargetProperty="Opacity" To="0.65" Duration="0" />
-                                            <DoubleAnimation Storyboard.TargetName="IconScale" Storyboard.TargetProperty="ScaleX" To="0.80" Duration="0" />
-                                            <DoubleAnimation Storyboard.TargetName="IconScale" Storyboard.TargetProperty="ScaleY" To="0.80" Duration="0" />
                                         </Storyboard>
                                     </VisualState>
                                     <VisualState x:Name="Disabled">
@@ -250,11 +225,7 @@
                                     Background="{ThemeResource Windows11TaskbarHoverFill}"
                                     BorderBrush="{ThemeResource Windows11TaskbarHoverStroke}" BorderThickness="1" />
                             <ContentPresenter x:Name="IconPresenter" Content="{TemplateBinding Content}"
-                                              HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
-                                <ContentPresenter.RenderTransform>
-                                    <ScaleTransform x:Name="IconScale" />
-                                </ContentPresenter.RenderTransform>
-                            </ContentPresenter>
+                                              HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
                     </ControlTemplate>
                 </Setter.Value>
@@ -357,8 +328,10 @@
         Background="Transparent">
 
         <Border x:Name="Windows10XTaskbarPlate" Background="{ThemeResource TaskbarAcrylicBrush}" IsHitTestVisible="False" />
-        <Border x:Name="Windows11TaskbarPlate" Background="{ThemeResource Windows11TaskbarAcrylic}"
-                BorderThickness="0,1,0,0" IsHitTestVisible="False" Visibility="Collapsed" />
+        <Grid x:Name="Windows11TaskbarPlate" IsHitTestVisible="False" Visibility="Collapsed">
+            <Rectangle Fill="{ThemeResource Windows11TaskbarAcrylic}" />
+            <Rectangle Height="1" VerticalAlignment="Top" Fill="{ThemeResource Windows11TaskbarStroke}" />
+        </Grid>
         <StackPanel x:Name="TaskbarButtons" HorizontalAlignment="Center" Orientation="Horizontal">
             <Button
                 x:Name="StartButton"
@@ -374,7 +347,7 @@
                 FocusVisualPrimaryThickness="0"
                 FocusVisualSecondaryThickness="0"
                 UseSystemFocusVisuals="False"
-                ToolTipService.ToolTip="Start">
+                ToolTipService.ToolTip="{i18n:Translate Text='Start'}">
                 <Viewbox>
                     <Canvas
                         x:Name="StartCanvas"
@@ -457,8 +430,8 @@
             </Button>
             <Button x:Name="Windows11StartButton" Visibility="Collapsed" Width="44" Height="48"
                     Padding="0" BorderThickness="0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"
-                    AutomationProperties.Name="Start" AutomationProperties.AutomationId="StartButton"
-                    ToolTipService.ToolTip="Start" ToolTipService.Placement="Top"
+                    AutomationProperties.Name="{i18n:Translate Text='Start'}" AutomationProperties.AutomationId="StartButton"
+                    ToolTipService.ToolTip="{i18n:Translate Text='Start'}" ToolTipService.Placement="Top"
                     Command="{x:Bind Mode=OneWay, Path=ViewModel.StartButtonClickedCommand}">
                 <Button.Template>
                     <ControlTemplate TargetType="Button">
@@ -470,9 +443,6 @@
                         <Border.BackgroundTransition><BrushTransition Duration="0:0:0.083"/></Border.BackgroundTransition>
                     </Border>
                     <Canvas x:Name="StartArtwork" Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
-                        <Canvas.RenderTransform>
-                            <ScaleTransform x:Name="StartIconScale" CenterX="12" CenterY="12"/>
-                        </Canvas.RenderTransform>
                         <Path x:Name="StartDark0" Opacity="0" Data="M 22.084,24.051 C 23.053,24.035 23.012,23.066 23.012,23.066 L 23.002,13.031 L 12,13.023 L 12.001,23.053 L 12,24.039 C 12,24.039 20.803,24.031 22.084,24.051 Z">
                         <Path.Fill><LinearGradientBrush MappingMode="Absolute" StartPoint="12.375,13.062" EndPoint="22.625,23.313"><GradientStop Offset="0" Color="#FF3CC4FF"/><GradientStop Offset="0.998" Color="#FF0A9CFF"/></LinearGradientBrush></Path.Fill>
                     </Path>
@@ -543,17 +513,41 @@
             <local:Windows11SearchButton x:Name="Windows11TaskbarSearch" Visibility="Collapsed"
                                          Style="{StaticResource Windows11TaskbarSearchStyle}"
                                          Foreground="{x:Bind ViewModel.ThemedIconBrush, Mode=OneWay}"
-                                         AllowFocusOnInteraction="False" AutomationProperties.Name="Search" ToolTipService.ToolTip="Search"
+                                         AllowFocusOnInteraction="False" AutomationProperties.Name="{i18n:Translate Text='Search'}" ToolTipService.ToolTip="{i18n:Translate Text='Search'}"
                                          Click="Windows11TaskbarSearch_Click" />
 
             <Button
                 x:Name="TaskViewButton"
                 Click="TaskViewButton_Click"
                 Style="{StaticResource TaskViewButtonStyle}"
-                ToolTipService.ToolTip="Task View" />
+                ToolTipService.ToolTip="{i18n:Translate Text='Task View'}" />
             <Button x:Name="Windows11TaskViewButton" Visibility="Collapsed" Style="{StaticResource Windows11LaunchButtonStyle}"
-                    AutomationProperties.Name="Task View" ToolTipService.ToolTip="Task View" Click="TaskViewButton_Click">
-                <Image Width="24" Height="24" Source="{ThemeResource Windows11TaskViewGlyph}" Stretch="Uniform" />
+                    AutomationProperties.Name="{i18n:Translate Text='Task View'}" ToolTipService.ToolTip="{i18n:Translate Text='Task View'}" Click="TaskViewButton_Click">
+                <Grid x:Name="OverviewArtwork" Width="24" Height="24" IsHitTestVisible="False">
+                    <!-- Native contour coordinates multiplied by four and centered at (64,64).
+                         Keep the mask sources measured without drawing them over the button. -->
+                    <Canvas Opacity="0">
+                        <Path x:Name="OverviewPath1" Width="128" Height="128" Stretch="None" Fill="White"
+                              Data="M 32.5 34 L 96.436001 34 C 98.644001 34 100.436001 35.792 100.436001 38 L 100.436001 93.780001 C 100.436001 95.988001 98.644001 97.779999 96.436001 97.779999 L 32.5 97.779999 C 30.292 97.779999 28.5 95.988001 28.5 93.780001 L 28.5 38 C 28.5 35.792 30.292 34 32.5 34 Z"/>
+                        <Path x:Name="OverviewPath2" Width="128" Height="128" Stretch="None" Fill="White"
+                              Data="M 100.436001 89.875999 L 100.436001 93.780001 C 100.436001 95.988001 98.644001 97.779999 96.436001 97.779999 L 32.5 97.779999 C 30.292 97.779999 28.5 95.988001 28.5 93.780001 L 28.5 90.032 C 28.5 90.032 28.584 93.836 32.615999 93.836 C 36.648001 93.836 92.648001 93.752001 96.492001 93.752001 C 100.335999 93.752001 100.436001 89.875999 100.436001 89.875999 Z"/>
+                        <Path x:Name="OverviewPath3" Width="128" Height="128" Stretch="None" Fill="White"
+                              Data="M 35.864 34.48 L 24.852001 34.488001 C 24.852001 34.488001 24.868 78.996 24.868 83.864 C 24.868 88.732 25.279999 101.523998 37.752001 101.523998 C 44.608 101.523998 99.528 101.459999 99.528 101.459999 L 99.363998 84.115999 L 35.768 84.104 L 35.864 34.48 Z"/>
+                        <Path x:Name="OverviewPath4" Width="128" Height="128" Stretch="None" Fill="White"
+                              Data="M 32.364 30.408001 L 96.408001 30.408001 C 98.616001 30.408001 100.408001 32.200001 100.408001 34.408001 L 100.391998 90.323999 C 100.391998 92.532 98.599998 94.323999 96.391998 94.323999 L 32.364 94.323999 C 30.155998 94.323999 28.363998 92.532 28.363998 90.323999 L 28.363998 34.408001 C 28.363998 32.200001 30.155998 30.408001 32.364 30.408001 Z"/>
+                        <Path x:Name="OverviewPath5" Width="128" Height="128" Stretch="None" Fill="White"
+                              Data="M 96.408001 30.408001 C 98.616001 30.408001 100.408001 32.200001 100.408001 34.408001 L 100.391998 90.323999 C 100.391998 92.532 98.599998 94.323999 96.391998 94.323999 L 15.855999 94.356001 C 15.855999 94.356001 16.403999 92.559999 16.403999 90.351999 L 28.332001 86.436001 C 28.332001 86.436001 28.383999 90.556 32.26 90.556 C 35.704 90.556 85.299999 90.492001 96.256001 90.476 C 97.624001 90.476 98.388 89.736 98.388 88.436001 C 98.383999 78.72 98.360001 37.403999 98.360001 34.431999 C 98.360001 31.060001 96.408001 30.408001 96.408001 30.408001 Z"/>
+                        <Path x:Name="OverviewPath6" Width="128" Height="128" Stretch="None" Fill="White"
+                              Data="M 52.632 33.875999 L 96.436001 34 C 98.644001 34 100.436001 35.792 100.436001 38 L 100.400002 73.772 L 52.532 73.752 L 52.632 33.875999 Z"/>
+                        <Path x:Name="OverviewPath7" Width="128" Height="128" Stretch="None" Fill="White"
+                              Data="M 52.632 33.875999 L 96.436001 34 C 98.644001 34 100.436001 35.792 100.436001 38 L 100.400002 73.772 L 52.656 73.752 L 52.632 33.875999 Z"/>
+                    </Canvas>
+                    <Grid x:Name="OverviewFallback">
+                        <Border Width="18" Height="16" CornerRadius="1" Background="{ThemeResource TaskViewRearBrush}" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,1,0,0"/>
+                        <Border Width="18" Height="16" CornerRadius="1" Background="{ThemeResource TaskViewFrontBrush}" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,1" Opacity="0.72"/>
+                    </Grid>
+                    <Grid x:Name="OverviewHost" Width="24" Height="24"/>
+                </Grid>
             </Button>
 
             <StackPanel
@@ -586,25 +580,25 @@
             Orientation="Horizontal">
 
               <StackPanel x:Name="Windows11Tray" Orientation="Horizontal" Height="48" Visibility="Collapsed" VerticalAlignment="Center" Margin="0,0,8,0">
-                <Button Width="32" Style="{StaticResource Windows11TrayStyle}" AutomationProperties.Name="More controls">
+                <Button Width="32" Style="{StaticResource Windows11TrayStyle}" AutomationProperties.Name="{i18n:Translate Text='More controls'}">
                     <Button.Flyout>
                         <MenuFlyout Placement="Top">
-                            <MenuFlyoutItem Text="Task View" Click="TaskViewButton_Click"/>
-                            <MenuFlyoutItem Text="Action Center" Command="{x:Bind ViewModel.ActionCenterButtonClickedCommand, Mode=OneWay}"/>
+                            <MenuFlyoutItem Text="{i18n:Translate Text='Task View'}" Click="TaskViewButton_Click"/>
+                            <MenuFlyoutItem Text="{i18n:Translate Text='Action Center'}" Command="{x:Bind ViewModel.ActionCenterButtonClickedCommand, Mode=OneWay}"/>
                         </MenuFlyout>
                     </Button.Flyout>
                     <FontIcon Glyph="&#xE70E;" FontSize="12"/>
                 </Button>
                 <Button Width="32" Style="{StaticResource Windows11TrayStyle}" IsTabStop="True"
                         AllowFocusOnInteraction="False" Click="TrayKeyboard_Click"
-                        AutomationProperties.Name="Touch keyboard" ToolTipService.ToolTip="Touch keyboard">
+                        AutomationProperties.Name="{i18n:Translate Text='Touch keyboard'}" ToolTipService.ToolTip="{i18n:Translate Text='Touch keyboard'}">
                     <FontIcon Glyph="&#xE765;" FontSize="16"/>
                 </Button>
-                <Button Width="38" Style="{StaticResource Windows11TrayStyle}" Click="TrayLanguage_Click" ToolTipService.ToolTip="Language settings">
+                <Button Width="38" Style="{StaticResource Windows11TrayStyle}" Click="TrayLanguage_Click" ToolTipService.ToolTip="{i18n:Translate Text='Language settings'}">
                     <TextBlock x:Name="TrayLanguage" TextAlignment="Center" FontSize="12" LineHeight="16" LineStackingStrategy="BlockLineHeight"/>
                 </Button>
                 <Button x:Name="Windows11QuickSettingsButton" Style="{StaticResource Windows11TrayStyle}"
-                        ToolTipService.ToolTip="Quick settings" Command="{x:Bind ViewModel.ActionCenterButtonClickedCommand, Mode=OneWay}">
+                        ToolTipService.ToolTip="{i18n:Translate Text='Quick settings'}" Command="{x:Bind ViewModel.ActionCenterButtonClickedCommand, Mode=OneWay}">
                     <StackPanel Orientation="Horizontal" Margin="8,0" Spacing="12" VerticalAlignment="Center">
                         <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="16" Glyph="{x:Bind ViewModel.NetworkStatusCharacter, Mode=OneWay}"/>
                         <FontIcon FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Glyph="&#xE767;" FontSize="16"/>
@@ -637,7 +631,7 @@
                 Padding="0"
                 Command="{x:Bind Mode=OneWay, Path=ViewModel.ActionCenterButtonClickedCommand}"
                 Style="{StaticResource TaskbarButtonStyle}"
-                ToolTipService.ToolTip="Action Center">
+                ToolTipService.ToolTip="{i18n:Translate Text='Action Center'}">
                 <Grid
                     x:Name="TrayLayout"
                     Width="75"

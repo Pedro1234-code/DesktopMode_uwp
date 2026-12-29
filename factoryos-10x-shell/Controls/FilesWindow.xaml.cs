@@ -37,6 +37,111 @@ namespace factoryos_10x_shell.Controls
         private bool m_fileDragInProgress;
         private List<FileEntry> m_dragEntries;
 
+        private const string ViewKey = "Files.ViewMode";
+        private string m_viewMode = "Details";
+        private Windows.UI.Xaml.Input.Pointer m_boxPointer;
+        private Point m_boxStart;
+        private HashSet<FileEntry> m_boxOriginal;
+        private bool m_boxToggle, m_boxUpdating;
+
+        private void ViewMode_Click(object sender, RoutedEventArgs e)
+        {
+            string mode = (string)((ToggleMenuFlyoutItem)sender).Tag;
+            SetViewMode(mode);
+            ApplicationData.Current.LocalSettings.Values[ViewKey] = mode;
+        }
+
+        private void SetViewMode(string mode)
+        {
+            var choices = ViewMenu.Items.OfType<ToggleMenuFlyoutItem>();
+            if (!choices.Any(item => (string)item.Tag == mode)) mode = "Details";
+            foreach (var item in choices) item.IsChecked = (string)item.Tag == mode;
+            if (mode == m_viewMode) return;
+            EndSelectionBox();
+            var selected = ItemsList.SelectedItems.OfType<FileEntry>().ToArray();
+            bool details = mode == "Details";
+            m_viewMode = mode;
+            ColumnHeaders.Visibility = details && HomeHeader.Visibility != Visibility.Visible
+                ? Visibility.Visible : Visibility.Collapsed;
+            ItemsList.ItemTemplate = (DataTemplate)Resources[mode + "Template"];
+            ItemsList.ItemsPanel = (ItemsPanelTemplate)Resources[mode + "Panel"];
+            foreach (var item in selected)
+                if (!ItemsList.SelectedItems.Contains(item)) ItemsList.SelectedItems.Add(item);
+            if (selected.Length > 0) ItemsList.ScrollIntoView(selected[0]);
+        }
+
+        private void BeginSelectionBox(PointerRoutedEventArgs e, Point point)
+        {
+            var source = e.OriginalSource as DependencyObject;
+            if (m_boxPointer != null || FindVisualAncestor<ScrollBar>(source) != null ||
+                FindVisualAncestor<ButtonBase>(source) != null ||
+                FindVisualAncestor<StackPanel>(source) == HomeHeader ||
+                !ItemsList.CapturePointer(e.Pointer)) return;
+            m_boxPointer = e.Pointer;
+            m_boxStart = point;
+            m_boxToggle = (e.KeyModifiers & VirtualKeyModifiers.Control) != 0;
+            bool keep = m_boxToggle || (e.KeyModifiers & VirtualKeyModifiers.Shift) != 0;
+            m_boxOriginal = keep ? new HashSet<FileEntry>(ItemsList.SelectedItems.OfType<FileEntry>())
+                                 : new HashSet<FileEntry>();
+            if (!keep) ItemsList.SelectedItems.Clear();
+            ItemsList.Focus(FocusState.Pointer);
+            e.Handled = true;
+        }
+
+        private void MoveSelectionBox(PointerRoutedEventArgs e)
+        {
+            var point = e.GetCurrentPoint(ItemsList);
+            if (!point.Properties.IsLeftButtonPressed) { EndSelectionBox(); return; }
+            double x = Math.Max(0, Math.Min(ItemsList.ActualWidth, point.Position.X));
+            double y = Math.Max(0, Math.Min(ItemsList.ActualHeight, point.Position.Y));
+            var area = new Rect(Math.Min(m_boxStart.X, x), Math.Min(m_boxStart.Y, y),
+                Math.Abs(x - m_boxStart.X), Math.Abs(y - m_boxStart.Y));
+            if (SelectionBox.Visibility != Visibility.Visible && area.Width < 3 && area.Height < 3) return;
+            Canvas.SetLeft(SelectionBox, area.Left);
+            Canvas.SetTop(SelectionBox, area.Top);
+            SelectionBox.Width = area.Width;
+            SelectionBox.Height = area.Height;
+            SelectionBox.Visibility = Visibility.Visible;
+            e.Handled = true;
+
+            // Inspect realized containers only, keeping off-screen selections intact.
+            var panel = ItemsList.ItemsPanelRoot;
+            if (panel == null) return;
+            bool changed = false;
+            m_boxUpdating = true;
+            try
+            {
+                foreach (var row in panel.Children.OfType<ListViewItem>())
+                {
+                    if (!(ItemsList.ItemFromContainer(row) is FileEntry entry)) continue;
+                    var pos = row.TransformToVisual(ItemsList).TransformPoint(new Point());
+                    bool hit = pos.X < area.Right && pos.Y < area.Bottom &&
+                        pos.X + row.ActualWidth > area.Left && pos.Y + row.ActualHeight > area.Top;
+                    bool original = m_boxOriginal.Contains(entry);
+                    bool select = m_boxToggle ? original != hit : original || hit;
+                    if (row.IsSelected == select) continue;
+                    if (select) ItemsList.SelectedItems.Add(entry);
+                    else ItemsList.SelectedItems.Remove(entry);
+                    changed = true;
+                }
+            }
+            finally
+            {
+                m_boxUpdating = false;
+                if (changed) UpdateStatus();
+            }
+        }
+
+        private void EndSelectionBox()
+        {
+            var pointer = m_boxPointer;
+            if (pointer == null) return;
+            m_boxPointer = null;
+            m_boxOriginal = null;
+            SelectionBox.Visibility = Visibility.Collapsed;
+            ItemsList.ReleasePointerCapture(pointer);
+        }
+
         private void ItemsList_FilePointerPressed(object sender, PointerRoutedEventArgs e)
         {
             if (m_fileDragInProgress) return;
@@ -45,7 +150,12 @@ namespace factoryos_10x_shell.Controls
             if (e.Pointer.PointerDeviceType != Windows.Devices.Input.PointerDeviceType.Mouse ||
                 !point.Properties.IsLeftButtonPressed) return;
             var row = FindVisualAncestor<ListViewItem>(e.OriginalSource as DependencyObject);
-            int index = row == null ? -1 : ItemsList.IndexFromContainer(row);
+            if (row == null)
+            {
+                BeginSelectionBox(e, point.Position);
+                return;
+            }
+            int index = ItemsList.IndexFromContainer(row);
             if (index < 0 || !(ItemsList.Items[index] is FileEntry entry) || entry.IsDirectory) return;
             m_fileDragCandidate = entry;
             m_fileDragRow = row;
@@ -55,6 +165,11 @@ namespace factoryos_10x_shell.Controls
 
         private async void ItemsList_FilePointerMoved(object sender, PointerRoutedEventArgs e)
         {
+            if (m_boxPointer?.PointerId == e.Pointer.PointerId)
+            {
+                MoveSelectionBox(e);
+                return;
+            }
             if (m_fileDragInProgress || m_fileDragCandidate == null || e.Pointer.PointerId != m_fileDragPointerId) return;
             var point = e.GetCurrentPoint(ItemsList);
             if (!point.Properties.IsLeftButtonPressed) { m_fileDragCandidate = null; return; }
@@ -102,6 +217,7 @@ namespace factoryos_10x_shell.Controls
 
         private void ItemsList_FilePointerReleased(object sender, PointerRoutedEventArgs e)
         {
+            if (m_boxPointer?.PointerId == e.Pointer.PointerId) EndSelectionBox();
             if (e.Pointer.PointerId == m_fileDragPointerId) m_fileDragCandidate = null;
         }
 
@@ -120,7 +236,8 @@ namespace factoryos_10x_shell.Controls
                 e.Data.RequestedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
                 FirefoxWindow.BeginFileDrag();
                 LogFileDrag("DragStarting; storage items supplied");
-                if (!m_fileDragCursorRequested)
+                if (!m_fileDragCursorRequested &&
+                    Windows.System.Profile.AnalyticsInfo.VersionInfo.DeviceFamily != "Windows.Xbox")
                 {
                     m_fileDragCursorRequested = true;
                     MainPage.SetPopupCursorVisibility(true);
@@ -210,8 +327,129 @@ namespace factoryos_10x_shell.Controls
             LocationsNavigation.SelectedItem = HomeNavigationItem;
             RestoreRemovableMediaName();
             _ = RefreshLogicalDrivesAsync();
+            ItemsList.PointerCaptureLost += (sender, args) =>
+            {
+                if (m_boxPointer?.PointerId == args.Pointer.PointerId) EndSelectionBox();
+            };
+            ItemsList.Unloaded += (sender, args) => EndSelectionBox();
+            SetViewMode(ApplicationData.Current.LocalSettings.Values[ViewKey] as string);
+            InitializeStartPage();
             CreateInitialTab();
             FileOperationService.Instance.OperationCompleted += RefreshAfterFileOperation;
+        }
+
+        private void ShowFilesSettings(bool show)
+        {
+            SettingsPage.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            FileCommands.Visibility = AddressBar.Visibility = FilesStatusBar.Visibility =
+                show ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        // Keep the library identifiers distinct from user-created folder names.
+        private readonly Dictionary<string, StorageFolder> m_libraryRoots = new Dictionary<string, StorageFolder>();
+        private const string StartPageKey = "Files.StartPage";
+        private static readonly string[] StartPages =
+            { "Home", "Desktop", "Downloads", "Documents", "Pictures", "Music", "Videos" };
+
+        private string PreferredPage()
+        {
+            string saved = ApplicationData.Current.LocalSettings.Values[StartPageKey] as string;
+            return StartPages.Contains(saved) ? saved : "Home";
+        }
+
+        private static Uri FolderIcon(string name) => new Uri(
+            "ms-appx:///Assets/Files/Windows11Icons/folders/" +
+            (name == "Home" ? "Home" : StartPages.Contains(name) ? name.ToLowerInvariant() : "folder") + ".ico");
+
+        private void InitializeStartPage()
+        {
+            StartLocation.ItemsSource = StartPages.Select(ShellText.Get).ToArray();
+            StartLocation.SelectedIndex = Array.IndexOf(StartPages, PreferredPage());
+            StartLocation.SelectionChanged += (sender, args) =>
+            {
+                if (StartLocation.SelectedIndex >= 0)
+                    ApplicationData.Current.LocalSettings.Values[StartPageKey] = StartPages[StartLocation.SelectedIndex];
+            };
+            foreach (string page in StartPages.Skip(1))
+            {
+                var row = new Grid { ColumnSpacing = 12 };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition());
+                row.Children.Add(new Image { Width = 42, Height = 42, Source = new BitmapImage(FolderIcon(page)) });
+                var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                labels.Children.Add(new TextBlock { Text = ShellText.Get(page), FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
+                labels.Children.Add(new TextBlock { Text = ShellText.Get("Pinned"), FontSize = 12, Opacity = 0.7 });
+                Grid.SetColumn(labels, 1);
+                row.Children.Add(labels);
+                var button = new Button
+                {
+                    Content = row, Tag = page, Height = 60, Background = new SolidColorBrush(Windows.UI.Colors.Transparent),
+                    HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch
+                };
+                button.Click += async (sender, args) => await OpenLibraryAsync(page);
+                QuickFolders.Children.Add(button);
+            }
+            LayoutQuickFolders(QuickFolders.ActualWidth);
+        }
+
+        private void ToggleQuickAccess_Click(object sender, RoutedEventArgs e)
+        {
+            bool expand = QuickFolders.Visibility == Visibility.Collapsed;
+            QuickFolders.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+            QuickChevron.Glyph = expand ? "\uE70D" : "\uE76C";
+        }
+
+        private void QuickFolders_SizeChanged(object sender, SizeChangedEventArgs e) =>
+            LayoutQuickFolders(e.NewSize.Width);
+
+        private void LayoutQuickFolders(double width)
+        {
+            int columns = Math.Max(1, Math.Min(3, (int)(width / 200)));
+            if (QuickFolders.ColumnDefinitions.Count == columns && QuickFolders.RowDefinitions.Count > 0) return;
+            QuickFolders.ColumnDefinitions.Clear();
+            QuickFolders.RowDefinitions.Clear();
+            for (int i = 0; i < columns; ++i) QuickFolders.ColumnDefinitions.Add(new ColumnDefinition());
+            for (int i = 0; i < QuickFolders.Children.Count; ++i)
+            {
+                if (i % columns == 0) QuickFolders.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                if (QuickFolders.Children[i] is FrameworkElement tile)
+                {
+                    Grid.SetColumn(tile, i % columns);
+                    Grid.SetRow(tile, i / columns);
+                }
+            }
+        }
+
+        private async Task OpenStartPageAsync()
+        {
+            string page = PreferredPage();
+            int request = ++m_navigationRequestRevision;
+            if (page != "Home")
+            {
+                try
+                {
+                    StorageFolder folder = await GetMountedFolderAsync(page);
+                    if (request != m_navigationRequestRevision) return;
+                    if (folder != null)
+                    {
+                        m_libraryRoots[page] = folder;
+                        await OpenFolderAsync(folder, page);
+                        return;
+                    }
+                }
+                catch (Exception error)
+                {
+                    ShellDiagnostics.RecordException("Opening Files start page", error);
+                    page = "Home";
+                }
+            }
+            if (request != m_navigationRequestRevision) return;
+            // Leave Home usable if the user cancels first-time folder authorization.
+            var opening = OpenFolderAsync(ApplicationData.Current.LocalFolder, "Home");
+            int homeRequest = m_navigationRequestRevision;
+            await opening;
+            if (page != "Home" && homeRequest == m_navigationRequestRevision)
+                await OpenLibraryAsync(page);
         }
 
         private void CreateInitialTab()
@@ -220,6 +458,7 @@ namespace factoryos_10x_shell.Controls
             Muxc.TabViewItem tab = CreateTab("Home", ApplicationData.Current.LocalFolder);
             FilesTabs.SelectedItem = tab;
             ActivateTabState((FileTabState)tab.Tag);
+            m_activeTab.NewTab = false;
             m_switchingTabs = false;
         }
 
@@ -233,7 +472,7 @@ namespace factoryos_10x_shell.Controls
             };
             var tab = new Muxc.TabViewItem
             {
-                Header = title,
+                Header = title == "Home" ? ShellText.Get("Home") : title,
                 // Do not parse path markup in code here. XamlBindingHelper.ConvertValue
                 // is not reliable for Geometry on every UWP target (notably Xbox) and
                 // fails with E_INVALIDARG while the window is being opened.
@@ -279,7 +518,7 @@ namespace factoryos_10x_shell.Controls
         {
             if (m_switchingTabs) return;
             bool wasShowingSettings = SettingsPage.Visibility == Visibility.Visible;
-            SettingsPage.Visibility = Visibility.Collapsed;
+            ShowFilesSettings(false);
             Muxc.TabViewItem tab = FilesTabs.SelectedItem as Muxc.TabViewItem;
             FileTabState state = tab?.Tag as FileTabState;
             if (state == null || ReferenceEquals(state, m_activeTab)) return;
@@ -287,6 +526,12 @@ namespace factoryos_10x_shell.Controls
             if (!wasShowingSettings)
                 SaveActiveTabState();
             ActivateTabState(state);
+            if (state.NewTab)
+            {
+                state.NewTab = false;
+                await OpenStartPageAsync();
+                return;
+            }
             await OpenFolderAsync(state.CurrentFolder ?? ApplicationData.Current.LocalFolder,
                 string.IsNullOrWhiteSpace(state.DisplayName) ? "Home" : state.DisplayName,
                 searchText: state.SearchText, parent: state.ParentLocation);
@@ -354,14 +599,15 @@ namespace factoryos_10x_shell.Controls
 
         public async void OpenHome()
         {
+            _ = RefreshLogicalDrivesAsync();
             Visibility = Visibility.Visible;
-            SettingsPage.Visibility = Visibility.Collapsed;
+            ShowFilesSettings(false);
             AppState.Instance.SetFilesWindowState(true, false);
             AppState.Instance.ActivateFiles();
             m_history.Clear();
             m_forwardHistory.Clear();
             LocationsNavigation.SelectedItem = HomeNavigationItem;
-            await OpenFolderAsync(ApplicationData.Current.LocalFolder, "Home", false);
+            await OpenStartPageAsync();
         }
 
         public void Restore()
@@ -383,7 +629,7 @@ namespace factoryos_10x_shell.Controls
             if (!openFile)
             {
                 Visibility = Visibility.Visible;
-                SettingsPage.Visibility = Visibility.Collapsed;
+                ShowFilesSettings(false);
                 AppState.Instance.SetFilesWindowState(true, false);
                 AppState.Instance.ActivateFiles();
             }
@@ -620,7 +866,7 @@ namespace factoryos_10x_shell.Controls
         private void ResizeGrip_PointerReleased(object sender, PointerRoutedEventArgs e) { m_resizing = false; (sender as UIElement)?.ReleasePointerCaptures(); }
         private async void Home_Click(object sender, RoutedEventArgs e)
         {
-            SettingsPage.Visibility = Visibility.Collapsed;
+            ShowFilesSettings(false);
             m_history.Clear();
             m_forwardHistory.Clear();
             LocationsNavigation.SelectedItem = HomeNavigationItem;
@@ -640,11 +886,11 @@ namespace factoryos_10x_shell.Controls
             if (e.IsSettingsInvoked)
             {
                 ++m_navigationRequestRevision;
-                SettingsPage.Visibility = Visibility.Visible;
+                ShowFilesSettings(true);
                 return;
             }
 
-            SettingsPage.Visibility = Visibility.Collapsed;
+            ShowFilesSettings(false);
             NavigationViewItem selectedItem = e.InvokedItemContainer as NavigationViewItem;
             string location = selectedItem?.Tag as string;
             if (m_activeTab != null)
@@ -674,7 +920,8 @@ namespace factoryos_10x_shell.Controls
                 accessList.Remove(token);
 
             ApplicationData.Current.LocalSettings.Values.Remove(RemovableMediaNameKey);
-            RemovableMediaItem.Content = "Removable media";
+            m_libraryRoots.Clear();
+            RemovableMediaItem.Content = ShellText.Get("Removable media");
             m_clipboardEntries.Clear();
             m_clipboardRevision++;
             m_cutOperation = false;
@@ -692,7 +939,7 @@ namespace factoryos_10x_shell.Controls
                 state.SelectedNavigationItem = HomeNavigationItem;
                 state.History.Clear();
                 state.ForwardHistory.Clear();
-                tab.Header = "Home";
+                tab.Header = ShellText.Get("Home");
             }
 
             m_currentFolder = ApplicationData.Current.LocalFolder;
@@ -711,13 +958,146 @@ namespace factoryos_10x_shell.Controls
             ResetAuthorizedFoldersStatus.Visibility = Visibility.Visible;
         }
 
+        private void ToggleDrives_Click(object sender, RoutedEventArgs e)
+        {
+            bool expand = DriveTiles.Visibility != Visibility.Visible;
+            DriveTiles.Visibility = expand ? Visibility.Visible : Visibility.Collapsed;
+            DriveChevron.Glyph = expand ? "\uE70D" : "\uE76C";
+        }
+
+        private void DriveTiles_SizeChanged(object sender, SizeChangedEventArgs e) => LayoutDrives();
+
+        private void LayoutDrives()
+        {
+            int count = DriveTiles.Children.Count;
+            if (count == 0) return;
+            int columns = Math.Max(1, Math.Min(count, (int)(DriveTiles.ActualWidth / 254)));
+            DriveTiles.ColumnDefinitions.Clear();
+            DriveTiles.RowDefinitions.Clear();
+            for (int i = 0; i < columns; i++)
+                DriveTiles.ColumnDefinitions.Add(new ColumnDefinition { MaxWidth = 254 });
+            for (int i = 0; i < count; i++)
+            {
+                if (i % columns == 0) DriveTiles.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                Grid.SetColumn((FrameworkElement)DriveTiles.Children[i], i % columns);
+                Grid.SetRow((FrameworkElement)DriveTiles.Children[i], i / columns);
+            }
+        }
+
+        private static string DriveSize(ulong bytes)
+        {
+            double size = bytes;
+            int unit = 0;
+            while (size >= 1024 && unit < FileSizeUnits.Length - 1) { size /= 1024; unit++; }
+            return size.ToString(unit == 0 || size >= 100 ? "0" : size >= 10 ? "0.0" : "0.00",
+                ShellText.FormattingCulture) + " " + FileSizeUnits[unit];
+        }
+
+        private async Task<Button> CreateDriveTileAsync(StorageFolder folder, string root)
+        {
+            string letter = root.TrimEnd('\\');
+            string label = folder.DisplayName;
+            if (string.IsNullOrWhiteSpace(label) || label == root || label == letter) label = ShellText.Get("Removable media");
+            if (label.IndexOf(letter, StringComparison.OrdinalIgnoreCase) < 0) label += " (" + letter + ")";
+            var grid = new Grid { ColumnSpacing = 6 };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            var icon = new Image { Width = 48, Height = 48, Stretch = Stretch.Uniform,
+                Source = new BitmapImage(new Uri("ms-appx:///Assets/Files/FluentIcons/SidebarSections/Drives.png")) };
+            grid.Children.Add(icon);
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
+            Grid.SetColumn(info, 1);
+            grid.Children.Add(info);
+            info.Children.Add(new TextBlock { Text = label, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis });
+            try
+            {
+                var props = await folder.Properties.RetrievePropertiesAsync(new[] { "System.Capacity", "System.FreeSpace" });
+                if (props.TryGetValue("System.Capacity", out var c) && c != null &&
+                    props.TryGetValue("System.FreeSpace", out var f) && f != null)
+                {
+                    ulong total = Convert.ToUInt64(c), free = Convert.ToUInt64(f);
+                    if (total > 0 && free <= total)
+                    {
+                        double ratio = (double)free / total;
+                        var track = new Grid { Background = new SolidColorBrush(Windows.UI.Color.FromArgb(255,230,230,230)) };
+                        track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1 - ratio, GridUnitType.Star) });
+                        track.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ratio, GridUnitType.Star) });
+                        track.Children.Add(new Border { Background = new SolidColorBrush(ratio < .1 ?
+                            Windows.UI.Color.FromArgb(255,190,45,25) : Windows.UI.Color.FromArgb(255,0,120,215)) });
+                        info.Children.Add(new Border { Height = 14, BorderThickness = new Thickness(1),
+                            BorderBrush = new SolidColorBrush(Windows.UI.Colors.Silver), Child = track });
+                        info.Children.Add(new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis,
+                            Text = ShellText.Format("{0} free of {1}", DriveSize(free), DriveSize(total)) });
+                    }
+                }
+            }
+            catch (Exception ex) { ShellDiagnostics.WriteDebug("Drive capacity " + ex.HResult); }
+            var tile = new Button { Content = grid, HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch, Background = new SolidColorBrush(Windows.UI.Colors.Transparent),
+                BorderThickness = new Thickness(0), Padding = new Thickness(10, 3, 5, 3), MinHeight = 56, Margin = new Thickness(0,0,3,2) };
+            tile.Click += async (sender, args) =>
+            {
+                var item = m_logicalDriveItems.FirstOrDefault(d => string.Equals(d.Tag as string, root, StringComparison.OrdinalIgnoreCase));
+                LocationsNavigation.SelectedItem = item ?? RemovableMediaItem;
+                if (m_activeTab != null) m_activeTab.SelectedNavigationItem = LocationsNavigation.SelectedItem;
+                await OpenFolderAsync(folder, letter, true);
+            };
+            return tile;
+        }
+
+        private async Task RefreshHomeDrivesAsync(Dictionary<string, StorageFolder> drives)
+        {
+            try
+            {
+                foreach (var device in await KnownFolders.RemovableDevices.GetFoldersAsync())
+                    if (!string.IsNullOrEmpty(device.Path)) drives[device.Path] = device;
+            }
+            catch (Exception ex) { ShellDiagnostics.WriteDebug("Removable devices " + ex.HResult); }
+            var mounted = await GetMountedFolderAsync("Removable media");
+            if (mounted != null && !string.IsNullOrEmpty(mounted.Path) &&
+                string.Equals(mounted.Path, System.IO.Path.GetPathRoot(mounted.Path), StringComparison.OrdinalIgnoreCase))
+                drives[mounted.Path] = mounted;
+            var tiles = new List<Button>();
+            foreach (var pair in drives.OrderBy(d => d.Key))
+            {
+                try
+                {
+                    await pair.Value.GetItemsAsync(0, 1);
+                    tiles.Add(await CreateDriveTileAsync(pair.Value, pair.Key));
+                }
+                catch (Exception error) when (IsDriveAccessError(error)) { }
+            }
+            DriveTiles.Children.Clear();
+            foreach (var tile in tiles) DriveTiles.Children.Add(tile);
+            DriveSection.Visibility = tiles.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            LayoutDrives();
+        }
+
         private async Task RefreshLogicalDrivesAsync()
         {
             if (m_loadingLogicalDrives) return;
             m_loadingLogicalDrives = true;
             try
             {
-                var roots = await Task.Run(NativeFolderListing.ReadDriveRoots);
+                var candidates = await Task.Run(NativeFolderListing.ReadDriveRoots);
+                var roots = new List<string>();
+                var external = new Dictionary<string, StorageFolder>(StringComparer.OrdinalIgnoreCase);
+                foreach (string root in candidates)
+                {
+                    try
+                    {
+                        var folder = await ResolveLogicalDriveAsync(root);
+                        // A volume can resolve but deny enumeration. Empty drives are valid.
+                        await folder.GetItemsAsync(0, 1);
+                        roots.Add(root);
+                        if (NativeFolderListing.IsRemovable(root)) external[root] = folder;
+                    }
+                    catch (Exception error) when (IsDriveAccessError(error))
+                    {
+                        // Skip inaccessible or disconnected volumes independently.
+                    }
+                }
+                await RefreshHomeDrivesAsync(external);
                 if (m_logicalDriveItems.Select(item => item.Tag as string).SequenceEqual(roots)) return;
                 var items = LocationsNavigation.MenuItems;
                 foreach (var item in m_logicalDriveItems) items.Remove(item);
@@ -742,21 +1122,22 @@ namespace factoryos_10x_shell.Controls
             finally { m_loadingLogicalDrives = false; }
         }
 
+        private static bool IsDriveAccessError(Exception error) =>
+            error is UnauthorizedAccessException || error is System.IO.IOException ||
+            error is System.Runtime.InteropServices.COMException || error is ArgumentException;
+
+        private async Task<StorageFolder> ResolveLogicalDriveAsync(string root)
+        {
+            var mounted = await GetMountedFolderAsync(root);
+            return mounted ?? await StorageFolder.GetFolderFromPathAsync(root);
+        }
+
         private async Task OpenLogicalDriveAsync(string root)
         {
             int request = ++m_navigationRequestRevision;
-            var folder = await GetMountedFolderAsync(root);
-            if (request != m_navigationRequestRevision) return;
-            if (folder == null)
-            {
-                try { folder = await StorageFolder.GetFolderFromPathAsync(root); }
-                catch (Exception error) when (error is UnauthorizedAccessException ||
-                    error is System.IO.FileNotFoundException || error is System.IO.DirectoryNotFoundException ||
-                    error is System.Runtime.InteropServices.COMException)
-                {
-                    // The drive mask describes the device, not the application's access.
-                }
-            }
+            StorageFolder folder;
+            try { folder = await ResolveLogicalDriveAsync(root); }
+            catch (Exception error) when (IsDriveAccessError(error)) { folder = null; }
 
             if (request != m_navigationRequestRevision) return;
             if (folder == null)
@@ -775,26 +1156,42 @@ namespace factoryos_10x_shell.Controls
             if (request != m_navigationRequestRevision) return;
             if (folder == null)
             {
+                string locationLabel = ShellText.Get(location);
                 string pickerInstructions = location == "Removable media"
-                    ? "Choose the root of the removable drive. CoreShell will show its drive letter and label here."
-                    : "To use " + location + ", choose the folder you want CoreShell Files to access. This permission is saved for future use.";
+                    ? ShellText.Get("Choose the root of the removable drive. CoreShell will show its drive letter and label here.")
+                    : ShellText.Format("To use {0}, choose the folder you want CoreShell Files to access. This permission is saved for future use.", locationLabel);
                 var dialog = new ContentDialog
                 {
-                    Title = "Choose " + location,
+                    Title = ShellText.Format("Choose {0}", locationLabel),
                     Content = pickerInstructions,
-                    PrimaryButtonText = "Choose folder",
-                    CloseButtonText = "Cancel"
+                    PrimaryButtonText = ShellText.Get("Choose folder"),
+                    CloseButtonText = ShellText.Get("Cancel")
                 };
                 if (await dialog.ShowAsync() != ContentDialogResult.Primary ||
                     request != m_navigationRequestRevision) return;
 
-                var picker = new FolderPicker();
+                PickerLocationId start;
+                switch (location)
+                {
+                    case "Downloads": start = PickerLocationId.Downloads; break;
+                    case "Documents": start = PickerLocationId.DocumentsLibrary; break;
+                    case "Pictures": start = PickerLocationId.PicturesLibrary; break;
+                    case "Music": start = PickerLocationId.MusicLibrary; break;
+                    case "Videos": start = PickerLocationId.VideosLibrary; break;
+                    default: start = PickerLocationId.ComputerFolder; break;
+                }
+                var picker = new FolderPicker
+                {
+                    SuggestedStartLocation = start,
+                    SettingsIdentifier = "FilesMount" + start
+                };
                 picker.FileTypeFilter.Add("*");
                 folder = await picker.PickSingleFolderAsync();
                 if (folder == null || request != m_navigationRequestRevision) return;
                 StorageApplicationPermissions.FutureAccessList.AddOrReplace(MountPrefix + location, folder);
                 if (location == "Removable media") SaveRemovableMediaName(folder);
             }
+            if (StartPages.Contains(location)) m_libraryRoots[location] = folder;
             await OpenFolderAsync(folder, GetLocationDisplayName(location, folder), true);
         }
 
@@ -826,6 +1223,9 @@ namespace factoryos_10x_shell.Controls
             }
             m_currentFolder = folder;
             if (!preserveSearch) m_parentLocation = parent;
+            bool home = displayName == "Home" && folder.IsEqual(ApplicationData.Current.LocalFolder);
+            bool library = m_libraryRoots.TryGetValue(displayName ?? "", out var rootFolder) && folder.IsEqual(rootFolder);
+            string caption = home || library ? ShellText.Get(displayName) : displayName;
             m_currentDisplayName = displayName;
             if (m_activeTab != null)
             {
@@ -833,9 +1233,26 @@ namespace factoryos_10x_shell.Controls
                 m_activeTab.ParentLocation = m_parentLocation;
                 m_activeTab.DisplayName = displayName;
                 if (m_activeTab.TabItem != null)
-                    m_activeTab.TabItem.Header = displayName;
+                    m_activeTab.TabItem.Header = caption;
             }
-            PathText.Text = displayName;
+            if (home) _ = RefreshLogicalDrivesAsync();
+            HomeHeader.Visibility = home ? Visibility.Visible : Visibility.Collapsed;
+            ColumnHeaders.Visibility = home || m_viewMode != "Details" ? Visibility.Collapsed : Visibility.Visible;
+            if (home || library)
+            {
+                var item = LocationsNavigation.MenuItems.OfType<NavigationViewItem>()
+                    .FirstOrDefault(entry => entry.Tag as string == displayName);
+                if (item != null)
+                {
+                    LocationsNavigation.SelectedItem = item;
+                    if (m_activeTab != null) m_activeTab.SelectedNavigationItem = item;
+                }
+            }
+            if (targetTab?.TabItem?.IconSource is Muxc.BitmapIconSource icon)
+                icon.UriSource = FolderIcon(home || library ? displayName : "folder");
+            AddressIcon.Glyph = home ? "\uE80F" : "\uE770";
+            SearchBox.PlaceholderText = ShellText.Format("Search {0}", caption);
+            PathText.Text = caption;
             bool canGoBack = m_history.Count > 0;
             bool canGoForward = m_forwardHistory.Count > 0;
             bool canGoUp = m_parentLocation != null;
@@ -859,7 +1276,7 @@ namespace factoryos_10x_shell.Controls
                 string path = folder.Path;
                 var nativeItems = await Task.Run(() => NativeFolderListing.TryRead(path)?
                     .OrderBy(item => !item.IsDirectory)
-                    .ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase).ToList());
+                    .ThenBy(item => item.Name, StringComparer.Create(ShellText.FormattingCulture, true)).ToList());
                 if (loadRevision != m_folderLoadRevision || !ReferenceEquals(targetTab, m_activeTab)) return;
                 var loadedItems = nativeItems != null
                     ? nativeItems.Select(item => CreateNativeFileEntry(folder, item)).ToList()
@@ -884,10 +1301,15 @@ namespace factoryos_10x_shell.Controls
                 if (loadRevision != m_folderLoadRevision || !ReferenceEquals(targetTab, m_activeTab)) return;
                 if (!reportErrors)
                 {
-                    StatusText.Text = "This folder changed during the operation. Refresh or choose another folder.";
+                    StatusText.Text = ShellText.Get("This folder changed during the operation. Refresh or choose another folder.");
                     return;
                 }
-                await new ContentDialog { Title = "Folder unavailable", Content = "CoreShell no longer has access to this folder. Choose it again from the sidebar.", CloseButtonText = "OK" }.ShowAsync();
+                await new ContentDialog
+                {
+                    Title = ShellText.Get("Folder unavailable"),
+                    Content = ShellText.Get("CoreShell no longer has access to this folder. Choose it again from the sidebar."),
+                    CloseButtonText = "OK"
+                }.ShowAsync();
             }
         }
 
@@ -913,7 +1335,8 @@ namespace factoryos_10x_shell.Controls
                 Parent = parent,
                 Name = item.Name,
                 Directory = item.IsDirectory,
-                Kind = item.IsDirectory ? "Folder" : string.IsNullOrEmpty(extension) ? "File" : extension.Substring(1).ToUpperInvariant() + " file",
+                Kind = item.IsDirectory ? ShellText.Get("Folder") : string.IsNullOrEmpty(extension)
+                    ? ShellText.Get("File") : ShellText.Format("{0} file", extension.Substring(1).ToUpperInvariant()),
                 SizeText = item.IsDirectory ? string.Empty : FormatSize(item.Size),
                 DateModifiedText = FormatDate(item.DateModified),
                 FallbackIcon = GetListingIcon(item.IsDirectory, extension)
@@ -966,7 +1389,7 @@ namespace factoryos_10x_shell.Controls
             }
 
             return loadedItems.OrderBy(item => !item.IsDirectory)
-                .ThenBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+                .ThenBy(item => item.Name, StringComparer.Create(ShellText.FormattingCulture, true)).ToList();
         }
 
         private async void ItemsList_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
@@ -996,13 +1419,13 @@ namespace factoryos_10x_shell.Controls
                 if (item is StorageFolder folder)
                     await OpenFolderAsync(folder, entry.Name, true, parent: CaptureFolderLocation());
                 else if (item is StorageFile file) await OpenFileAsync(file, parent);
-                else await ShowOperationErrorAsync("This item is no longer available.");
+                else await ShowOperationErrorAsync(ShellText.Get("This item is no longer available."));
             }
             catch (Exception error)
             {
                 ShellDiagnostics.RecordException("Opening Files entry", error);
                 if (request == m_navigationRequestRevision)
-                    await ShowOperationErrorAsync("Files could not open this item.");
+                    await ShowOperationErrorAsync(ShellText.Get("Files could not open this item."));
             }
         }
 
@@ -1016,12 +1439,12 @@ namespace factoryos_10x_shell.Controls
                 if (await entry.ResolveAsync() is StorageFile executable)
                     App.ServiceProvider.GetRequiredService<IWindowManagerService>().OpenWithWine(executable);
                 else
-                    await ShowOperationErrorAsync("This executable is no longer available.");
+                    await ShowOperationErrorAsync(ShellText.Get("This executable is no longer available."));
             }
             catch (Exception error)
             {
                 ShellDiagnostics.RecordException("Opening executable with Wine", error);
-                await ShowOperationErrorAsync("Files could not open this executable with Wine.");
+                await ShowOperationErrorAsync(ShellText.Get("Files could not open this executable with Wine."));
             }
         }
 
@@ -1031,7 +1454,8 @@ namespace factoryos_10x_shell.Controls
             var desktop = await DesktopItems.GetFolderAsync();
             if (request != m_navigationRequestRevision) return;
             folder = folder ?? desktop;
-            SettingsPage.Visibility = Visibility.Collapsed;
+            m_libraryRoots[DesktopItems.FolderName] = desktop;
+            ShowFilesSettings(false);
             Restore();
             LocationsNavigation.SelectedItem = DesktopNavigationItem;
             if (m_activeTab != null) m_activeTab.SelectedNavigationItem = DesktopNavigationItem;
@@ -1047,7 +1471,7 @@ namespace factoryos_10x_shell.Controls
             if (DesktopItems.IsShortcut(file))
             {
                 if (!await DesktopItems.OpenShortcutAsync(file))
-                    await ShowOperationErrorAsync("The app for this shortcut is unavailable.");
+                    await ShowOperationErrorAsync(ShellText.Get("The app for this shortcut is unavailable"));
             }
             else if (AppPackageService.IsPackage(file))
                 await Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () => AppInstallerWindow.RequestOpen(file));
@@ -1065,7 +1489,7 @@ namespace factoryos_10x_shell.Controls
                 await OpenArchivePreviewAsync(file);
             else if (!await Launcher.LaunchFileAsync(file))
             {
-                await ShowOperationErrorAsync("No app could open this file.");
+                await ShowOperationErrorAsync(ShellText.Get("No app could open this file."));
                 return;
             }
             if (!DesktopItems.IsShortcut(file))
@@ -1106,8 +1530,9 @@ namespace factoryos_10x_shell.Controls
 
         private void ItemsList_ContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs e)
         {
+            uint size = m_viewMode == "Extra" || m_viewMode == "Large" ? 128u : 64u;
             if (e.InRecycleQueue || !(e.Item is FileEntry entry) || entry.IsDirectory ||
-                entry.ThumbnailRequested || IsPackageExtension(entry.Extension) ||
+                entry.ThumbnailRequested >= size || IsPackageExtension(entry.Extension) ||
                 string.Equals(entry.Extension, ".exe", StringComparison.OrdinalIgnoreCase)) return;
 
             if (e.Phase == 0)
@@ -1116,36 +1541,36 @@ namespace factoryos_10x_shell.Controls
                 return;
             }
 
-            entry.ThumbnailRequested = true;
-            _ = LoadItemThumbnailAsync(entry, e.ItemContainer);
+            entry.ThumbnailRequested = size;
+            _ = LoadItemThumbnailAsync(entry, e.ItemContainer, size);
         }
 
-        private async Task LoadItemThumbnailAsync(FileEntry entry, SelectorItem container)
+        private async Task LoadItemThumbnailAsync(FileEntry entry, SelectorItem container, uint size)
         {
             await m_thumbnailSlots.WaitAsync();
             try
             {
                 if (!ReferenceEquals(ItemsList.ItemFromContainer(container), entry))
                 {
-                    entry.ThumbnailRequested = false;
+                    if (entry.ThumbnailRequested == size) entry.ThumbnailRequested = 0;
                     return;
                 }
                 if (!(await entry.ResolveAsync() is StorageFile file)) return;
                 if (!ReferenceEquals(ItemsList.ItemFromContainer(container), entry))
                 {
-                    entry.ThumbnailRequested = false;
+                    if (entry.ThumbnailRequested == size) entry.ThumbnailRequested = 0;
                     return;
                 }
                 using (StorageItemThumbnail thumbnail = await file.GetThumbnailAsync(
                     ThumbnailMode.SingleItem,
-                    64,
+                    size,
                     ThumbnailOptions.UseCurrentScale | ThumbnailOptions.ResizeThumbnail))
                 {
                     if (thumbnail == null) return;
 
                     var image = new BitmapImage();
                     await image.SetSourceAsync(thumbnail);
-                    entry.Thumbnail = image;
+                    if (entry.ThumbnailRequested == size) entry.Thumbnail = image;
                 }
             }
             catch
@@ -1175,13 +1600,20 @@ namespace factoryos_10x_shell.Controls
         private void ApplyFilter()
         {
             string query = SearchBox?.Text?.Trim() ?? string.Empty;
+            if (HomeHeader.Visibility == Visibility.Visible)
+                foreach (Button tile in QuickFolders.Children)
+                    tile.Visibility = ShellText.ContainsText(ShellText.Get((string)tile.Tag), query) ||
+                        ((string)tile.Tag).IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0
+                        ? Visibility.Visible : Visibility.Collapsed;
             PublishItems(query.Length == 0 ? m_allItems : m_allItems.Where(item =>
-                item.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0).ToList());
+                item.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                ShellText.ContainsText(item.Name, query)).ToList());
         }
 
         private void PublishItems(IReadOnlyList<FileEntry> items)
         {
-            if (ReferenceEquals(m_items, items)) return;
+            EndSelectionBox();
+            if (ReferenceEquals(m_items, items)) { UpdateStatus(); return; }
             // Replacing ItemsSource removes the focused row. Move focus to a
             // stable command before XAML picks a new target in the toolbar.
             var focused = FocusManager.GetFocusedElement() as DependencyObject;
@@ -1193,16 +1625,21 @@ namespace factoryos_10x_shell.Controls
             UpdateStatus();
         }
 
-        private void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e) => UpdateStatus();
+        private void ItemsList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!m_boxUpdating) UpdateStatus();
+        }
 
         private void UpdateStatus()
         {
             if (StatusText == null) return;
             int selected = ItemsList?.SelectedItems?.Count ?? 0;
             UpdateToolbar(selected);
-            StatusText.Text = selected > 0
-                ? selected + (selected == 1 ? " item selected" : " items selected")
-                : m_items.Count + (m_items.Count == 1 ? " item" : " items");
+            int count = m_items.Count;
+            if (HomeHeader?.Visibility == Visibility.Visible)
+                count += QuickFolders.Children.Count(tile => tile.Visibility == Visibility.Visible);
+            StatusText.Text = ShellText.Format("Items: {0}", count) +
+                (selected > 0 ? "   |   " + ShellText.Format("Selected: {0}", selected) : "");
         }
 
         private void UpdateToolbar(int selected)
@@ -1217,7 +1654,7 @@ namespace factoryos_10x_shell.Controls
         }
 
         private static string FormatDate(DateTimeOffset value) =>
-            value == default(DateTimeOffset) ? string.Empty : value.ToString("g");
+            value == default(DateTimeOffset) ? string.Empty : value.ToString("g", ShellText.FormattingCulture);
 
         private static string FormatSize(ulong bytes)
         {
@@ -1228,7 +1665,8 @@ namespace factoryos_10x_shell.Controls
                 value /= 1024;
                 unit++;
             }
-            return unit == 0 ? bytes + " B" : value.ToString(value >= 10 ? "0" : "0.0") + " " + FileSizeUnits[unit];
+            return unit == 0 ? bytes.ToString(ShellText.FormattingCulture) + " B"
+                : value.ToString(value >= 10 ? "0" : "0.0", ShellText.FormattingCulture) + " " + FileSizeUnits[unit];
         }
 
         internal static string GetFileIconPath(StorageFile file) => GetExtensionIconPath(file?.FileType);
@@ -1268,11 +1706,11 @@ namespace factoryos_10x_shell.Controls
         {
             var destination = m_currentFolder;
             if (destination == null) return;
-            var nameBox = new TextBox { PlaceholderText = "Folder name" };
+            var nameBox = new TextBox { PlaceholderText = ShellText.Get("Folder name") };
             var dialog = new ContentDialog
             {
-                Title = "New folder", Content = nameBox,
-                PrimaryButtonText = "Create", CloseButtonText = "Cancel"
+                Title = ShellText.Get("New folder"), Content = nameBox,
+                PrimaryButtonText = ShellText.Get("Create"), CloseButtonText = ShellText.Get("Cancel")
             };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(nameBox.Text)) return;
             try
@@ -1280,7 +1718,7 @@ namespace factoryos_10x_shell.Controls
                 await destination.CreateFolderAsync(nameBox.Text.Trim(), CreationCollisionOption.GenerateUniqueName);
                 await RefreshFolderIfCurrentAsync(destination);
             }
-            catch (Exception) { await ShowOperationErrorAsync("CoreShell could not create that folder."); }
+            catch (Exception) { await ShowOperationErrorAsync(ShellText.Get("CoreShell could not create that folder.")); }
         }
 
         private void Copy_Click(object sender, RoutedEventArgs e) => SetClipboard(sender, false);
@@ -1333,12 +1771,15 @@ namespace factoryos_10x_shell.Controls
             m_deletePromptOpen = true;
             try
             {
-                string action = option == StorageDeleteOption.PermanentDelete ? "Permanently delete" : "Delete";
-                string target = entries.Count == 1 ? entries[0].Name : "these " + entries.Count + " items";
+                bool permanent = option == StorageDeleteOption.PermanentDelete;
+                string action = permanent ? ShellText.Get("Permanently delete") : ShellText.Get("Delete");
+                string prompt = entries.Count != 1 ? ShellText.Format("Selected: {0}", entries.Count)
+                    : permanent ? ShellText.Format("Permanently delete {0}?", entries[0].Name)
+                    : ShellText.Format("Delete {0}?", entries[0].Name);
                 var dialog = new ContentDialog
                 {
-                    Title = action, Content = action + " " + target + "?",
-                    PrimaryButtonText = "Delete", CloseButtonText = "Cancel"
+                    Title = action, Content = prompt,
+                    PrimaryButtonText = action, CloseButtonText = ShellText.Get("Cancel")
                 };
                 if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
                 var items = await ResolveOperationItemsAsync(entries);
@@ -1371,18 +1812,18 @@ namespace factoryos_10x_shell.Controls
             var nameBox = new TextBox { Text = entry.Name };
             var dialog = new ContentDialog
             {
-                Title = "Rename", Content = nameBox,
-                PrimaryButtonText = "Rename", CloseButtonText = "Cancel"
+                Title = ShellText.Get("Rename"), Content = nameBox,
+                PrimaryButtonText = ShellText.Get("Rename"), CloseButtonText = ShellText.Get("Cancel")
             };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary || string.IsNullOrWhiteSpace(nameBox.Text)) return;
             try
             {
                 var item = await entry.ResolveAsync();
-                if (item == null) { await ShowOperationErrorAsync("This item is no longer available."); return; }
+                if (item == null) { await ShowOperationErrorAsync(ShellText.Get("This item is no longer available.")); return; }
                 await item.RenameAsync(nameBox.Text.Trim(), NameCollisionOption.FailIfExists);
                 await RefreshFolderIfCurrentAsync(entry.Parent);
             }
-            catch (Exception) { await ShowOperationErrorAsync("CoreShell could not rename this item."); }
+            catch (Exception) { await ShowOperationErrorAsync(ShellText.Get("CoreShell could not rename this item.")); }
         }
 
         private async void ArchiveExtractHere_Click(object sender, RoutedEventArgs e)
@@ -1440,7 +1881,7 @@ namespace factoryos_10x_shell.Controls
                     var content = new StackPanel { Spacing = 8 };
                     content.Children.Add(new TextBlock
                     {
-                        Text = entries.Count + (entries.Count == 1 ? " item" : " items"),
+                        Text = ShellText.Format("Items: {0}", entries.Count),
                         Opacity = 0.7
                     });
                     content.Children.Add(list);
@@ -1448,8 +1889,8 @@ namespace factoryos_10x_shell.Controls
                     {
                         Title = archive.Name,
                         Content = content,
-                        PrimaryButtonText = "Extract all...",
-                        CloseButtonText = "Close",
+                        PrimaryButtonText = ShellText.Get("Extract all..."),
+                        CloseButtonText = ShellText.Get("Close"),
                         DefaultButton = ContentDialogButton.Close
                     }.ShowAsync();
                     if (result == ContentDialogResult.Primary)
@@ -1468,7 +1909,7 @@ namespace factoryos_10x_shell.Controls
                 }
                 catch (Exception error)
                 {
-                    await ShowOperationErrorAsync("The archive could not be opened. " + error.Message);
+                    await ShowOperationErrorAsync(ShellText.Get("The archive could not be opened.") + " " + error.Message);
                     return;
                 }
             }
@@ -1520,7 +1961,7 @@ namespace factoryos_10x_shell.Controls
         {
             var items = await StorageItemsAsync(entries);
             if (items.Count == entries.Count) return items;
-            await ShowOperationErrorAsync("Some selected items are no longer available. Refresh the folder and try again.");
+            await ShowOperationErrorAsync(ShellText.Get("Some selected items are no longer available. Refresh the folder and try again."));
             return null;
         }
 
@@ -1537,21 +1978,21 @@ namespace factoryos_10x_shell.Controls
 
         private static async Task<string> RequestArchivePasswordAsync(string archiveName)
         {
-            var password = new PasswordBox { PlaceholderText = "Password", MinWidth = 320 };
+            var password = new PasswordBox { PlaceholderText = ShellText.Get("Password"), MinWidth = 320 };
             var dialog = new ContentDialog
             {
-                Title = "Password required",
+                Title = ShellText.Get("Password required"),
                 Content = new StackPanel
                 {
                     Spacing = 10,
                     Children =
                     {
-                        new TextBlock { Text = archiveName + " is encrypted. Enter its password.", TextWrapping = TextWrapping.Wrap },
+                        new TextBlock { Text = ShellText.Format("{0} is encrypted. Enter its password.", archiveName), TextWrapping = TextWrapping.Wrap },
                         password
                     }
                 },
-                PrimaryButtonText = "Continue",
-                CloseButtonText = "Cancel",
+                PrimaryButtonText = ShellText.Get("Continue"),
+                CloseButtonText = ShellText.Get("Cancel"),
                 DefaultButton = ContentDialogButton.Primary
             };
             return await dialog.ShowAsync() == ContentDialogResult.Primary ? password.Password : null;
@@ -1580,7 +2021,7 @@ namespace factoryos_10x_shell.Controls
         {
             object savedName;
             if (ApplicationData.Current.LocalSettings.Values.TryGetValue(RemovableMediaNameKey, out savedName))
-                RemovableMediaItem.Content = savedName as string ?? "Removable media";
+                RemovableMediaItem.Content = savedName as string ?? ShellText.Get("Removable media");
         }
 
         private void SaveRemovableMediaName(StorageFolder folder)
@@ -1601,7 +2042,7 @@ namespace factoryos_10x_shell.Controls
 
         private async Task ShowOperationErrorAsync(string message)
         {
-            await new ContentDialog { Title = "Files", Content = message, CloseButtonText = "OK" }.ShowAsync();
+            await new ContentDialog { Title = ShellText.Get("Files"), Content = message, CloseButtonText = "OK" }.ShowAsync();
         }
 
         private sealed class FolderLocation
@@ -1613,6 +2054,7 @@ namespace factoryos_10x_shell.Controls
 
         private sealed class FileTabState
         {
+            public bool NewTab = true;
             public StorageFolder CurrentFolder { get; set; }
             public FolderLocation ParentLocation { get; set; }
             public string DisplayName { get; set; } = "Home";
@@ -1650,7 +2092,7 @@ namespace factoryos_10x_shell.Controls
                 }
             }
             public Visibility ArchiveVisibility => IsArchive ? Visibility.Visible : Visibility.Collapsed;
-            public bool ThumbnailRequested { get; set; }
+            public uint ThumbnailRequested { get; set; }
 
             public async Task<IStorageItem> ResolveAsync()
             {

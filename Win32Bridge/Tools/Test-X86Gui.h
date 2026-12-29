@@ -123,6 +123,7 @@ static bool CheckGui()
     c->mem.base = static_cast<BYTE*>(VirtualAllocFromApp(nullptr, size_t(Teb) + 4096, MEM_RESERVE, PAGE_NOACCESS));
     if (!c->mem.base || !session.Commit(0x1000, 0x6000) || !session.Commit(Teb, 4096)) return false;
     c->bridge = &session;
+    c->regs.fs_base = Teb;
     c->image_va = 0x1000;
     c->image_size = 0x1000;
     const WORD block[] = {0,3,L'A',0xe9,L'C'};
@@ -162,7 +163,6 @@ static bool CheckGui()
         if (x86_trap_dispatch(c) != 1 || c->regs.esp != 0x6ff0 || c->regs.eip != 0x3333) return MAXDWORD;
         return c->regs.eax;
     };
-    c->regs.fs_base = Teb;
     x86_mem_write32(c, Teb, MAXDWORD);
     session.heap.InitializeRange(0x10000, 0x20000);
     const DWORD blocks[] = {1, 100, 101, 16};

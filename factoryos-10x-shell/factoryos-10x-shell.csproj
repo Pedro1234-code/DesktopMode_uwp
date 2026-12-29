@@ -7,6 +7,8 @@
     <Platform Condition=" '$(Platform)' == '' ">x86</Platform>
     <ProjectGuid>{EB1B9CA9-6784-4E8B-862A-486E2B2E4F08}</ProjectGuid>
     <OutputType>AppContainerExe</OutputType>
+    <!-- RT_GROUP_CURSOR 102, transparent monochrome cursor with hotspot at (0,0). -->
+    <Win32Resource>$(MSBuildProjectDirectory)\Assets\Cursor\TransparentPointer.res</Win32Resource>
     <AppDesignerFolder>Properties</AppDesignerFolder>
     <RootNamespace>factoryos_10x_shell</RootNamespace>
     <AssemblyName>DesktopMode</AssemblyName>
@@ -171,6 +173,7 @@
     </Compile>
     <Compile Include="Controls\StrawfoxAppView.cs" />
     <Compile Include="Services\WebApps\WebAppDiagnostics.cs" />
+    <Compile Include="Controls\WebViewStartup.cs" />
     <Compile Include="Controls\WebAppWindow.xaml.cs">
       <DependentUpon>WebAppWindow.xaml</DependentUpon>
     </Compile>
@@ -247,7 +250,13 @@
       <DependentUpon>OobePage.xaml</DependentUpon>
     </Compile>
     <Content Include="Oobe\**\*" />
+    <Compile Include="Localization\ShellText.cs" />
+    <EmbeddedResource Include="Localization\*.tsv">
+      <LogicalName>DesktopMode.Text.%(Filename).tsv</LogicalName>
+      <WithCulture>false</WithCulture>
+    </EmbeddedResource>
     <Content Include="Assets\FirstLogonAnim.html" />
+    <Content Include="Assets\OobeIntroXbox.mp4" />
     <Compile Include="MainPage.xaml.cs">
       <DependentUpon>MainPage.xaml</DependentUpon>
     </Compile>
@@ -259,6 +268,7 @@
     <Compile Include="Services\Hardware\BatteryService.cs" />
     <Compile Include="Services\Hardware\NetworkService.cs" />
     <Compile Include="Services\Helpers\AppHelper.cs" />
+    <Compile Include="Services\Helpers\InstalledAppIcon.cs" />
     <Compile Include="Services\Managers\PinManagerService.cs" />
     <Compile Include="Services\Managers\StartManagerService.cs" />
     <Compile Include="Services\Navigation\DesktopNavigator.cs" />

@@ -536,6 +536,21 @@ namespace
         return GuestNlsResult(::GetNLSVersionEx(function, GuestNlsLocaleName(name), version));
     }
 
+    int WINAPI BridgeGetDurationFormatEx(LPCWSTR name, DWORD flags, const SYSTEMTIME* duration,
+        ULONGLONG ticks, LPCWSTR format, LPWSTR output, int count)
+    {
+        return GuestNlsResult(::GetDurationFormatEx(GuestNlsLocaleName(name), flags,
+            duration, ticks, format, output, count));
+    }
+
+    int WINAPI BridgeGetDurationFormat(LCID locale, DWORD flags, const SYSTEMTIME* duration,
+        ULONGLONG ticks, LPCWSTR format, LPWSTR output, int count)
+    {
+        wchar_t name[LOCALE_NAME_MAX_LENGTH]{};
+        if (!ReadGuestLocaleName(locale, name)) return 0;
+        return GuestNlsResult(::GetDurationFormatEx(name, flags, duration, ticks, format, output, count));
+    }
+
     int WINAPI BridgeGetNumberFormatEx(LPCWSTR name, DWORD flags, LPCWSTR value,
         const NUMBERFMTW* format, LPWSTR output, int count)
     {
@@ -736,11 +751,111 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeGetVersionExW(LPOSVERSIONINFOW informatio
     information->dwMinorVersion = 0;
     information->dwBuildNumber = 19045;
     information->dwPlatformId = VER_PLATFORM_WIN32_NT;
+    if (size == sizeof(OSVERSIONINFOEXW))
+        reinterpret_cast<OSVERSIONINFOEXW*>(information)->wProductType = VER_NT_WORKSTATION;
     return TRUE;
 }
 
 namespace
 {
+    constexpr LONG GuestVersionInvalid = static_cast<LONG>(0xc000000d);
+    constexpr LONG GuestVersionMismatch = static_cast<LONG>(0xc0000059);
+
+    LONG NTAPI GuestRtlGetVersion(OSVERSIONINFOW* info)
+    {
+        if (!info || (info->dwOSVersionInfoSize != sizeof(OSVERSIONINFOW) &&
+            info->dwOSVersionInfoSize != sizeof(OSVERSIONINFOEXW))) return GuestVersionInvalid;
+        return BridgeGetVersionExW(info) ? 0 : GuestVersionInvalid;
+    }
+
+    void NTAPI GuestRtlGetNtVersionNumbers(DWORD* major, DWORD* minor, DWORD* build)
+    {
+        OSVERSIONINFOW info{};
+        info.dwOSVersionInfoSize = sizeof(info);
+        GuestRtlGetVersion(&info);
+        if (major) *major = info.dwMajorVersion;
+        if (minor) *minor = info.dwMinorVersion;
+        if (build) *build = info.dwBuildNumber | 0xf0000000u;
+    }
+
+    ULONGLONG WINAPI GuestVerSetConditionMask(ULONGLONG mask, DWORD type, BYTE condition)
+    {
+        if (!type) return 0;
+        unsigned shift = 0;
+        while (type >>= 1) shift += 3;
+        return mask | (1ULL << 63) | (ULONGLONG(condition & 7) << (shift & 63));
+    }
+
+    // Compare the virtual OS, independent of the UWP host's build and manifest.
+    // Field grouping follows the ReactOS sdk/lib/rtl/version.c reference.
+    template<class Info>
+    LONG CheckGuestVersion(const Info* requested, DWORD types, ULONGLONG mask)
+    {
+        if (!requested || !types || !mask || (types & ~0xffu)) return GuestVersionInvalid;
+        OSVERSIONINFOEXW actual{};
+        actual.dwOSVersionInfoSize = sizeof(actual);
+        GuestRtlGetVersion(reinterpret_cast<OSVERSIONINFOW*>(&actual));
+        const auto condition = [mask](DWORD field) {
+            return static_cast<unsigned>((mask >> (3 * field)) & 7);
+        };
+        const auto compare = [](unsigned op, DWORD a, DWORD b) {
+            switch (op)
+            {
+            case VER_EQUAL: return a == b;
+            case VER_GREATER: return a > b;
+            case VER_GREATER_EQUAL: return a >= b;
+            case VER_LESS: return a < b;
+            case VER_LESS_EQUAL: return a <= b;
+            default: return false;
+            }
+        };
+        if (types & VER_SUITENAME)
+        {
+            const unsigned op = condition(6);
+            if (op != VER_AND && op != VER_OR) return GuestVersionInvalid;
+            const WORD wanted = requested->wSuiteMask;
+            const WORD common = actual.wSuiteMask & wanted;
+            if (op == VER_AND ? common != wanted : wanted && !common) return GuestVersionMismatch;
+        }
+        if ((types & VER_PRODUCT_TYPE) && !compare(condition(7), actual.wProductType, requested->wProductType))
+            return GuestVersionMismatch;
+        if ((types & VER_PLATFORMID) && !compare(condition(3), actual.dwPlatformId, requested->dwPlatformId))
+            return GuestVersionMismatch;
+        if ((types & VER_BUILDNUMBER) && !compare(condition(2), actual.dwBuildNumber, requested->dwBuildNumber))
+            return GuestVersionMismatch;
+
+        struct Part { unsigned field; DWORD current, target; };
+        const Part parts[] = {
+            {1, actual.dwMajorVersion, requested->dwMajorVersion},
+            {0, actual.dwMinorVersion, requested->dwMinorVersion},
+            {5, actual.wServicePackMajor, requested->wServicePackMajor},
+            {4, actual.wServicePackMinor, requested->wServicePackMinor}
+        };
+        unsigned op = VER_EQUAL;
+        for (const auto& part : parts)
+        {
+            if (!(types & (1u << part.field))) continue;
+            if (op == VER_EQUAL) op = condition(part.field);
+            if (part.current != part.target)
+                return compare(op, part.current, part.target) ? 0 : GuestVersionMismatch;
+        }
+        return compare(op, 0, 0) ? 0 : GuestVersionMismatch;
+    }
+
+    LONG NTAPI GuestRtlVerifyVersionInfo(OSVERSIONINFOEXW* info, DWORD types, ULONGLONG mask)
+    {
+        return CheckGuestVersion(info, types, mask);
+    }
+
+    template<class Info>
+    BOOL WINAPI BridgeVerifyVersionInfo(Info* info, DWORD types, ULONGLONG mask)
+    {
+        const LONG status = CheckGuestVersion(info, types, mask);
+        if (!status) return TRUE;
+        SetGuestLastError(status == GuestVersionMismatch ? ERROR_OLD_WIN_VERSION : ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+
     BOOL WINAPI BridgeGetVersionExA(LPOSVERSIONINFOA information)
     {
         if (!information || (information->dwOSVersionInfoSize != sizeof(OSVERSIONINFOA) &&

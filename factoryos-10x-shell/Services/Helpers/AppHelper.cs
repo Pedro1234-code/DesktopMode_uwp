@@ -110,7 +110,7 @@ namespace factoryos_10x_shell.Services.Helpers
 
             // Start renders these at 48x48. Asking every package for 176x176
             // multiplied I/O and decode work for no visible benefit.
-            _logoSize = new Size(48, 48);
+            _logoSize = new Size(InstalledAppIcon.Size, InstalledAppIcon.Size);
             _iconCache = new List<StartIconModel>();
             m_startMenuLogPath = Path.Combine(ApplicationData.Current.LocalFolder.Path, "StartMenu-app-refresh.log");
             if (IsLivePackageTrackingEnabled)
@@ -375,17 +375,8 @@ namespace factoryos_10x_shell.Services.Helpers
         public async Task<StartIconModel> CreateStartIconModelFromEntryAsync(AppListEntry entry, Package logoPackage = null)
         {
             var displayInfo = entry.DisplayInfo;
-            // The Start Menu historically uses the package logo. It can differ from
-            // DisplayInfo.GetLogo for packages with multiple app entries, so taskbar
-            // restoration must use this same source as well.
-            var logoRef = logoPackage != null
-                ? logoPackage.GetLogoAsRandomAccessStreamReference(_logoSize)
-                : displayInfo.GetLogo(_logoSize);
-            var stream = await logoRef.OpenReadAsync();
-
-            var bitmap = new BitmapImage();
-            bitmap.DecodePixelWidth = 48;
-            await bitmap.SetSourceAsync(stream);
+            var bytes = await ReadLogoBytesAsync(displayInfo, logoPackage);
+            var bitmap = bytes == null ? null : await InstalledAppIcon.DecodeAsync(bytes);
 
             string appUserModelId = entry.AppUserModelId;
             string aumid = null;
@@ -415,6 +406,7 @@ namespace factoryos_10x_shell.Services.Helpers
                 AppId = appUserModelId,
                 Aumid = aumid,
                 IconName = displayInfo.DisplayName,
+                IconBytes = bytes,
                 IconSource = bitmap,
                 AppUri = GetKnownAppUri(appUserModelId),
                 Data = entry
@@ -620,7 +612,7 @@ namespace factoryos_10x_shell.Services.Helpers
                                 Entry = entry,
                                 AppUserModelId = entry.AppUserModelId,
                                 DisplayName = displayInfo.DisplayName,
-                                IconBytes = await ReadLogoBytesAsync(displayInfo).ConfigureAwait(false),
+                                IconBytes = await ReadLogoBytesAsync(displayInfo, package).ConfigureAwait(false),
                                 AppUri = await GetPackageProtocolUriAsync(
                                     package, entry.AppUserModelId).ConfigureAwait(false)
                             });
@@ -632,6 +624,7 @@ namespace factoryos_10x_shell.Services.Helpers
                                 discoveredPackage.Apps.Add(new DiscoveredApp {
                                     Entry = entry, AppUserModelId = entry.AppUserModelId,
                                     DisplayName = package.Id.Name,
+                                    IconBytes = await ReadLogoBytesAsync(null, package).ConfigureAwait(false),
                                     AppUri = await GetPackageProtocolUriAsync(package, entry.AppUserModelId)
                                 });
                             }
@@ -689,6 +682,7 @@ namespace factoryos_10x_shell.Services.Helpers
                     }
                     string aumid = package.Id.FamilyName + "!" + id;
                     result.Apps.Add(new DiscoveredApp { AppUserModelId = aumid, DisplayName = name,
+                        IconBytes = await ReadLogoBytesAsync(null, package),
                         AppUri = await GetPackageProtocolUriAsync(package, aumid) });
                 }
                 LogStartMenuRefresh($"Manifest fallback: {GetPackageLogName(package)}; apps={result.Apps.Count}.");
@@ -700,25 +694,29 @@ namespace factoryos_10x_shell.Services.Helpers
             return result;
         }
 
-        private async Task<byte[]> ReadLogoBytesAsync(AppDisplayInfo displayInfo)
+        private async Task<byte[]> ReadLogoBytesAsync(AppDisplayInfo displayInfo, Package package)
         {
             try
             {
-                var logoReference = displayInfo.GetLogo(_logoSize);
+                var logoReference = displayInfo != null ? displayInfo.GetLogo(_logoSize)
+                    : package?.GetLogoAsRandomAccessStreamReference(_logoSize);
+                if (logoReference == null) return displayInfo != null && package != null
+                    ? await ReadLogoBytesAsync(null, package).ConfigureAwait(false) : null;
                 using (var randomAccessStream = await logoReference.OpenReadAsync())
                 using (Stream source = randomAccessStream.AsStreamForRead())
                 using (var destination = new MemoryStream())
                 {
                     await source.CopyToAsync(destination).ConfigureAwait(false);
-                    return destination.ToArray();
+                    if (destination.Length > 0) return destination.ToArray();
                 }
             }
             catch (Exception ex)
             {
                 // A missing optional logo must not remove the application from Start.
                 LogStartMenuRefresh($"App logo read failed: {ex.GetType().Name}: {ex.Message}");
-                return null;
             }
+            return displayInfo != null && package != null
+                ? await ReadLogoBytesAsync(null, package).ConfigureAwait(false) : null;
         }
 
         private static string NormalizeAumid(string appUserModelId)
@@ -769,9 +767,7 @@ namespace factoryos_10x_shell.Services.Helpers
                     await Task.Delay(32, cancellationToken);
                     try
                     {
-                        var bitmap = new BitmapImage { DecodePixelWidth = 48 };
-                        using (var source = new MemoryStream(model.IconBytes).AsRandomAccessStream())
-                            await bitmap.SetSourceAsync(source);
+                        var bitmap = await InstalledAppIcon.DecodeAsync(model.IconBytes);
                         cancellationToken.ThrowIfCancellationRequested();
                         model.IconSource = bitmap;
                     }
@@ -1006,7 +1002,7 @@ namespace factoryos_10x_shell.Services.Helpers
                 var manager = factoryos_10x_shell.Services.Win32.Win32WindowManagerService.Instance;
                 if (!manager.IsAppSupportEnabled)
                 {
-                    await new Windows.UI.Popups.MessageDialog("Enable Windows app support in Settings to open the guest terminal.", "Terminal").ShowAsync();
+                    await new Windows.UI.Popups.MessageDialog(ShellText.Get("Enable Windows app support in Settings to open the guest terminal."), ShellText.Get("Terminal")).ShowAsync();
                     return false;
                 }
                 try
@@ -1018,14 +1014,14 @@ namespace factoryos_10x_shell.Services.Helpers
                     var icon = model.IconSource ?? new BitmapImage(new Uri("ms-appx:///Assets/Terminal/terminal.png"));
                     var window = manager.Open(executable, system32, icon, @"C:\Windows\System32\cmd.exe", string.Empty, @"C:\");
                     if (window == null) return false;
-                    window.DisplayNameOverride = "Terminal";
+                    window.DisplayNameOverride = ShellText.Get("Terminal");
                     window.KeepLaunchIcon = true;
                     return true;
                 }
                 catch (Exception error)
                 {
                     ShellDiagnostics.WriteDebug("Terminal launch: " + error);
-                    await new Windows.UI.Popups.MessageDialog("Could not open the guest CMD: " + error.Message, "Terminal").ShowAsync();
+                    await new Windows.UI.Popups.MessageDialog(ShellText.Get("Could not open the guest CMD.") + " " + error.Message, ShellText.Get("Terminal")).ShowAsync();
                     return false;
                 }
             }

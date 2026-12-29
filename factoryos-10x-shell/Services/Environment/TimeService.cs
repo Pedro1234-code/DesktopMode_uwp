@@ -14,9 +14,9 @@ namespace factoryos_10x_shell.Services.Environment
 
         public TimeService()
         {
-            ClockFormat = "h:mm";
-            DateFormat = "M/d/yyyy";
-            lastClockText = DateTime.Now.ToString(ClockFormat);
+            ClockFormat = "t";
+            DateFormat = "d";
+            lastClockText = FormatTime(DateTime.Now);
 
             // The clock only displays minutes. The previous 10 ms interval
             // woke a ThreadPool worker 100 times per second for the lifetime
@@ -32,9 +32,11 @@ namespace factoryos_10x_shell.Services.Environment
             updateCheck.Start();
         }
 
+        public string FormatTime(DateTime time) => time.ToString(ClockFormat, ShellText.FormattingCulture);
+
         private void UpdateCheck_Elapsed(object sender, ElapsedEventArgs e)
         {
-            string clockText = DateTime.Now.ToString(ClockFormat);
+            string clockText = FormatTime(DateTime.Now);
             if (string.Equals(lastClockText, clockText, StringComparison.Ordinal)) return;
             lastClockText = clockText;
             UpdateClockBinding?.Invoke(this, EventArgs.Empty);

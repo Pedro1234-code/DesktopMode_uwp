@@ -9,6 +9,7 @@ using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Input;
 using Windows.UI.Xaml.Navigation;
+using Windows.UI.Xaml.Media;
 
 namespace factoryos_10x_shell
 {
@@ -22,15 +23,47 @@ namespace factoryos_10x_shell
         public LoginPage()
         {
             InitializeComponent();
+            Language = ShellText.LanguageTag;
+            AccountTypeLabel.Text = "Desktop Mode \u00b7 " + ShellText.Get("Local account");
+            if (ShellText.RightToLeft)
+                FlowDirection = Windows.UI.Xaml.FlowDirection.RightToLeft;
             clock.Tick += (sender, args) => UpdateClock();
         }
 
         protected override void OnNavigatedTo(NavigationEventArgs e)
         {
             arguments = e.Parameter;
+            // Start opens an overlay inside the already scaled desktop. Startup uses the root frame.
+            bool scaleHere = !(arguments is Action) && string.Equals(
+                Windows.System.Profile.AnalyticsInfo.VersionInfo.DeviceFamily,
+                "Windows.Xbox", StringComparison.OrdinalIgnoreCase);
+            SizeChanged -= ResizeLoginSurface;
+            if (scaleHere)
+            {
+                const double scale = MainPage.XboxDesktopScale;
+                LoginSurface.HorizontalAlignment = HorizontalAlignment.Left;
+                LoginSurface.VerticalAlignment = VerticalAlignment.Top;
+                LoginSurface.RenderTransform = new ScaleTransform { ScaleX = scale, ScaleY = scale };
+                SizeChanged += ResizeLoginSurface;
+                ResizeLoginSurface(this, null);
+            }
+            else
+            {
+                LoginSurface.ClearValue(RenderTransformProperty);
+                LoginSurface.Width = LoginSurface.Height = double.NaN;
+                LoginSurface.HorizontalAlignment = HorizontalAlignment.Stretch;
+                LoginSurface.VerticalAlignment = VerticalAlignment.Stretch;
+            }
             DisplayName.Text = LocalProfile.Current?["Name"] as string ?? "Desktop Mode";
             Avatar.Fill = LocalProfile.Photo();
             AvatarGlyph.Visibility = Avatar.Fill == null ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void ResizeLoginSurface(object sender, SizeChangedEventArgs e)
+        {
+            if (ActualWidth <= 0 || ActualHeight <= 0) return;
+            LoginSurface.Width = Math.Ceiling(ActualWidth / MainPage.XboxDesktopScale);
+            LoginSurface.Height = Math.Ceiling(ActualHeight / MainPage.XboxDesktopScale);
         }
 
         private void PageLoaded(object sender, RoutedEventArgs e)
@@ -49,11 +82,15 @@ namespace factoryos_10x_shell
             Secret.Password = "";
         }
 
+        private static readonly Windows.Globalization.DateTimeFormatting.DateTimeFormatter LockDateFormatter =
+            new Windows.Globalization.DateTimeFormatting.DateTimeFormatter(
+                "dayofweek.full month.full day", new[] { ShellText.LanguageTag });
+
         private void UpdateClock()
         {
             var now = DateTime.Now;
-            Time.Text = now.ToString("t");
-            Date.Text = now.ToString("dddd, MMMM d");
+            Time.Text = now.ToString("t", ShellText.FormattingCulture);
+            Date.Text = LockDateFormatter.Format(now);
             clock.Stop();
             clock.Interval = TimeSpan.FromSeconds(60 - now.Second);
             clock.Start();
@@ -146,7 +183,7 @@ namespace factoryos_10x_shell
                 }
             }
             catch (Exception ex) { ShellDiagnostics.WriteDebug("Login network " + ex.HResult); }
-            if (NetworkStatus != null) NetworkStatus.Text = status;
+            if (NetworkStatus != null) NetworkStatus.Text = ShellText.Get(status);
         }
 
         private void NetworkOpening(object sender, object e) => UpdateNetwork();
@@ -175,7 +212,7 @@ namespace factoryos_10x_shell
                 if (await Launcher.LaunchUriAsync(new Uri("powerdialogcomponent:"))) return;
             }
             catch (Exception ex) { ShellDiagnostics.WriteDebug("Login power " + ex.HResult); }
-            Status.Text = "Power options are unavailable.";
+            Status.Text = ShellText.Get("Power options are unavailable.");
         }
 
         private void RevealComplete(object sender, object e)
@@ -208,7 +245,7 @@ namespace factoryos_10x_shell
             string password = Secret.Password;
             if (!passwordDisabled && password.Length == 0)
             {
-                Status.Text = "Enter your password.";
+                Status.Text = ShellText.Get("Enter your password.");
                 Secret.Focus(FocusState.Programmatic);
                 return;
             }
@@ -218,14 +255,14 @@ namespace factoryos_10x_shell
             Credentials.Visibility = Visibility.Collapsed;
             Progress.Visibility = Visibility.Visible;
             Progress.IsActive = true;
-            Status.Text = "Signing in…";
+            Status.Text = ShellText.Get("Signing in…");
             try
             {
                 bool valid = passwordDisabled || await Task.Run(() => LocalProfile.Verify(profile, password));
                 if (!active) return;
                 if (valid)
                 {
-                    Status.Text = "Welcome";
+                    Status.Text = ShellText.Get("Welcome");
                     await Task.Delay(300);
                     if (!active) return;
                     if (arguments is Action unlock)
@@ -239,18 +276,18 @@ namespace factoryos_10x_shell
                         frame.BackStack.Clear();
                         return;
                     }
-                    Status.Text = "Could not open Desktop Mode.";
+                    Status.Text = ShellText.Get("Could not open Desktop Mode.");
                 }
                 else
                 {
-                    Status.Text = "Incorrect password. Try again.";
+                    Status.Text = ShellText.Get("Incorrect password. Try again.");
                     await Task.Delay(1000);
                 }
             }
             catch (Exception ex)
             {
                 ShellDiagnostics.WriteDebug("Local sign-in " + ex.HResult);
-                Status.Text = "Could not sign in to Desktop Mode.";
+                Status.Text = ShellText.Get("Could not sign in to Desktop Mode.");
             }
             finally
             {

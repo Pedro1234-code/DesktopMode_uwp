@@ -24,6 +24,7 @@ namespace factoryos_10x_shell
         public OobePage()
         {
             InitializeComponent();
+            skip.Content = ShellText.Get("Skip intro");
             skip.Click += (s, e) => Advance();
             timeout.Tick += (s, e) => { timeout.Stop(); if (setup) ShowFallback(); else Advance(); };
         }
@@ -31,17 +32,55 @@ namespace factoryos_10x_shell
         protected override void OnNavigatedTo(NavigationEventArgs e)
         {
             arguments = e.Parameter;
+            skip.Visibility = arguments is Action ? Visibility.Visible : Visibility.Collapsed;
+            bool xbox = Windows.System.Profile.AnalyticsInfo.VersionInfo.DeviceFamily == "Windows.Xbox";
+            // Debug replay is already hosted under MainPage's scaled ContentRoot.
+            if (xbox && !(arguments is Action))
+            {
+                const double scale = MainPage.XboxDesktopScale;
+                root.HorizontalAlignment = HorizontalAlignment.Left;
+                root.VerticalAlignment = VerticalAlignment.Top;
+                root.RenderTransform = new ScaleTransform { ScaleX = scale, ScaleY = scale };
+                SizeChanged += ResizeXboxSetup;
+                ResizeXboxSetup(this, null);
+            }
+            ShellDiagnostics.RecordCheckpoint(arguments is Action ? "OOBE replay: intro" : "OOBE initial: intro");
             try
             {
                 intro = new MediaElement { AutoPlay = true, Stretch = Stretch.Uniform };
                 intro.MediaEnded += (s, a) => { if (!setup) Advance(); };
-                intro.MediaFailed += (s, a) => { if (!setup) Advance(); };
+                intro.MediaFailed += (s, a) =>
+                {
+                    if (setup || s != intro) return;
+                    ShellDiagnostics.RecordCheckpoint("OOBE intro failed: " + a.ErrorMessage);
+                    Advance();
+                };
+                intro.Loaded += (s, a) =>
+                {
+                    if (setup || s != intro || intro.Source != null) return;
+                    try
+                    {
+                        intro.Source = new Uri(xbox ? "ms-appx:///Assets/OobeIntroXbox.mp4"
+                                                   : "ms-appx:///Oobe/media/oobe-intro.mp4");
+                    }
+                    catch (Exception ex)
+                    {
+                        ShellDiagnostics.RecordException("OOBE intro", ex);
+                        Advance();
+                    }
+                };
                 root.Children.Insert(0, intro);
                 timeout.Interval = TimeSpan.FromSeconds(45);
                 timeout.Start();
-                intro.Source = new Uri("ms-appx:///Oobe/media/oobe-intro.mp4");
             }
             catch { Advance(); }
+        }
+
+        private void ResizeXboxSetup(object sender, SizeChangedEventArgs e)
+        {
+            if (ActualWidth <= 0 || ActualHeight <= 0) return;
+            root.Width = Math.Ceiling(ActualWidth / MainPage.XboxDesktopScale);
+            root.Height = Math.Ceiling(ActualHeight / MainPage.XboxDesktopScale);
         }
 
         private void Advance()
@@ -49,6 +88,7 @@ namespace factoryos_10x_shell
             if (finished) return;
             if (setup) { Finish(); return; }
             setup = true;
+            ShellDiagnostics.RecordCheckpoint("OOBE: setup");
             timeout.Stop();
             if (intro != null)
             {
@@ -56,7 +96,7 @@ namespace factoryos_10x_shell
                 intro.Source = null;
                 intro = null;
             }
-            skip.Content = "Skip setup";
+            skip.Content = ShellText.Get("Skip setup");
             try
             {
                 var state = AppState.Instance;
@@ -86,10 +126,11 @@ namespace factoryos_10x_shell
             if (finished) return;
             timeout.Stop();
             if (browser != null) browser.Visibility = Visibility.Collapsed;
-            root.Children.Insert(0, new TextBlock { Text = "Setup could not load. You can personalize Desktop Mode in Settings.",
+            root.Children.Insert(0, new TextBlock { Text = ShellText.Get("Setup could not load. You can personalize Desktop Mode in Settings."),
                 TextWrapping = TextWrapping.Wrap, HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(32) });
-            skip.Content = "Continue to desktop";
+            skip.Content = ShellText.Get("Continue to desktop");
+            skip.Visibility = Visibility.Visible;
             skip.Focus(FocusState.Programmatic);
         }
 
@@ -124,12 +165,39 @@ namespace factoryos_10x_shell
             catch (Exception ex) { ShellDiagnostics.WriteDebug("OOBE network display " + ex.HResult); }
         }
 
+        private string pendingLanguage;
         private bool savingProfile;
         private ApplicationDataCompositeValue pendingProfile;
 
         private async void OnNotify(object sender, NotifyEventArgs e)
         {
             if (finished || savingProfile || sender != browser) return;
+            if (e.Value == "localize")
+            {
+                try
+                {
+                    await browser.InvokeScriptAsync("startSetup", new[] {
+                        ShellText.LanguageTag, ShellText.RightToLeft ? "rtl" : "ltr", ShellText.SetupJson(), ShellText.Languages().Stringify(), ShellText.Language
+                    });
+                }
+                catch (Exception ex) { ShellDiagnostics.WriteDebug("OOBE language " + ex.HResult); }
+                return;
+            }
+            if (e.Value.StartsWith("language|", StringComparison.Ordinal))
+            {
+                var code = e.Value.Substring(9);
+                try
+                {
+                    if (!ShellText.Languages().ContainsKey(code)) return;
+                    pendingLanguage = code;
+                    await browser.InvokeScriptAsync("languageApplied", new[] {
+                        ShellText.TagFor(code), code == "ar" || code == "fa" || code == "he" ? "rtl" : "ltr",
+                        ShellText.SetupJson(code)
+                    });
+                }
+                catch (Exception ex) { ShellDiagnostics.WriteDebug("OOBE language change " + ex.HResult); }
+                return;
+            }
             if (e.Value.StartsWith("account|", StringComparison.Ordinal))
             {
                 savingProfile = true;
@@ -140,9 +208,11 @@ namespace factoryos_10x_shell
                     var fields = Windows.Data.Json.JsonObject.Parse(e.Value.Substring(8));
                     string name = fields.GetNamedString("name").Trim();
                     string password = fields.GetNamedString("password");
-                    if (name.Length > 0 && name.Length <= 64 && password.Length > 0 && password.Length <= 128)
+                    if (name.Length > 0 && name.Length <= 64 && password.Length <= 128)
                     {
-                        var profile = await System.Threading.Tasks.Task.Run(() => LocalProfile.Create(name, password));
+                        var profile = password.Length == 0
+                            ? new ApplicationDataCompositeValue { ["Name"] = name, ["PasswordDisabled"] = true }
+                            : await System.Threading.Tasks.Task.Run(() => LocalProfile.Create(name, password));
                         if (finished || sender != browser) return;
                         pendingProfile = profile;
                         result = "ok";
@@ -218,18 +288,21 @@ namespace factoryos_10x_shell
                 try
                 {
                     var settings = ApplicationData.Current.LocalSettings.Values;
+                    if (pendingLanguage != null) ShellText.SaveLanguage(pendingLanguage);
                     if (!settings.ContainsKey(LocalProfile.Key)) settings[LocalProfile.Key] = pendingProfile;
                 }
                 catch (Exception ex)
                 {
                     finished = false;
                     ShellDiagnostics.WriteDebug("OOBE profile storage " + ex.HResult);
-                    skip.Content = "Retry saving profile";
+                    skip.Content = ShellText.Get("Retry saving profile");
+                    skip.Visibility = Visibility.Visible;
                     return;
                 }
             }
             Cleanup();
             browser = null;
+            ShellDiagnostics.RecordCheckpoint("OOBE: first logon");
             root.Background = new SolidColorBrush(Colors.Black);
             var message = new TextBlock
             {
@@ -245,10 +318,10 @@ namespace factoryos_10x_shell
             root.Children.Add(message);
             await Task.Delay(1000);
             if (frame.Content != this) return;
-            message.Text = "Hi.";
+            message.Text = ShellText.Get("Hi.");
             await Task.Delay(2000);
             if (frame.Content != this) return;
-            message.Text = "Getting things ready for you.";
+            message.Text = ShellText.Get("Getting things ready for you.");
             try
             {
                 var background = new WebView { DefaultBackgroundColor = Colors.Black, IsHitTestVisible = false };
@@ -261,10 +334,11 @@ namespace factoryos_10x_shell
             }
             await Task.Delay(3500);
             if (frame.Content != this) return;
-            message.Text = "Thanks for using Desktop Mode.";
+            message.Text = ShellText.Get("Thanks for using Desktop Mode.");
             await Task.Delay(3000);
             if (frame.Content != this) return;
             root.Children.Clear();
+            ShellDiagnostics.RecordCheckpoint("OOBE: leaving");
             if (closeReplay != null)
             {
                 arguments = null;
@@ -275,7 +349,7 @@ namespace factoryos_10x_shell
             {
                 finished = false;
                 root.Children.Add(skip);
-                skip.Content = "Retry";
+                skip.Content = ShellText.Get("Retry");
                 skip.Visibility = Visibility.Visible;
                 return;
             }
@@ -294,6 +368,7 @@ namespace factoryos_10x_shell
         protected override void OnNavigatedFrom(NavigationEventArgs e)
         {
             Cleanup();
+            SizeChanged -= ResizeXboxSetup;
             base.OnNavigatedFrom(e);
         }
     }

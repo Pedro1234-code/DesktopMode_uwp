@@ -26,7 +26,7 @@ namespace factoryos_10x_shell.Controls
             public int SelectionStart;
             public int SelectionLength;
 
-            public string DisplayName => File?.Name ?? "Untitled";
+            public string DisplayName => File?.Name ?? ShellText.Get("Untitled");
             public bool IsDirty => !string.Equals(
                 Text ?? string.Empty,
                 SavedText ?? string.Empty,
@@ -96,7 +96,7 @@ namespace factoryos_10x_shell.Controls
                 OpenDocument(file, text);
                 Open();
             }
-            catch { await ShowMessageAsync("Couldn't open this text file."); }
+            catch { await ShowMessageAsync(ShellText.Get("Couldn't open this text file.")); }
         }
 
         public async void CloseFromTaskView() => await CloseAsync();
@@ -260,8 +260,8 @@ namespace factoryos_10x_shell.Controls
             if (file == null || saveAs)
             {
                 DismissOnScreenKeyboard();
-                var picker = new FileSavePicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary, SuggestedFileName = file?.DisplayName ?? "Untitled" };
-                picker.FileTypeChoices.Add("Text document", new[] { ".txt" });
+                var picker = new FileSavePicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary, SuggestedFileName = file?.DisplayName ?? ShellText.Get("Untitled") };
+                picker.FileTypeChoices.Add(ShellText.Get("Text document"), new[] { ".txt" });
                 file = await picker.PickSaveFileAsync();
                 if (file == null) return false;
             }
@@ -273,7 +273,7 @@ namespace factoryos_10x_shell.Controls
                 UpdateTitle();
                 return true;
             }
-            catch { await ShowMessageAsync("Couldn't save this file."); return false; }
+            catch { await ShowMessageAsync(ShellText.Get("Couldn't save this file.")); return false; }
         }
 
         private void Undo_Click(object sender, RoutedEventArgs e) { if (Editor.CanUndo) Editor.Undo(); }
@@ -448,11 +448,11 @@ namespace factoryos_10x_shell.Controls
             DismissOnScreenKeyboard();
             var dialog = new ContentDialog
             {
-                Title = "Save changes to " + document.DisplayName + "?",
-                Content = "Your changes will be lost if you don't save them.",
-                PrimaryButtonText = "Save",
-                SecondaryButtonText = "Don't save",
-                CloseButtonText = "Cancel"
+                Title = ShellText.Format("Save changes to {0}?", document.DisplayName),
+                Content = ShellText.Get("Your changes will be lost if you don't save them."),
+                PrimaryButtonText = ShellText.Get("Save"),
+                SecondaryButtonText = ShellText.Get("Don't save"),
+                CloseButtonText = ShellText.Get("Cancel")
             };
             ContentDialogResult result = await dialog.ShowAsync();
             if (result == ContentDialogResult.Primary) return await SaveAsync(false);
@@ -521,10 +521,10 @@ namespace factoryos_10x_shell.Controls
             string before = Editor.Text.Substring(0, Math.Min(position, Editor.Text.Length));
             int line = before.Split('\n').Length;
             int column = position - before.LastIndexOf('\n');
-            StatusText.Text = "Ln " + line + ", Col " + column;
+            StatusText.Text = ShellText.Format("Ln {0}, Col {1}", line, column);
         }
 
-        private async Task ShowMessageAsync(string message) => await new ContentDialog { Title = "Notepad", Content = message, CloseButtonText = "OK" }.ShowAsync();
+        private async Task ShowMessageAsync(string message) => await new ContentDialog { Title = ShellText.Get("Notepad"), Content = message, CloseButtonText = "OK" }.ShowAsync();
 
         private static bool HasPhysicalKeyboard()
         {

@@ -23,8 +23,9 @@ namespace factoryos_10x_shell.Services.Files
             StorageDeleteOption deleteOption = StorageDeleteOption.Default)
         {
             var sources = items.ToList();
-            var operation = Create(kind == FileOperationKind.Copy ? "Copying items" : kind == FileOperationKind.Move ? "Moving items" : "Deleting items",
-                destination == null ? string.Empty : "To: " + destination.DisplayName);
+            var operation = Create(ShellText.Get(kind == FileOperationKind.Copy ? "Copying..."
+                : kind == FileOperationKind.Move ? "Moving..." : "Deleting..."),
+                destination == null ? string.Empty : ShellText.Format("To: {0}", destination.DisplayName));
             if (destination != null) AddAffectedPath(operation, destination.Path);
             if (kind != FileOperationKind.Copy)
                 foreach (IStorageItem item in sources)
@@ -37,7 +38,8 @@ namespace factoryos_10x_shell.Services.Files
 
         internal FileOperationModel StartExtraction(StorageFile archive, StorageFolder destination)
         {
-            var operation = Create("Extracting " + archive.Name, "To: " + destination.DisplayName);
+            var operation = Create(ShellText.Format("Extracting {0}", archive.Name),
+                ShellText.Format("To: {0}", destination.DisplayName));
             AddAffectedPath(operation, destination.Path);
             var progress = ArchiveProgressFor(operation);
             operation.Completion = RunAsync(operation, async () =>
@@ -64,7 +66,8 @@ namespace factoryos_10x_shell.Services.Files
         internal FileOperationModel StartCompression(IReadOnlyList<IStorageItem> items, StorageFolder destination, string name, bool sevenZip)
         {
             var sources = items.ToList();
-            var operation = Create("Creating " + name, "In: " + destination.DisplayName);
+            var operation = Create(ShellText.Format("Creating {0}", name),
+                ShellText.Format("To: {0}", destination.DisplayName));
             AddAffectedPath(operation, destination.Path);
             var progress = ArchiveProgressFor(operation);
             operation.Completion = RunAsync(operation, async () =>
@@ -96,7 +99,7 @@ namespace factoryos_10x_shell.Services.Files
         private static IProgress<ArchiveProgress> ArchiveProgressFor(FileOperationModel operation) =>
             new Progress<ArchiveProgress>(value => operation.Update(new FileOperationProgress
             {
-                Status = "Processing archive...", Item = value.Item, Percent = value.Percent
+                Status = ShellText.Get("Processing archive..."), Item = value.Item, Percent = value.Percent
             }));
 
         private FileOperationModel Create(string title, string location)

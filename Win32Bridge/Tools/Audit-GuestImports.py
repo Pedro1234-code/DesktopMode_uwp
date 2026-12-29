@@ -87,9 +87,14 @@ def x86_inventory(root):
     groups['CRT'].update(re.findall(r'L"([^"]+)"',fields))
     groups['CRT'].update(re.findall(r'X86_TEXT\(L"([^"]+)"',source))
     groups['CRT'].update(re.findall(r'X86_IO\(L"([^"]+)"',source))
-    return {'kernel32.dll':groups['KERNEL'],'kernelbase.dll':groups['KERNEL'],
+    result={'kernel32.dll':groups['KERNEL'],'kernelbase.dll':groups['KERNEL'],
             'user32.dll':groups['USER'],'gdi32.dll':groups['GDI'],
             'msvcrt.dll':groups['CRT'] | {'_iob'},'ucrtbase.dll':groups['CRT']}
+    modules={'Kernel32':'kernel32','User':'user32','Gdi':'gdi32','Controls':'comctl32',
+             'Advapi':'advapi32','Shell':'shell32','Ole':'ole32'}
+    for name,module in re.findall(r'DesktopEntry\(L"([^"]+)",\s*\d+,\s*(\w+)Token\)',source):
+        result.setdefault(modules[module]+'.dll',set()).add(name)
+    return result
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('pe',type=Path);parser.add_argument('--output',type=Path);args=parser.parse_args()

@@ -1,6 +1,7 @@
 <UserControl
     x:Class="factoryos_10x_shell.Controls.WebAppWindow"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:i18n="using:factoryos_10x_shell"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:muxc="using:Microsoft.UI.Xaml.Controls">
     <Border Background="#FF202020" BorderBrush="#FF5A5A5A" BorderThickness="1" CornerRadius="4">
@@ -17,13 +18,13 @@
                     <ColumnDefinition Width="46" />
                 </Grid.ColumnDefinitions>
                 <TextBlock Margin="12,0" VerticalAlignment="Center" Text="{Binding App.Name}" TextTrimming="CharacterEllipsis" />
-                <Button Grid.Column="1" Style="{StaticResource ShellCaptionButtonStyle}" Click="Minimize_Click" ToolTipService.ToolTip="Minimize">
+                <Button Grid.Column="1" Style="{StaticResource ShellCaptionButtonStyle}" Click="Minimize_Click" ToolTipService.ToolTip="{i18n:Translate Text='Minimize'}">
                     <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="10" Text="&#xE921;" />
                 </Button>
-                <Button Grid.Column="2" Style="{StaticResource ShellCaptionButtonStyle}" Click="Maximize_Click" ToolTipService.ToolTip="Maximize">
+                <Button Grid.Column="2" Style="{StaticResource ShellCaptionButtonStyle}" Click="Maximize_Click" ToolTipService.ToolTip="{i18n:Translate Text='Maximize'}">
                     <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="10" Text="&#xE922;" />
                 </Button>
-                <Button Grid.Column="3" Style="{StaticResource ShellCloseButtonStyle}" Click="Close_Click" ToolTipService.ToolTip="Close">
+                <Button Grid.Column="3" Style="{StaticResource ShellCloseButtonStyle}" Click="Close_Click" ToolTipService.ToolTip="{i18n:Translate Text='Close'}">
                     <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="10" Text="&#xE8BB;" />
                 </Button>
             </Grid>
@@ -31,7 +32,7 @@
             <Border x:Name="BrowserError" Grid.Row="1" Background="#FF202020" Visibility="Collapsed">
                 <StackPanel Margin="24" Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="420">
                     <TextBlock x:Name="BrowserErrorText" TextWrapping="Wrap" Foreground="White" />
-                    <Button Content="Try again" Click="RetryBrowser_Click" HorizontalAlignment="Center" />
+                    <Button Content="{i18n:Translate Text='Try again'}" Click="RetryBrowser_Click" HorizontalAlignment="Center" />
                 </StackPanel>
             </Border>
             <Border Grid.RowSpan="2" Width="5" HorizontalAlignment="Left" Margin="0,18,0,18" Background="Transparent" Tag="Left" PointerPressed="ResizeGrip_PointerPressed" PointerMoved="ResizeGrip_PointerMoved" PointerReleased="ResizeGrip_PointerReleased" PointerCaptureLost="ResizeGrip_PointerReleased" PointerCanceled="ResizeGrip_PointerReleased" />

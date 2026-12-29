@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <string_view>
 #include "Bridge/ApiSet.h"
 #include "Tiramisu/x86_cpu.h"
 
@@ -11,6 +12,9 @@ namespace Win32Bridge { namespace Bridge { namespace I386 {
     constexpr DWORD UcrtToken = 0x7f030000u;
     constexpr DWORD UserToken = 0x7f050000u;
     constexpr DWORD GdiToken = 0x7f060000u;
+    constexpr DWORD AdvapiToken = 0x7f090000u, ControlsToken = 0x7f0a0000u;
+    constexpr DWORD OleToken = 0x7f0b0000u, ShellToken = 0x7f0c0000u;
+    constexpr DWORD ComMethod = 0x7f0f0000u;
     constexpr DWORD UcrtOffset = 0x10000u;
     // Fixed guest addresses allow the IAT to bind CRT data before RunX86.
     constexpr DWORD CrtDataBase = 0x71032100u;
@@ -49,8 +53,16 @@ namespace Win32Bridge { namespace Bridge { namespace I386 {
         TextOp text = TextOp::Other;
         unsigned textFlags = 0;
         bool io = false;
-        unsigned PopBytes() const { return 4 * (1 + (crt ? 0 : words)); }
+        bool desktop = false;
+        bool CallerPops() const { return crt || (module == UserToken && !wcsncmp(name, L"wsprintf", 8)); }
+        unsigned PopBytes() const { return 4 * (1 + (CallerPops() ? 0 : words)); }
     };
+    constexpr Entry DesktopEntry(const wchar_t* name, unsigned words, DWORD module)
+    {
+        Entry e{name,words,false,module};
+        e.desktop=true;
+        return e;
+    }
     inline constexpr Entry entries[] = {
         {L"ExitProcess",1}, {L"GetCurrentProcessId",0}, {L"GetCurrentThreadId",0},
         {L"TerminateProcess",2}, {L"SetUnhandledExceptionFilter",1},
@@ -280,7 +292,139 @@ namespace Win32Bridge { namespace Bridge { namespace I386 {
 #undef X86_GDI
 #undef X86_USER
 #undef X86_KERNEL
+        // Extended desktop ABI, dispatched through Desktop::Call.
+        DesktopEntry(L"CopyFileW",3,Kernel32Token),
+        DesktopEntry(L"CreateDirectoryW",2,Kernel32Token),
+        DesktopEntry(L"CreateProcessW",10,Kernel32Token),
+        DesktopEntry(L"CreateThread",6,Kernel32Token),
+        {L"ExitThread",1}, {L"GetExitCodeThread",2}, {L"ResumeThread",1},
+        DesktopEntry(L"ExpandEnvironmentStringsW",3,Kernel32Token),
+        DesktopEntry(L"FindClose",1,Kernel32Token),
+        DesktopEntry(L"FindFirstFileW",2,Kernel32Token),
+        DesktopEntry(L"FindNextFileW",2,Kernel32Token),
+        DesktopEntry(L"GetDiskFreeSpaceW",5,Kernel32Token),
+        DesktopEntry(L"GetExitCodeProcess",2,Kernel32Token),
+        DesktopEntry(L"GetFullPathNameW",4,Kernel32Token),
+        DesktopEntry(L"GetModuleFileNameW",3,Kernel32Token),
+        DesktopEntry(L"GetPrivateProfileStringW",6,Kernel32Token),
+        DesktopEntry(L"GetShortPathNameW",3,Kernel32Token),
+        DesktopEntry(L"GetSystemDirectoryW",2,Kernel32Token),
+        DesktopEntry(L"GetTempFileNameW",4,Kernel32Token),
+        DesktopEntry(L"GetVersionExW",1,Kernel32Token),
+        DesktopEntry(L"GetWindowsDirectoryW",2,Kernel32Token),
+        DesktopEntry(L"GlobalAlloc",2,Kernel32Token),
+        DesktopEntry(L"GlobalFree",1,Kernel32Token),
+        DesktopEntry(L"GlobalLock",1,Kernel32Token),
+        DesktopEntry(L"GlobalUnlock",1,Kernel32Token),
+        DesktopEntry(L"MoveFileExW",3,Kernel32Token),
+        DesktopEntry(L"MoveFileW",2,Kernel32Token),
+        DesktopEntry(L"RemoveDirectoryW",1,Kernel32Token),
+        DesktopEntry(L"SearchPathW",6,Kernel32Token),
+        DesktopEntry(L"SetCurrentDirectoryW",1,Kernel32Token),
+        DesktopEntry(L"SetEnvironmentVariableW",2,Kernel32Token),
+        DesktopEntry(L"SetFileAttributesW",2,Kernel32Token),
+        DesktopEntry(L"SetFileTime",4,Kernel32Token),
+        DesktopEntry(L"WaitForSingleObject",2,Kernel32Token),
+        DesktopEntry(L"WritePrivateProfileStringW",4,Kernel32Token),
+        DesktopEntry(L"lstrcatW",2,Kernel32Token),
+        DesktopEntry(L"lstrcmpW",2,Kernel32Token),
+        DesktopEntry(L"lstrcmpiA",2,Kernel32Token),
+        DesktopEntry(L"lstrcmpiW",2,Kernel32Token),
+        DesktopEntry(L"lstrcpyA",2,Kernel32Token),
+        DesktopEntry(L"lstrcpynW",3,Kernel32Token),
+        DesktopEntry(L"lstrlenA",1,Kernel32Token),
+        DesktopEntry(L"lstrlenW",1,Kernel32Token),
+        DesktopEntry(L"AdjustTokenPrivileges",6,AdvapiToken),
+        DesktopEntry(L"LookupPrivilegeValueW",3,AdvapiToken),
+        DesktopEntry(L"OpenProcessToken",3,AdvapiToken),
+        DesktopEntry(L"RegCloseKey",1,AdvapiToken),
+        DesktopEntry(L"RegCreateKeyExW",9,AdvapiToken),
+        DesktopEntry(L"RegDeleteKeyW",2,AdvapiToken),
+        DesktopEntry(L"RegDeleteValueW",2,AdvapiToken),
+        DesktopEntry(L"RegEnumKeyW",4,AdvapiToken),
+        DesktopEntry(L"RegEnumValueW",8,AdvapiToken),
+        DesktopEntry(L"RegOpenKeyExW",5,AdvapiToken),
+        DesktopEntry(L"RegQueryValueExW",6,AdvapiToken),
+        DesktopEntry(L"RegSetValueExW",6,AdvapiToken),
+        DesktopEntry(L"ImageList_AddMasked",3,ControlsToken),
+        DesktopEntry(L"ImageList_Create",5,ControlsToken),
+        DesktopEntry(L"ImageList_Destroy",1,ControlsToken),
+        DesktopEntry(L"InitCommonControls",0,ControlsToken),
+        DesktopEntry(L"CreateBrushIndirect",1,GdiToken),
+        DesktopEntry(L"CreateFontIndirectW",1,GdiToken),
+        DesktopEntry(L"CoCreateInstance",5,OleToken),
+        DesktopEntry(L"CoTaskMemFree",1,OleToken),
+        DesktopEntry(L"IIDFromString",2,OleToken),
+        DesktopEntry(L"OleInitialize",1,OleToken),
+        DesktopEntry(L"OleUninitialize",0,OleToken),
+        DesktopEntry(L"SHBrowseForFolderW",1,ShellToken),
+        DesktopEntry(L"SHFileOperationW",1,ShellToken),
+        DesktopEntry(L"SHGetFileInfoW",5,ShellToken),
+        DesktopEntry(L"SHGetPathFromIDListW",2,ShellToken),
+        DesktopEntry(L"ShellExecuteExW",1,ShellToken),
+        DesktopEntry(L"AppendMenuW",4,UserToken),
+        DesktopEntry(L"CallWindowProcW",5,UserToken),
+        DesktopEntry(L"CharNextA",1,UserToken),
+        DesktopEntry(L"CharNextW",1,UserToken),
+        DesktopEntry(L"CharPrevW",2,UserToken),
+        DesktopEntry(L"CloseClipboard",0,UserToken),
+        DesktopEntry(L"CreateDialogParamW",5,UserToken),
+        DesktopEntry(L"CreatePopupMenu",0,UserToken),
+        DesktopEntry(L"DialogBoxParamW",5,UserToken),
+        DesktopEntry(L"DrawTextW",5,UserToken),
+        DesktopEntry(L"EmptyClipboard",0,UserToken),
+        DesktopEntry(L"EnableMenuItem",3,UserToken),
+        DesktopEntry(L"EndDialog",2,UserToken),
+        DesktopEntry(L"ExitWindowsEx",2,UserToken),
+        DesktopEntry(L"FindWindowExW",4,UserToken),
+        DesktopEntry(L"GetClassInfoW",3,UserToken),
+        DesktopEntry(L"GetSystemMenu",2,UserToken),
+        DesktopEntry(L"GetWindowLongW",2,UserToken),
+        DesktopEntry(L"LoadImageW",6,UserToken),
+        DesktopEntry(L"MessageBoxIndirectW",1,UserToken),
+        DesktopEntry(L"OpenClipboard",1,UserToken),
+        DesktopEntry(L"SendMessageTimeoutW",7,UserToken),
+        DesktopEntry(L"SetClassLongW",3,UserToken),
+        DesktopEntry(L"SetClipboardData",2,UserToken),
+        DesktopEntry(L"SetCursor",1,UserToken),
+        DesktopEntry(L"SetTimer",4,UserToken),
+        DesktopEntry(L"KillTimer",2,UserToken),
+        DesktopEntry(L"SetWindowLongW",3,UserToken),
+        DesktopEntry(L"SetWindowPos",7,UserToken),
+        DesktopEntry(L"SystemParametersInfoW",4,UserToken),
+        DesktopEntry(L"TrackPopupMenu",7,UserToken),
+        DesktopEntry(L"wsprintfA",2,UserToken),
+        DesktopEntry(L"wsprintfW",2,UserToken),
+        // Internal i386 vtables. IUnknown, IShellLinkW, then IPersistFile.
+        DesktopEntry(L"@0",3,ComMethod),
+        DesktopEntry(L"@1",1,ComMethod),
+        DesktopEntry(L"@2",1,ComMethod),
+        DesktopEntry(L"@3",5,ComMethod),
+        DesktopEntry(L"@4",2,ComMethod),
+        DesktopEntry(L"@5",2,ComMethod),
+        DesktopEntry(L"@6",3,ComMethod),
+        DesktopEntry(L"@7",2,ComMethod),
+        DesktopEntry(L"@8",3,ComMethod),
+        DesktopEntry(L"@9",2,ComMethod),
+        DesktopEntry(L"@10",3,ComMethod),
+        DesktopEntry(L"@11",2,ComMethod),
+        DesktopEntry(L"@12",2,ComMethod),
+        DesktopEntry(L"@13",2,ComMethod),
+        DesktopEntry(L"@14",2,ComMethod),
+        DesktopEntry(L"@15",2,ComMethod),
+        DesktopEntry(L"@16",4,ComMethod),
+        DesktopEntry(L"@17",3,ComMethod),
+        DesktopEntry(L"@18",3,ComMethod),
+        DesktopEntry(L"@19",3,ComMethod),
+        DesktopEntry(L"@20",2,ComMethod),
+        DesktopEntry(L"@21",2,ComMethod),
+        DesktopEntry(L"@22",1,ComMethod),
+        DesktopEntry(L"@23",3,ComMethod),
+        DesktopEntry(L"@24",3,ComMethod),
+        DesktopEntry(L"@25",2,ComMethod),
+        DesktopEntry(L"@26",2,ComMethod),
     };
+    constexpr size_t FirstCom = ARRAYSIZE(entries) - 27;
     static_assert(sizeof(entries) / sizeof(Entry) * 4 <= UcrtOffset, "Overlapping x86 import ranges");
 
     struct CallFrame
@@ -317,6 +461,10 @@ namespace Win32Bridge { namespace Bridge { namespace I386 {
         if (_wcsicmp(host.c_str(), L"ucrtbase.dll") == 0) return UcrtToken;
         if (_wcsicmp(host.c_str(), L"user32.dll") == 0) return UserToken;
         if (_wcsicmp(host.c_str(), L"gdi32.dll") == 0) return GdiToken;
+        if (_wcsicmp(host.c_str(), L"advapi32.dll") == 0) return AdvapiToken;
+        if (_wcsicmp(host.c_str(), L"comctl32.dll") == 0) return ControlsToken;
+        if (_wcsicmp(host.c_str(), L"ole32.dll") == 0) return OleToken;
+        if (_wcsicmp(host.c_str(), L"shell32.dll") == 0) return ShellToken;
         return 0;
     }
 
