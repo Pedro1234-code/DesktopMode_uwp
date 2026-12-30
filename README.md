@@ -86,6 +86,8 @@ If Visual Studio reports that the signing certificate is unavailable, create or 
 
 ### Build Gecko for integrated Strawfox
 
+(alternatively you can copy the precompiled files from a Desktop Mode or Strawfox release and place it in the `dist\bin` folder.
+
 Follow the prerequisites and **Clone the source and build Gecko** section of the [Strawfox x64 build guide](https://github.com/Pedro1234-code/Strawfox-UWP#build-for-xbox-x64). The integrated host uses the same engine build. Continue here after the engine build succeeds and produces `dist\bin`, `dist\include`, and `dist\lib`. The standalone Strawfox app package is unnecessary for this build.
 
 In this repository, copy [`gecko-source/GeckoShellHost/GeckoBuild.local.props.example`](gecko-source/GeckoShellHost/GeckoBuild.local.props.example) to `GeckoBuild.local.props` in the same directory and set these properties to match your machine:
