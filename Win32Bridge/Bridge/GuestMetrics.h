@@ -158,6 +158,8 @@ namespace GuestMetrics
             *value = CaptionHeight; return true;
         case 5: // SM_CXBORDER
         case 6: // SM_CYBORDER
+        case 83: // SM_CXFOCUSBORDER
+        case 84: // SM_CYFOCUSBORDER
             *value = Border; return true;
         case 7:  // SM_CXDLGFRAME / SM_CXFIXEDFRAME
         case 8:  // SM_CYDLGFRAME / SM_CYFIXEDFRAME

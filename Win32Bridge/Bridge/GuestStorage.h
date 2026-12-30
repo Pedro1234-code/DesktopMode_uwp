@@ -9,6 +9,7 @@
 #include <windows.storage.streams.h>
 
 #include <cstddef>
+#include <atomic>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -105,7 +106,8 @@ namespace Bridge
         bool WriteFileAt(HANDLE guestHandle, const void* buffer, DWORD bytesToWrite,
             ULONGLONG offset, DWORD* bytesWritten, DWORD* win32Error);
         DWORD CaptureMappedFile(HANDLE file, bool writable, bool executable,
-            MappedFile& backing, ULONGLONG& size) const;
+            MappedFile& backing, ULONGLONG& size, ULONGLONG requestedSize,
+            DWORD protection, HANDLE* nativeSection) const;
         bool CloseFile(HANDLE guestHandle, DWORD* win32Error);
         bool OwnsFile(HANDLE guestHandle) const;
         DWORD FileDataAccess(HANDLE guestHandle) const;
@@ -285,6 +287,7 @@ namespace Bridge
         static constexpr ULONG_PTR FirstReservedHandleToken = 0x40000000;
 
         std::shared_ptr<SharedFiles> m_sharedFiles;
+        std::atomic<bool> m_reportedNativeWrite{false};
         Platform::Agile<Windows::Storage::StorageFolder^> m_localFolder;
         Platform::Agile<Windows::Storage::StorageFolder^> m_moduleSourceFolder;
         Platform::Agile<Windows::Storage::StorageFolder^> m_externalFolder;

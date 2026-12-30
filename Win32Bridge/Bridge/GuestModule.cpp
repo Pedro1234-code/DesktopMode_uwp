@@ -4,6 +4,8 @@
 #include "Bridge/DirectX/AudioShims.h"
 
 #include "Bridge/ApiSet.h"
+#include "Bridge/LibraryPolicy.h"
+#include "Bridge/LiberNTProviders.h"
 #include "Bridge/ActivationContext.h"
 #include "Bridge/Advapi32Shims.h"
 #include "Bridge/OleShims.h"
@@ -11,10 +13,12 @@
 #include "Bridge/PeMapper.h"
 #include "Bridge/GuestResources.h"
 #include "Bridge/GuestRuntime.h"
+#include "Bridge/GuestWindow.h"
 #include "Bridge/RuntimeDiagnostics.h"
 #include "Bridge/Win32Shims.h"
 
 #include <algorithm>
+#include <bcrypt.h>
 #include <locale.h>
 #include <cwctype>
 #include <cwchar>
@@ -163,9 +167,45 @@ namespace
         return true;
     }
 
+    constexpr wchar_t GuestSystem32[] = L"C:\\Windows\\System32";
+    struct SystemImage
+    {
+        const wchar_t* name;
+        size_t size;
+        const char* digest;
+
+        bool Matches(const std::vector<BYTE>& bytes) const
+        {
+            if (bytes.size() != size) return false;
+            BYTE hash[32]{};
+            BCRYPT_ALG_HANDLE algorithm = nullptr;
+            BCRYPT_HASH_HANDLE state = nullptr;
+            if (!BCRYPT_SUCCESS(::BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0)))
+                return false;
+            const bool ok = BCRYPT_SUCCESS(::BCryptCreateHash(algorithm, &state, nullptr, 0, nullptr, 0, 0)) &&
+                BCRYPT_SUCCESS(::BCryptHashData(state, const_cast<BYTE*>(bytes.data()), static_cast<ULONG>(size), 0)) &&
+                BCRYPT_SUCCESS(::BCryptFinishHash(state, hash, sizeof(hash), 0));
+            if (state) ::BCryptDestroyHash(state);
+            ::BCryptCloseAlgorithmProvider(algorithm, 0);
+            if (!ok) return false;
+            constexpr char hex[] = "0123456789abcdef";
+            for (size_t i = 0; i < sizeof(hash); ++i)
+                if (digest[i * 2] != hex[hash[i] >> 4] || digest[i * 2 + 1] != hex[hash[i] & 15])
+                    return false;
+            return true;
+        }
+    };
+
     bool IsApplicationDllOverrideAllowed(const std::wstring& name)
     {
+#if defined(_M_X64)
+        // A private CRT owns the entire family, including FILE and locale state.
+        if (name == L"ucrtbase.dll" || name == L"msvcrt.dll") return true;
+        if (LiberNTProviders::IsProvider(name)) return true;
+#endif
         constexpr const wchar_t* allowed[] = {
+            L"xmllite.dll", L"msimg32.dll", L"shlwapi.dll", L"version.dll",
+            L"comctl32.dll", L"comdlg32.dll", L"gdiplus.dll", L"riched20.dll",
             L"d3d8.dll", L"d3d9.dll", L"ddraw.dll",
             L"d3dcompiler_43.dll", L"d3dcompiler_46.dll", L"d3dcompiler_47.dll",
             L"dinput.dll", L"dinput8.dll", L"dsound.dll",
@@ -188,11 +228,14 @@ struct GuestModuleLoader::Module final
     MappedPeImage mapped;
     RuntimeImage runtime;
     BindingReport bindings;
+    unsigned diagnosticImports = 0;
     ULONG references = 1;
     std::uint64_t attachSequence = 0;
     bool loading = true;
     bool unloading = false;
     bool pinned = false;
+    bool overrideImage = false;
+    bool publishedProcedure = false;
     bool resourceOnly = false;
     bool processAttached = false;
     bool threadNotifications = true;
@@ -207,18 +250,71 @@ struct GuestModuleLoader::ModuleCandidate final
     std::wstring displayName;
 };
 
+struct GuestModuleLoader::DllProvider final
+{
+    std::wstring path;
+    const SystemImage* system = nullptr;
+    std::vector<ImportedSymbol> required;
+    std::once_flag checked;
+    bool selected = false;
+    std::vector<BYTE> firstImage;
+
+    // Decide once per guest process, before publishing any address from this
+    // family. Never fall back per export after the image has been selected.
+    bool Select(GuestStorageContext& storage)
+    {
+        if (!system) return true;
+        std::call_once(checked, [&] {
+            DWORD error = ERROR_SUCCESS;
+            std::vector<BYTE> bytes;
+            if (!storage.ReadAllBytes(path.c_str(), &bytes, &error) || !system->Matches(bytes))
+            {
+                RuntimeDiagnostics::Record(L"DLL SYSTEM FALLBACK: " + path +
+                    (error ? L" unavailable, error " + std::to_wstring(error) : L" unrecognized image") + L".");
+                return;
+            }
+            if (!required.empty())
+            {
+                PeImageInfo image;
+                if (!PeImage::Inspect(bytes.data(), bytes.size(), &image)) return;
+                for (const auto& symbol : required)
+                {
+                    if (std::none_of(image.exports.begin(), image.exports.end(), [&](const ExportedSymbol& entry) {
+                        return entry.rva && (symbol.importedByOrdinal
+                            ? entry.ordinal == symbol.ordinal : entry.name == symbol.name);
+                    }))
+                    {
+                        RuntimeDiagnostics::Record(L"DLL SYSTEM FALLBACK: " + path + L" lacks " +
+                            (symbol.importedByOrdinal ? L"#" + std::to_wstring(symbol.ordinal) : symbol.name) + L".");
+                        return;
+                    }
+                }
+            }
+            firstImage.swap(bytes);
+            selected = true;
+            RuntimeDiagnostics::Record(L"DLL SYSTEM SELECTED: " + path + L".");
+        });
+        return selected;
+    }
+};
+
 GuestModuleLoader::GuestModuleLoader(
     std::shared_ptr<GuestStorageContext> storage,
     ImportResolver resolver,
     std::shared_ptr<GuestKernelContext> kernel,
-    const std::vector<CrtStartupFile>& inherited)
+    const std::vector<CrtStartupFile>& inherited,
+    const PeImageInfo* mainImage)
     : m_storage(std::move(storage)),
       m_crtFiles(CreateGuestCrtFileBackend(m_storage, std::move(kernel))),
       m_stdio(m_crtFiles),
       m_resolver(std::move(resolver))
 {
     if (!m_crtFiles.InitializeStandards(inherited)) throw std::bad_alloc();
-    ReadApplicationDllOverrides();
+    if (!mainImage || mainImage->machine == IMAGE_FILE_MACHINE_AMD64)
+    {
+        ReadApplicationDllOverrides();
+        if (m_storage && mainImage) ConfigureSystemDlls(*mainImage);
+    }
 }
 
 GuestModuleLoader::~GuestModuleLoader()
@@ -255,36 +351,77 @@ void GuestModuleLoader::ReadApplicationDllOverrides()
         const auto first = name.find_first_not_of(L" \t\r");
         if (first == std::wstring::npos || name[first] == L'#') continue;
         name = Lowercase(name.substr(first, name.find_last_not_of(L" \t\r") - first + 1));
+        const bool disabled = name.front() == L'-';
+        if (disabled) name.erase(0, 1);
         if (!IsApplicationDllOverrideAllowed(name))
         {
             RuntimeDiagnostics::Record(L"DLL OVERRIDE: ignored ineligible entry at line " +
                 std::to_wstring(line) + L" for " + executable + L".");
             continue;
         }
-        if (std::find(m_applicationDllOverrides.begin(), m_applicationDllOverrides.end(), name) ==
-            m_applicationDllOverrides.end())
+        if (m_dllProviders.count(name)) continue;
+        auto& entry = m_dllProviders[name];
+        if (!disabled)
         {
-            m_applicationDllOverrides.push_back(name);
-            RuntimeDiagnostics::Record(L"DLL OVERRIDE: " + name + L" selected for " + executable + L".");
+            entry = std::make_shared<DllProvider>();
+            entry->path = JoinPath(DirectoryOf(executable), name);
         }
+        RuntimeDiagnostics::Record(L"DLL OVERRIDE: " + name +
+            (disabled ? L" disabled for " : L" selected for ") + executable + L".");
     }
 }
 
-bool GuestModuleLoader::HasApplicationDllOverride(LPCWSTR requestedName) const
+void GuestModuleLoader::ConfigureSystemDlls(const PeImageInfo& mainImage)
 {
-    return !ApplicationDllOverridePath(requestedName).empty();
+#if defined(_M_X64)
+    static constexpr SystemImage catalog[] = {
+#include "Bridge/LiberNTSystem.inc"
+    };
+    for (const auto& image : catalog)
+    {
+        if (m_dllProviders.count(image.name)) continue;
+        auto entry = std::make_shared<DllProvider>();
+        entry->path = JoinPath(GuestSystem32, image.name);
+        entry->system = &image;
+        m_dllProviders.emplace(image.name, std::move(entry));
+    }
+    for (const auto& symbol : mainImage.imports)
+    {
+        if (symbol.delayLoaded) continue;
+        const auto name = Lowercase(ApiSetHostLibrary(symbol.library));
+        const auto it = m_dllProviders.find(name);
+        if (it != m_dllProviders.end() && it->second && it->second->system)
+            it->second->required.push_back(symbol);
+    }
+#endif
 }
 
-std::wstring GuestModuleLoader::ApplicationDllOverridePath(LPCWSTR requestedName) const
+bool GuestModuleLoader::HasDllProvider(LPCWSTR requestedName) const
 {
-    if (m_applicationDllOverrides.empty() || !requestedName ||
-        std::wcspbrk(requestedName, L"\\/:")) return {};
+    return !DllProviderPath(requestedName).empty();
+}
+
+std::wstring GuestModuleLoader::DllProviderPath(LPCWSTR requestedName) const
+{
+    if (m_dllProviders.empty() || !requestedName) return {};
     std::wstring name;
     if (!NormalizeRequestedName(requestedName, &name)) return {};
-    name = Lowercase(std::move(name));
-    if (std::find(m_applicationDllOverrides.begin(), m_applicationDllOverrides.end(), name) ==
-        m_applicationDllOverrides.end()) return {};
-    return JoinPath(DirectoryOf(m_storage->ModulePath()), name);
+    if (name.find_first_of(L"\\/:") != std::wstring::npos)
+    {
+        // Treat the guest system directory as another spelling of the same
+        // logical module. Do not redirect unrelated absolute or relative paths.
+        std::wstring canonical;
+        if (!m_storage->CanonicalPath(name.c_str(), &canonical, nullptr) ||
+            _wcsicmp(DirectoryOf(canonical).c_str(), GuestSystem32)) return {};
+        name = FileNameOf(canonical);
+    }
+    name = Lowercase(ApiSetHostLibrary(name));
+    const auto it = m_dllProviders.find(name);
+    if (it == m_dllProviders.end() || !it->second) return {};
+    const auto& entry = *it->second;
+    if (entry.system && (name == LiberNTGraphics::User || name == LiberNTGraphics::Gdi) &&
+        !HasDllProvider(LiberNTGraphics::Services)) return {};
+    return it->second->Select(*m_storage) ? entry.path : std::wstring();
 }
 
 bool GuestModuleLoader::BuildCandidates(
@@ -466,8 +603,26 @@ std::shared_ptr<GuestModuleLoader::Module> GuestModuleLoader::FindModuleLocked(H
 bool GuestModuleLoader::ReadModuleBytes(
     const ModuleCandidate& candidate, std::vector<BYTE>* bytes, DWORD* win32Error) const
 {
-    if (!m_storage->ReadAllBytes(candidate.displayName.c_str(), bytes, win32Error))
-        return false;
+    const auto it = m_dllProviders.find(FileNameOf(candidate.displayName));
+    const auto provider = it == m_dllProviders.end() ? nullptr : it->second.get();
+    // The loader lock serializes consumption. Use exactly the verified bytes
+    // on first load, and recheck a subsequent reload after FreeLibrary.
+    if (provider && provider->system && _wcsicmp(provider->path.c_str(), candidate.displayName.c_str()) == 0)
+    {
+        if (!provider->Select(*m_storage))
+        {
+            SetWin32Error(win32Error, ERROR_MOD_NOT_FOUND);
+            return false;
+        }
+        if (!provider->firstImage.empty()) bytes->swap(provider->firstImage);
+        else if (!m_storage->ReadAllBytes(candidate.displayName.c_str(), bytes, win32Error)) return false;
+        else if (!provider->system->Matches(*bytes))
+        {
+            SetWin32Error(win32Error, ERROR_BAD_EXE_FORMAT);
+            return false;
+        }
+    }
+    else if (!m_storage->ReadAllBytes(candidate.displayName.c_str(), bytes, win32Error)) return false;
     RuntimeDiagnostics::Record(L"PE SOURCE: opened guest path " + candidate.displayName + L".");
     return true;
 }
@@ -747,7 +902,7 @@ bool GuestModuleLoader::LoadLibrary(
     std::wstring requestedBaseName;
     bool searchByBaseName = false;
     const std::wstring overridePath = resourceOnly ? std::wstring() :
-        ApplicationDllOverridePath(requestedName);
+        DllProviderPath(requestedName);
     if (!BuildCandidates(
         overridePath.empty() ? requestedName : overridePath.c_str(),
         searchFlags, &candidates, &requestedBaseName,
@@ -757,6 +912,15 @@ bool GuestModuleLoader::LoadLibrary(
         return false;
     }
 
+    // A rejected system image must not re-enter via the ordinary DLL search
+    // when a Bridge adapter is missing. Resource mappings never execute code.
+    if (!resourceOnly && overridePath.empty() && m_dllProviders.count(requestedBaseName) &&
+        (searchByBaseName || (!candidates.empty() &&
+            !_wcsicmp(DirectoryOf(candidates.front().displayName).c_str(), GuestSystem32))))
+    {
+        SetWin32Error(win32Error, ERROR_MOD_NOT_FOUND);
+        return false;
+    }
     if (resourceOnly)
     {
         // Data-file mappings are not members of the executable loader list on
@@ -797,7 +961,8 @@ bool GuestModuleLoader::LoadLibrary(
             }
         }
         DWORD error = ERROR_SUCCESS;
-        if (ReadModuleBytes(current, &fileBytes, &error))
+        if (resourceOnly ? m_storage->ReadAllBytes(current.displayName.c_str(), &fileBytes, &error)
+                         : ReadModuleBytes(current, &fileBytes, &error))
         {
             resolved = &current;
             break;
@@ -828,12 +993,13 @@ bool GuestModuleLoader::LoadLibrary(
     }
 
     const std::wstring configuredPath = resourceOnly ? std::wstring() :
-        ApplicationDllOverridePath(requestedBaseName.c_str());
+        DllProviderPath(requestedBaseName.c_str());
     const bool isOverrideImage = !configuredPath.empty() &&
         _wcsicmp(configuredPath.c_str(), resolved->displayName.c_str()) == 0;
     auto candidate = std::make_shared<Module>();
     candidate->identity = resolved->identity;
     candidate->canonicalName = resolved->displayName;
+    candidate->overrideImage = isOverrideImage;
     candidate->resourceOnly = resourceOnly;
     const std::wstring& canonicalName = candidate->canonicalName;
     std::wstring preparationError;
@@ -962,6 +1128,34 @@ bool GuestModuleLoader::LoadLibrary(
         return false;
     }
 
+    if (isOverrideImage)
+    {
+        // Count final target addresses rather than matches in the profile.
+        // Forwarders and dependencies can change the owning image. Log before
+        // DllMain so a failure during attachment still leaves useful evidence.
+        std::wstring routes;
+        {
+            std::lock_guard<std::mutex> guard(m_lock);
+            for (const auto& image : m_modules)
+            {
+                if (!image || image == candidate || image->resourceOnly || !image->runtime.Base()) continue;
+                const auto base = reinterpret_cast<ULONG_PTR>(image->runtime.Base());
+                const auto size = image->runtime.Size();
+                const auto& entries = candidate->bindings.resolutions;
+                const auto hits = std::count_if(entries.begin(), entries.end(),
+                    [base, size](const ImportResolution& entry) {
+                        return entry.targetAddress >= base && entry.targetAddress - base < size;
+                    });
+                if (hits) routes += L" " + FileNameOf(image->canonicalName) + L"=" + std::to_wstring(hits);
+            }
+        }
+        RuntimeDiagnostics::Record(L"DLL OVERRIDE IAT: " + canonicalName +
+            L" bound=" + std::to_wstring(candidate->bindings.bound) +
+            L" deferred=" + std::to_wstring(candidate->bindings.deferred) +
+            L" diagnostics=" + std::to_wstring(candidate->diagnosticImports) +
+            L" guest targets:" + (routes.empty() ? L" none" : routes));
+    }
+
     // ReactOS/NT associates an entry-point activation context with each
     // loader entry and activates it while TLS callbacks and DllMain run.  The
     // process-default context remains the fallback for DLLs without a
@@ -1005,8 +1199,18 @@ bool GuestModuleLoader::LoadLibrary(
     }
 
     ScopedActivationContext activation(candidate->activationContext);
+    const auto discardFailedProcedures = [&]()
+    {
+        // Classes can be published from either TLS or DllMain. Drop these
+        // before returning the address range to the loader on failed attach.
+        if (candidate->overrideImage)
+            if (auto* windows = CurrentGuestWindowManager())
+                windows->DiscardFailedProviderProcedures(
+                    reinterpret_cast<ULONG_PTR>(candidate->runtime.Base()), candidate->runtime.Size());
+    };
     if (!candidate->runtime.NotifyTls(DLL_PROCESS_ATTACH, &preparationError))
     {
+        discardFailedProcedures();
         {
             std::lock_guard<std::mutex> guard(m_lock);
             m_modules.erase(std::remove(m_modules.begin(), m_modules.end(), candidate), m_modules.end());
@@ -1031,6 +1235,7 @@ bool GuestModuleLoader::LoadLibrary(
     {
         std::wstring ignored;
         candidate->runtime.NotifyTls(DLL_PROCESS_DETACH, &ignored);
+        discardFailedProcedures();
         {
             std::lock_guard<std::mutex> guard(m_lock);
             m_modules.erase(std::remove(m_modules.begin(), m_modules.end(), candidate), m_modules.end());
@@ -1083,16 +1288,34 @@ ImportResolution GuestModuleLoader::ResolveModuleImport(
     if (!searchFlags && !searchPath) searchFlags = m_defaultDllDirectoryFlags;
     ImportedSymbol canonical = symbol;
     canonical.library = ApiSetHostLibrary(symbol.library);
-    const auto overridePath = ApplicationDllOverridePath(canonical.library.c_str());
+#if defined(_M_X64)
+    // Only the selected symbols use guest DLLs behind the virtual facades.
+    // The normal loader below owns the dependency, its IAT and its lifetime.
+    if (!m_dllProviders.empty() && !canonical.importedByOrdinal)
+    {
+        const auto provider = LiberNTProviders::Provider(canonical.library, canonical.name,
+            importer ? FileNameOf(importer->canonicalName) : std::wstring());
+        if (provider && !HasDllProvider(canonical.library.c_str()) &&
+            HasDllProvider(provider))
+        {
+            if (LiberNTGraphics::IsProvider(provider) &&
+                !HasDllProvider(LiberNTGraphics::Services))
+            {
+                SetWin32Error(win32Error, ERROR_MOD_NOT_FOUND);
+                return {ImportDisposition::Unsupported, L"Missing bridgewin32u.dll service provider.", 0};
+            }
+            canonical.library = provider;
+        }
+    }
+#endif
+    const auto overridePath = DllProviderPath(canonical.library.c_str());
     const bool useOverride = !overridePath.empty();
     ImportResolution resolution = useOverride
         ? ImportResolution{ ImportDisposition::Unsupported, L"", 0 }
         : m_resolver(canonical);
-    // Keep MSVCP's objects, helpers and allocators in one runtime image when
-    // the application supplies it. A partial virtual STL can only be a fallback.
-    const bool preferGuestMsvcp = _wcsicmp(canonical.library.c_str(), L"msvcp140.dll") == 0 ||
-        _wcsicmp(canonical.library.c_str(), L"msvcp140_app.dll") == 0;
-    if (resolution.targetAddress != 0 && !preferGuestMsvcp && !resolution.preferGuestExport)
+    const bool preferImage = PreferredLibraryProvider(canonical.library.c_str()) ==
+        LibraryPreference::GuestForAllImports;
+    if (resolution.targetAddress != 0 && !preferImage && !resolution.preferGuestExport)
     {
         SetWin32Error(win32Error, ERROR_SUCCESS);
         return resolution;
@@ -1107,6 +1330,7 @@ ImportResolution GuestModuleLoader::ResolveModuleImport(
             const auto stub = ResolveDiagnosticApiStub(canonical);
             if (stub.targetAddress)
             {
+                if (importer) ++importer->diagnosticImports;
                 SetWin32Error(win32Error, ERROR_SUCCESS);
                 return stub;
             }
@@ -1173,12 +1397,12 @@ ImportResolution GuestModuleLoader::ResolveModuleImport(
         LoadLibrary(canonical.library.c_str(), &dependency, &error, searchFlags, 0, searchPath, dependencyDirectory);
         if (!dependency)
         {
-            if ((preferGuestMsvcp || resolution.preferGuestExport) && resolution.targetAddress && error == ERROR_MOD_NOT_FOUND)
+            if ((preferImage || resolution.preferGuestExport) && resolution.targetAddress && error == ERROR_MOD_NOT_FOUND)
             {
                 SetWin32Error(win32Error, ERROR_SUCCESS);
                 return resolution;
             }
-            return fail(error, useOverride ? L"Configured app-local DLL override could not be loaded."
+            return fail(error, useOverride ? L"Selected guest DLL could not be loaded."
                 : L"Guest dependency could not be loaded.", error == ERROR_MOD_NOT_FOUND);
         }
         // DllMain may have re-entered resolution and populated the cache.
@@ -1230,12 +1454,12 @@ ImportResolution GuestModuleLoader::ResolveModuleImport(
         SetWin32Error(win32Error, ERROR_SUCCESS);
         return resolution;
     }
-    if (!procedure) return fail(error, useOverride ? L"Configured app-local DLL override lacks this export."
+    if (!procedure) return fail(error, useOverride ? L"Selected guest DLL lacks this export."
         : L"Guest dependency does not provide the requested export.", error == ERROR_PROC_NOT_FOUND);
     resolution.targetAddress = reinterpret_cast<ULONGLONG>(procedure);
     resolution.preferGuestExport = false;
     resolution.disposition = ImportDisposition::NeedsBridge;
-    resolution.note = useOverride ? L"Resolved from app-local DLL override " + overridePath + L"."
+    resolution.note = useOverride ? L"Resolved from guest DLL provider " + overridePath + L"."
         : L"Resolved from guest dependency " + canonical.library + L".";
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return resolution;
@@ -1257,7 +1481,7 @@ bool GuestModuleLoader::GetModuleHandle(
     std::vector<ModuleCandidate> candidates;
     std::wstring requestedBaseName;
     bool searchByBaseName = false;
-    const auto overridePath = ApplicationDllOverridePath(requestedName);
+    const auto overridePath = DllProviderPath(requestedName);
     if (!BuildCandidates(
         overridePath.empty() ? requestedName : overridePath.c_str(), 0, &candidates, &requestedBaseName,
         &searchByBaseName, win32Error))
@@ -1289,6 +1513,31 @@ bool GuestModuleLoader::GetModuleHandle(
     *module = reinterpret_cast<HMODULE>(found->runtime.Base());
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return true;
+}
+
+void GuestModuleLoader::RetainProcedureProvider(ULONG_PTR address, LPCWSTR role)
+{
+    if (!address || m_dllProviders.empty()) return;
+    std::shared_ptr<Module> owner;
+    {
+        // DllMain may be running on the calling thread. Only inspect the
+        // published image table, never wait on the recursive loader lock here.
+        std::lock_guard<std::mutex> guard(m_lock);
+        for (const auto& candidate : m_modules)
+        {
+            if (!candidate || !candidate->overrideImage || candidate->resourceOnly ||
+                candidate->unloading || !candidate->runtime.Base()) continue;
+            const auto base = reinterpret_cast<ULONG_PTR>(candidate->runtime.Base());
+            if (address < base || address - base >= candidate->runtime.Size()) continue;
+            if (candidate->publishedProcedure) return;
+            candidate->publishedProcedure = true;
+            candidate->pinned = true;
+            owner = candidate;
+            break;
+        }
+    }
+    if (owner) RuntimeDiagnostics::Record(L"DLL OVERRIDE CALLBACK: " + owner->canonicalName +
+        L" retained until process detach for " + role + L".");
 }
 
 bool GuestModuleLoader::GetModuleHandleFromAddress(

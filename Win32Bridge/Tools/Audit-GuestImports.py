@@ -65,13 +65,13 @@ def registered(text):
     names=set(re.findall(r'\bsymbol\.name\s*==\s*L"([^"]+)"',text))
     # Exception helper lookup uses its own `name` parameter instead of symbol.name.
     names.update(re.findall(r'std::wcscmp\(name,\s*L"([^"]+)"',text))
-    names.update(re.findall(r'\bName\(symbol\.name,\s*L"([^"]+)"',text))
     names.update(re.findall(r'\{\s*L"([^"]+)"\s*,\s*reinterpret_cast',text))
     # Named resolver macros may generate narrow and wide variants from one call.
     for line in text.splitlines():
         if re.match(r'\s*(?:CRT_\w+|KERNEL_EXTRA|NATIVE_EXPORT)\(',line):
             names.update(re.findall(r'"([^"]+)"',line))
-    insensitive=set(re.findall(r'_wcsicmp\(symbol\.name\.c_str\(\),\s*L"([^"]+)"',text))
+    insensitive=set(re.findall(r'_wcsicmp\((?:symbol|canonical)\.name\.c_str\(\),\s*L"([^"]+)"',text))
+    insensitive.update(re.findall(r'\bName\(symbol\.name,\s*L"([^"]+)"',text))
     return names,{name.lower() for name in insensitive}
 
 def x86_inventory(root):
@@ -119,10 +119,25 @@ def x64_checker(root):
       'msvcp140.dll':['CRT/CrtExceptionPtr.inl'], 'msvcp140_app.dll':['CRT/CrtExceptionPtr.inl'],
       'winbrand.dll':['OptionalContracts.inl'], 'wldp.dll':['OptionalContracts.inl'],
       'user32.dll':['User32Shims.cpp','User32CompatibilityShims.inl','Win32Shims.cpp'],
+      'uxtheme.dll':['CommonControlsShims.cpp'],
+      'shlwapi.dll':['Win32Shims.cpp'],
       'gdi32.dll':['GDI/Gdi32Shims.cpp','GDI/Gdi32CompatibilityShims.inl'],
       'mpr.dll':['MprShims.cpp']}
     inventory={key:registered('\n'.join((root/name).read_text(encoding='utf-8-sig') for name in files)) for key,files in groups.items()}
+    hybrid=(root/'HybridKernel.inl').read_text(encoding='utf-8-sig')
+    for family,dll in (('NT','ntdll.dll'),('KERNEL','kernel32.dll')):
+        inventory[dll][0].update(re.findall(r'HYBRID_'+family+r'\("([^"]+)"',hybrid))
+        inventory[dll][0].update(registered(hybrid)[0])
     inventory['kernelbase.dll']=inventory['kernel32.dll'];inventory['msvcrt.dll']=inventory['ucrtbase.dll']
+    # Only the explicitly forwarded memory functions and the exception surface.
+    crt=(root/'CRT/MsvcrtShims.cpp').read_text(encoding='utf-8-sig')
+    forwarded=crt.split('else if (vcruntime && (',1)[1].split('ImportedSymbol data',1)[0]
+    exceptions=(root/'CRT/CrtExceptions.cpp').read_text(encoding='utf-8-sig')
+    vcrt=set(re.findall(r'CRT_EH_EXPORT\("([^"]+)"',exceptions))
+    vcrt.update(registered(forwarded)[0])
+    vcrt.update({'__C_specific_handler','_CxxThrowException'})
+    for dll in ('vcruntime140.dll','vcruntime140_1.dll','vcruntime140_app.dll','vcruntime140_1_app.dll'):
+        inventory[dll]=(vcrt,set())
     redirects={}
     for dll,name,ordinal,host,target,target_ordinal in re.findall(r'\{ L"([^"]+)", L"([^"]*)", (\d+), L"([^"]+)", L"([^"]*)", (\d+) \}',(root/'GeneratedExportAliases.inl').read_text(encoding='utf-8-sig')):
         redirects[(dll.lower(),'#'+ordinal if int(ordinal) else name)]=(host,'#'+target_ordinal if int(target_ordinal) else target)

@@ -35,8 +35,13 @@ namespace
     std::wstring PropertyKey(LPCWSTR name)
     {
         const ULONG_PTR value = reinterpret_cast<ULONG_PTR>(name);
-        if (value <= 0xffff) return L"#" + std::to_wstring(value);
-        std::wstring key = name ? name : L"";
+        std::wstring key;
+        if (value <= 0xffff)
+        {
+            key = Win32Bridge::Bridge::GuestAtoms::Shared().Name(static_cast<ATOM>(value));
+            if (key.empty()) return L"#" + std::to_wstring(value);
+        }
+        else key = name;
         std::transform(key.begin(), key.end(), key.begin(), [](wchar_t value)
         {
             return static_cast<wchar_t>(towlower(value));
@@ -78,6 +83,42 @@ namespace
         buffer[copied] = '\0';
         return copied;
     }
+
+int WINAPI BridgeDrawTextA(HDC dc, LPSTR text, int length, LPRECT rect, UINT format) try
+{
+    if (!text || !rect || length < -1)
+    {
+        BridgeSetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    constexpr int limit = 1024 * 1024;
+    if (length == -1) length = static_cast<int>(strnlen_s(text, limit + 1));
+    if (length > limit)
+    {
+        BridgeSetLastError(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    std::vector<wchar_t> buffer(static_cast<size_t>(length) + 4);
+    const int count = length ? BridgeMultiByteToWideChar(CP_ACP, 0, text, length, buffer.data(), length) : 0;
+    if (length && !count) return 0;
+    const bool modify = (format & GuestAbi::DrawTextModifyString) != 0;
+    std::vector<wchar_t> original;
+    if (modify) original = buffer;
+    const int result = BridgeDrawTextW(dc, buffer.data(), count, rect, format);
+    if (modify && original != buffer)
+    {
+        // Explicit lengths can describe unterminated strings. Never rewrite
+        // an unchanged input or exceed the documented four extra bytes.
+        if (!BridgeWideCharToMultiByte(CP_ACP, 0, buffer.data(), -1, text, length + 4,
+            nullptr, nullptr)) return 0;
+    }
+    return result;
+}
+catch (const std::bad_alloc&)
+{
+    BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return 0;
+}
 
 BOOL WINAPI BridgeEqualRect(const RECT* left, const RECT* right)
 {
@@ -1299,7 +1340,68 @@ BOOL WINAPI BridgeEnumDisplayMonitors(HDC dc, const RECT* clip, GuestMonitorEnum
 
 BOOL WINAPI BridgeSystemParametersInfoA(UINT action, UINT parameter, PVOID value, UINT flags)
 {
+    if (action == 0x001fu) return QueryGuestIconTitleFont(value, true);
     return BridgeSystemParametersInfoW(action, parameter, value, flags);
+}
+
+int WINAPI BridgeGetKeyNameTextW(LONG parameter, LPWSTR output, int capacity)
+{
+    if (!output || capacity <= 0) return 0;
+    output[0] = 0;
+    const UINT scan = (static_cast<UINT>(parameter) >> 16) & 0xff;
+    if (!scan || capacity == 1) return 0;
+    // A few hosts expose USER32 exports that return ERROR_CALL_NOT_IMPLEMENTED.
+    // A successful name lookup needs no HWND, layout handle or guest callback.
+    using NativeName = int (WINAPI*)(LONG, LPWSTR, int);
+    const DWORD saved = ::GetLastError();
+    static const NativeName native = []() -> NativeName {
+        HMODULE user = nullptr;
+        if (!::GetModuleHandleExW(0, L"user32.dll", &user)) return nullptr;
+        auto query = reinterpret_cast<NativeName>(::GetProcAddress(user, "GetKeyNameTextW"));
+        wchar_t probe[32]{};
+        if (query && query(0x001d0000, probe, 32) > 0 && probe[0]) return query;
+        ::FreeLibrary(user);
+        return nullptr;
+    }();
+    const int length = native ? native(parameter, output, capacity) : 0;
+    ::SetLastError(saved);
+    if (length > 0 && length < capacity && output[0]) return length;
+    const bool extended = (parameter & 0x01000000) != 0;
+    const UINT key = BridgeMapVirtualKeyW(scan | (extended ? 0xe000u : 0u),
+        (parameter & 0x02000000) ? 1 : 3);
+    struct Key { UINT code; LPCWSTR name; };
+    static const Key keys[] = {
+        {VK_CONTROL,L"Ctrl"},{VK_LCONTROL,L"Ctrl"},{VK_RCONTROL,L"Right Ctrl"},
+        {VK_SHIFT,L"Shift"},{VK_LSHIFT,L"Shift"},{VK_RSHIFT,L"Right Shift"},
+        {VK_MENU,L"Alt"},{VK_LMENU,L"Alt"},{VK_RMENU,L"Right Alt"},
+        {VK_BACK,L"Backspace"},{VK_ESCAPE,L"Esc"},{VK_TAB,L"Tab"},{VK_RETURN,L"Enter"},
+        {VK_SPACE,L"Space"},{VK_PRIOR,L"Page Up"},{VK_NEXT,L"Page Down"},{VK_END,L"End"},
+        {VK_HOME,L"Home"},{VK_INSERT,L"Insert"},{VK_DELETE,L"Delete"},{VK_CAPITAL,L"Caps Lock"},
+        {VK_LEFT,L"Left"},{VK_RIGHT,L"Right"},{VK_DOWN,L"Down"},{VK_UP,L"Up"},
+        {VK_NUMLOCK,L"Num Lock"},{VK_SCROLL,L"Scroll Lock"},{VK_LWIN,L"Left Windows"},
+        {VK_RWIN,L"Right Windows"},{VK_APPS,L"Application"}
+    };
+    wchar_t buffer[16]{};
+    LPCWSTR text = buffer;
+    if (key >= VK_F1 && key <= VK_F24)
+        swprintf_s(buffer, L"F%u", key - VK_F1 + 1);
+    else if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9)
+        swprintf_s(buffer, L"Num %u", key - VK_NUMPAD0);
+    else
+    {
+        buffer[0] = static_cast<wchar_t>(BridgeMapVirtualKeyW(key, 2));
+        for (const auto& item : keys)
+            if (item.code == key) { text = item.name; break; }
+    }
+    const auto count = (std::min)(wcslen(text), static_cast<size_t>(capacity - 1));
+    std::copy_n(text, count, output);
+    output[count] = 0;
+    return static_cast<int>(count);
+}
+
+HWND WINAPI BridgeGetDesktopWindow()
+{
+    return CurrentManagerOrFail() ? GuestWindowManager::DesktopHandle() : nullptr;
 }
 
 HDC WINAPI BridgeGetWindowDC(HWND window) { return BridgeGetDC(window); }
@@ -1713,6 +1815,18 @@ BOOL WINAPI BridgeSetScrollRange(HWND window, int bar, int minimum, int maximum,
     return BridgeGetLastError() == ERROR_SUCCESS;
 }
 
+BOOL WINAPI BridgeEnableScrollBar(HWND window, UINT bar, UINT flags)
+{
+    if (bar > SB_BOTH || flags > 3) { BridgeSetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (bar == SB_CTL) return static_cast<BOOL>(BridgeSendMessageW(window, 0x00e4u, flags, 0));
+    auto* manager = CurrentManagerOrFail();
+    if (!manager) return FALSE;
+    DWORD error = ERROR_SUCCESS;
+    const BOOL changed = manager->EnableGuestScrollBar(window, static_cast<int>(bar), flags, &error);
+    if (error) BridgeSetLastError(error);
+    return changed;
+}
+
 BOOL WINAPI BridgeShowScrollBar(HWND window, int bar, BOOL show)
 {
     if (!BridgeIsWindow(window)) return FALSE;
@@ -1724,9 +1838,95 @@ BOOL WINAPI BridgeShowScrollBar(HWND window, int bar, BOOL show)
     return TRUE;
 }
 
-BOOL WINAPI BridgeScrollWindow(HWND window, int, int, const RECT*, const RECT*)
+int WINAPI BridgeScrollWindowEx(HWND window, int dx, int dy, const RECT* scroll, const RECT* clip,
+    HRGN updateRegion, RECT* updateRect, UINT flags) try
 {
-    return BridgeInvalidateRect(window, nullptr, FALSE);
+    constexpr UINT moveChildren = 1, invalidate = 2, erase = 4;
+    auto* manager = CurrentManagerOrFail();
+    RECT client{};
+    if (!manager || !BridgeGetClientRect(window, &client)) return ERROR;
+    const MiniGdi::Rect bounds{client.left, client.top, client.right, client.bottom};
+    auto restrictToClient = [&bounds](const RECT* r) {
+        if (!r) return bounds;
+        if (r->right <= r->left || r->bottom <= r->top) return MiniGdi::Rect{};
+        return MiniGdi::IntersectRect(bounds, {r->left, r->top, r->right, r->bottom});
+    };
+    const auto source = restrictToClient(scroll);
+    const auto targetClip = restrictToClient(clip);
+    auto shift = [](int position, int delta) {
+        const auto sum = static_cast<long long>(position) + delta;
+        return static_cast<int>((std::clamp)(sum, static_cast<long long>(INT_MIN),
+            static_cast<long long>(INT_MAX)));
+    };
+    const MiniGdi::Rect moved{shift(source.left, dx), shift(source.top, dy),
+        shift(source.right, dx), shift(source.bottom, dy)};
+    const auto destination = MiniGdi::IntersectRect(moved, targetClip);
+    auto dirty = MiniGdi::SubtractRegion(MiniGdi::RectRegion(MiniGdi::IntersectRect(source, targetClip)),
+        MiniGdi::RectRegion(destination));
+    if ((dx || dy) && !destination.Empty() && !source.Empty())
+    {
+        MiniGdi::Region pending;
+        DWORD error = ERROR_SUCCESS;
+        manager->GetGuestUpdateRegion(window, &pending, FALSE, &error);
+        const auto affected = MiniGdi::RectRegion(destination);
+        HDC dc = BridgeGetDC(window);
+        if (!dc) return ERROR;
+        const BOOL copied = BridgeBitBlt(dc, destination.left, destination.top,
+            destination.right - destination.left, destination.bottom - destination.top,
+            dc, destination.left - dx, destination.top - dy, GuestAbi::RasterOpSrcCopy);
+        BridgeReleaseDC(window, dc);
+        if (!copied) return ERROR;
+        if (!pending.Empty())
+        {
+            auto translated = MiniGdi::IntersectRegion(pending, MiniGdi::RectRegion(source));
+            for (auto& r : translated.rectangles)
+                r = {shift(r.left, dx), shift(r.top, dy), shift(r.right, dx), shift(r.bottom, dy)};
+            translated = MiniGdi::IntersectRegion(translated, affected);
+            if (!translated.Empty()) manager->InvalidateGuestRegion(window, translated, FALSE, nullptr);
+            dirty = MiniGdi::UnionRegion(dirty, translated);
+        }
+    }
+    if ((flags & moveChildren) && (dx || dy))
+    {
+        for (HWND child : manager->SnapshotGuestWindows(window, false))
+        {
+            RECT r{};
+            if (!BridgeGetWindowRect(child, &r)) continue;
+            BridgeMapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&r), 2);
+            if (scroll && MiniGdi::IntersectRect(source, {r.left, r.top, r.right, r.bottom}).Empty()) continue;
+            BridgeSetWindowPos(child, nullptr, shift(r.left, dx), shift(r.top, dy), 0, 0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    if ((flags & invalidate) && !dirty.Empty())
+        manager->InvalidateGuestRegion(window, dirty, (flags & erase) != 0, nullptr);
+    if (updateRegion && !BridgeAssignRegion(updateRegion, dirty))
+    {
+        BridgeSetLastError(ERROR_INVALID_HANDLE);
+        return ERROR;
+    }
+    if (updateRect)
+    {
+        const auto box = dirty.Bounds();
+        const RECT out{box.left, box.top, box.right, box.bottom};
+        if (!CopyUser32Value(&out, updateRect))
+        {
+            BridgeSetLastError(ERROR_NOACCESS);
+            return ERROR;
+        }
+    }
+    return dirty.Empty() ? NULLREGION : dirty.rectangles.size() == 1 ? SIMPLEREGION : COMPLEXREGION;
+}
+catch (const std::bad_alloc&)
+{
+    BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return ERROR;
+}
+
+BOOL WINAPI BridgeScrollWindow(HWND window, int dx, int dy, const RECT* scroll, const RECT* clip)
+{
+    return BridgeScrollWindowEx(window, dx, dy, scroll, clip, nullptr, nullptr,
+        scroll ? 6u : 7u) != ERROR;
 }
 
 BOOL WINAPI BridgeSetLayeredWindowAttributes(HWND window, COLORREF, BYTE, DWORD)
@@ -1949,6 +2149,65 @@ BOOL WINAPI BridgeGetMenuBarInfo(HWND window, LONG objectId, LONG itemId, GuestM
     info->fFocused = itemId > 0 ? TRUE : FALSE;
     return info->hMenu != nullptr;
 }
+
+int ReadWindowShape(HWND window, HRGN destination, RECT* bounds) try
+{
+    auto* manager = CurrentManagerOrFail();
+    if (!manager) return ERROR;
+    DWORD error = ERROR_SUCCESS;
+    MiniGdi::Region shape;
+    if (!manager->GetGuestWindowRegion(window, shape, &error))
+    {
+        if (error) BridgeSetLastError(error);
+        return ERROR;
+    }
+    if (bounds)
+    {
+        const auto box = shape.Bounds();
+        *bounds = {box.left, box.top, box.right, box.bottom};
+    }
+    else if (!BridgeAssignRegion(destination, shape))
+    {
+        BridgeSetLastError(ERROR_INVALID_HANDLE);
+        return ERROR;
+    }
+    return shape.Empty() ? NULLREGION : shape.rectangles.size() == 1 ? SIMPLEREGION : COMPLEXREGION;
+}
+catch (...) { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return ERROR; }
+
+int WINAPI BridgeGetWindowRgn(HWND window, HRGN region)
+{
+    return ReadWindowShape(window, region, nullptr);
+}
+
+int WINAPI BridgeGetWindowRgnBox(HWND window, RECT* bounds)
+{
+    if (!bounds) { BridgeSetLastError(ERROR_INVALID_PARAMETER); return ERROR; }
+    return ReadWindowShape(window, nullptr, bounds);
+}
+
+int WINAPI BridgeSetWindowRgn(HWND window, HRGN region, BOOL redraw) try
+{
+    auto* manager = CurrentManagerOrFail();
+    if (!manager) return 0;
+    MiniGdi::Region shape;
+    if (region && !BridgeCopyRegion(region, &shape))
+    {
+        BridgeSetLastError(ERROR_INVALID_HANDLE);
+        return 0;
+    }
+    DWORD error = ERROR_SUCCESS;
+    if (!manager->SetGuestWindowRegion(window, region ? &shape : nullptr, redraw, &error))
+    {
+        BridgeSetLastError(error);
+        return 0;
+    }
+    // SetWindowRgn transfers ownership only on success. The window retains
+    // an immutable copy, not a reference to a mutable application handle.
+    if (region) BridgeDeleteRegion(region);
+    return 1;
+}
+catch (...) { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
 
 int WINAPI BridgeGetUpdateRgn(HWND window, HRGN region, BOOL erase)
 {

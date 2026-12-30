@@ -246,6 +246,7 @@ namespace Bridge
     BOOL WINAPI BridgeWow64DisableWow64FsRedirection(PVOID* oldValue);
     BOOL WINAPI BridgeWow64RevertWow64FsRedirection(PVOID oldValue);
     void WINAPI BridgeFreeLibraryAndExitThread(HMODULE module, DWORD exitCode);
+    void WINAPI BridgeExitThread(DWORD exitCode);
     BOOL WINAPI BridgeIsWow64Process(HANDLE process, PBOOL wow64Process);
     HLOCAL WINAPI BridgeLocalReAlloc(HLOCAL memory, SIZE_T bytes, UINT flags);
     SIZE_T WINAPI BridgeLocalSize(HLOCAL memory);

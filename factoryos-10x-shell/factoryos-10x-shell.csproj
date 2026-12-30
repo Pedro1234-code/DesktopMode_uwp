@@ -195,6 +195,7 @@
     <Compile Include="Services\Helpers\ShellDiagnostics.cs" />
     <Compile Include="Services\Helpers\UpdateCheckService.cs" />
     <Compile Include="Services\Files\ArchiveService.cs" />
+    <Compile Include="Services\Files\ArchiveService.Native.cs" />
     <Compile Include="Services\Files\DesktopItems.cs" />
     <Compile Include="Services\Files\NativeFolderListing.cs" />
     <Compile Include="Controls\SettingsWindow.DevicePortal.cs">
@@ -389,6 +390,13 @@
     <Content Include="..\Win32Bridge\Bridge\X86\Tiramisu\LICENSE">
       <Link>ThirdPartyNotices\Tiramisu-X86.txt</Link>
     </Content>
+    <Content Include="..\Win32Bridge\GuestApps\7-Zip\7z.dll" Condition="'$(Platform)'=='x64'">
+      <Link>ArchiveTools\7z.dll</Link>
+    </Content>
+    <Content Include="..\Win32Bridge\GuestApps\7-Zip\License.txt" Condition="'$(Platform)'=='x64'">
+      <Link>ArchiveTools\License.txt</Link>
+    </Content>
+    <Content Include="ArchiveTools\Notice.txt" Condition="'$(Platform)'=='x64'" />
     <Content Include="..\Win32Bridge\GuestApps\cmd\cmd.exe">
       <Link>GuestRuntimeDefaults\Windows\System32\cmd.exe</Link>
     </Content>
@@ -403,6 +411,20 @@
     </Content>
     <Content Include="..\Win32Bridge\GuestApps\Staged\TestApps\*.exe;..\Win32Bridge\GuestApps\Staged\TestApps\X86Dependency*.dll">
       <Link>GuestRuntimeDefaults\Windows\test_apps\%(Filename)%(Extension)</Link>
+    </Content>
+    <!-- Optional local x64 validation bundle, prepared by Build-LiberNTGraphics.py. -->
+    <Content Include="..\Win32Bridge\GuestApps\Staged\LiberNTGraphics\LiberNTGraphics.exe;..\Win32Bridge\GuestApps\Staged\LiberNTGraphics\LiberNTGraphics.exe.dll-overrides;..\Win32Bridge\GuestApps\Staged\LiberNTGraphics\libernt-user32.dll;..\Win32Bridge\GuestApps\Staged\LiberNTGraphics\libernt-gdi32.dll;..\Win32Bridge\GuestApps\Staged\LiberNTGraphics\bridgewin32u.dll" Condition="'$(Platform)'=='x64' And Exists('..\Win32Bridge\GuestApps\Staged\LiberNTGraphics\LiberNTGraphics.exe.dll-overrides')">
+      <Link>GuestRuntimeDefaults\Windows\test_apps\LiberNTGraphics\%(Filename)%(Extension)</Link>
+    </Content>
+    <!-- Optional, isolated comctl32 + graphics profile. Do not stage temporary linker outputs. -->
+    <Content Include="..\Win32Bridge\GuestApps\Staged\LiberNTCrt\*.exe;..\Win32Bridge\GuestApps\Staged\LiberNTCrt\*.exe.dll-overrides;..\Win32Bridge\GuestApps\Staged\LiberNTCrt\ucrtbase.dll;..\Win32Bridge\GuestApps\Staged\LiberNTCrt\msvcrt.dll" Condition="'$(Platform)'=='x64' And Exists('..\Win32Bridge\GuestApps\Staged\LiberNTCrt\CrtValidation.exe.dll-overrides')">
+      <Link>GuestRuntimeDefaults\Windows\test_apps\LiberNTCrt\%(Filename)%(Extension)</Link>
+    </Content>
+    <Content Include="..\Win32Bridge\GuestApps\Staged\LiberNTCombined\ucrtbase.dll" Condition="'$(Platform)'=='x64' And Exists('..\Win32Bridge\GuestApps\Staged\LiberNTCombined\ucrtbase.dll')">
+      <Link>GuestRuntimeDefaults\Windows\test_apps\LiberNTCombined\%(Filename)%(Extension)</Link>
+    </Content>
+    <Content Include="..\Win32Bridge\GuestApps\Staged\LiberNTCombined\LiberNTControls.exe;..\Win32Bridge\GuestApps\Staged\LiberNTCombined\LiberNTControls.exe.dll-overrides;..\Win32Bridge\GuestApps\Staged\LiberNTCombined\comctl32.dll;..\Win32Bridge\GuestApps\Staged\LiberNTCombined\libernt-user32.dll;..\Win32Bridge\GuestApps\Staged\LiberNTCombined\libernt-gdi32.dll;..\Win32Bridge\GuestApps\Staged\LiberNTCombined\bridgewin32u.dll;..\Win32Bridge\GuestApps\Staged\LiberNTCombined\libernt-mmio.dll" Condition="'$(Platform)'=='x64' And Exists('..\Win32Bridge\GuestApps\Staged\LiberNTCombined\LiberNTControls.exe.dll-overrides')">
+      <Link>GuestRuntimeDefaults\Windows\test_apps\LiberNTCombined\%(Filename)%(Extension)</Link>
     </Content>
     <Content Include="..\Win32Bridge\GuestApps\pt-BR\notepad.exe.mui">
       <Link>GuestRuntimeDefaults\Windows\pt-BR\notepad.exe.mui</Link>
@@ -601,6 +623,20 @@
     <VisualStudioVersion>14.0</VisualStudioVersion>
   </PropertyGroup>
   <Import Project="$(MSBuildExtensionsPath)\Microsoft\WindowsXaml\v$(VisualStudioVersion)\Microsoft.Windows.UI.Xaml.CSharp.targets" />
+  <!-- Separate physical items keep AppX from collapsing the private test copies
+       and the guest's default System32 into one destination. -->
+  <ItemGroup Condition="'$(Platform)'=='x64'">
+    <LiberNTGuestImage Include="..\Win32Bridge\GuestApps\Staged\LiberNTCrt\ucrtbase.dll;..\Win32Bridge\GuestApps\Staged\LiberNTCrt\msvcrt.dll" />
+    <LiberNTGuestImage Include="..\Win32Bridge\GuestApps\Staged\LiberNTCombined\comctl32.dll;..\Win32Bridge\GuestApps\Staged\LiberNTCombined\libernt-user32.dll;..\Win32Bridge\GuestApps\Staged\LiberNTCombined\libernt-gdi32.dll;..\Win32Bridge\GuestApps\Staged\LiberNTCombined\bridgewin32u.dll;..\Win32Bridge\GuestApps\Staged\LiberNTCombined\libernt-mmio.dll" />
+    <Content Include="@(LiberNTGuestImage->'$(IntermediateOutputPath)LiberNTSystem\%(Filename)%(Extension)')">
+      <Link>GuestRuntimeDefaults\Windows\System32\%(Filename)%(Extension)</Link>
+    </Content>
+  </ItemGroup>
+  <Target Name="StageLiberNTGuestSystem" BeforeTargets="PrepareForBuild;AssignTargetPaths" Condition="'$(Platform)'=='x64'">
+    <Copy SourceFiles="@(LiberNTGuestImage)" DestinationFolder="$(IntermediateOutputPath)LiberNTSystem" SkipUnchangedFiles="true">
+      <Output TaskParameter="CopiedFiles" ItemName="FileWrites" />
+    </Copy>
+  </Target>
   <!-- To modify your build process, add your task inside one of the targets below and uncomment it. 
        Other similar extension points exist, see Microsoft.Common.targets.
   <Target Name="BeforeBuild">

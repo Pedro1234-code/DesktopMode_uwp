@@ -903,7 +903,9 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeWow64RevertWow64FsRedirection(PVOID)
 void WINAPI Win32Bridge::Bridge::BridgeFreeLibraryAndExitThread(HMODULE module, DWORD exitCode)
 {
     BridgeFreeLibrary(module);
-    ::ExitThread(exitCode);
+    // Return through the same guest exit boundary as ExitThread. Ending
+    // the host thread here would skip FLS, DLL detach and worker completion.
+    BridgeExitThread(exitCode);
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeIsWow64Process(HANDLE, PBOOL wow64Process)

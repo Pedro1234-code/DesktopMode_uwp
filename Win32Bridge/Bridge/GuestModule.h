@@ -69,7 +69,8 @@ namespace Bridge
             std::shared_ptr<GuestStorageContext> storage,
             ImportResolver resolver,
             std::shared_ptr<GuestKernelContext> kernel = {},
-            const std::vector<CrtStartupFile>& inherited = {});
+            const std::vector<CrtStartupFile>& inherited = {},
+            const PeImageInfo* mainImage = nullptr);
         ~GuestModuleLoader();
 
         bool LoadLibrary(
@@ -83,7 +84,9 @@ namespace Bridge
         ImportResolution ResolveImport(const ImportedSymbol& symbol, DWORD searchFlags = 0,
             DWORD* win32Error = nullptr);
         ImportResolution ResolveStaticImport(const ImportedSymbol& symbol);
-        bool HasApplicationDllOverride(LPCWSTR requestedName) const;
+        bool HasDllProvider(LPCWSTR requestedName) const;
+        // Retain only selected DLLs that actually published USER callbacks.
+        void RetainProcedureProvider(ULONG_PTR address, LPCWSTR role);
         bool GetModuleHandle(LPCWSTR requestedName, HMODULE* module, DWORD* win32Error,
             bool addReference = false, bool pin = false) const;
         bool GetModuleHandleFromAddress(
@@ -128,8 +131,10 @@ namespace Bridge
         struct Module;
         struct ModuleCandidate;
 
+        struct DllProvider;
         void ReadApplicationDllOverrides();
-        std::wstring ApplicationDllOverridePath(LPCWSTR requestedName) const;
+        void ConfigureSystemDlls(const PeImageInfo& mainImage);
+        std::wstring DllProviderPath(LPCWSTR requestedName) const;
         ImportResolution ResolveModuleImport(const ImportedSymbol& symbol,
             const std::shared_ptr<Module>& importer, DWORD searchFlags, DWORD* win32Error,
             LPCWSTR searchPath = nullptr, LPCWSTR dependencyDirectory = nullptr,
@@ -162,7 +167,8 @@ namespace Bridge
         std::mutex m_exceptionThreadLock;
         std::unordered_map<DWORD, std::unique_ptr<CrtThreadExceptionState>> m_exceptionThreads;
         ImportResolver m_resolver;
-        std::vector<std::wstring> m_applicationDllOverrides;
+        // Keys are frozen before the loader is published. A null entry opts out.
+        std::unordered_map<std::wstring, std::shared_ptr<DllProvider>> m_dllProviders;
         // The native loader serializes mapping, import snapping and entry-point
         // notification under a re-entrant loader lock.  Dependency loading is
         // recursive on the owning thread, hence std::recursive_mutex rather

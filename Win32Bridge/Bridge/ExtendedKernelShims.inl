@@ -402,6 +402,42 @@ bool CheckMemoryCopyRange(ULONG_PTR address, SIZE_T size, bool writing)
     return true;
 }
 
+BOOL WINAPI BridgeIsBadWritePtr(LPVOID address, UINT_PTR size)
+{
+    return !CheckMemoryCopyRange(reinterpret_cast<ULONG_PTR>(address), size, true);
+}
+
+BOOL WINAPI BridgeIsBadReadPtr(LPCVOID address, UINT_PTR size)
+{
+    return !CheckMemoryCopyRange(reinterpret_cast<ULONG_PTR>(address), size, false);
+}
+
+BOOL WINAPI BridgeIsBadCodePtr(FARPROC address)
+{
+    return BridgeIsBadReadPtr(reinterpret_cast<LPCVOID>(address), 1);
+}
+
+template<class Char>
+BOOL WINAPI BridgeIsBadStringPtr(const Char* text, UINT_PTR limit)
+{
+    // Probe only up to the first terminator. A valid string may end at the
+    // last readable byte before an inaccessible page, even with limit == -1.
+    if (!limit) return FALSE;
+    if (!text) return TRUE;
+    __try
+    {
+        const volatile Char* p = text;
+        while (limit-- && *p) ++p;
+        return FALSE;
+    }
+    __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
+              GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ?
+              EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+    {
+        return TRUE;
+    }
+}
+
 BOOL WINAPI BridgeReadProcessMemory(HANDLE process, LPCVOID source, LPVOID target, SIZE_T count, SIZE_T* copied)
 {
     SIZE_T done = 0;
@@ -1875,6 +1911,11 @@ ImportResolution ResolveExtendedKernelImport(const ImportedSymbol& symbol){
     KERNEL_EXTRA("SetLocalTime",BridgeSetLocalTime)
     KERNEL_EXTRA("DebugBreak",BridgeDebugBreak)
     KERNEL_EXTRA("VirtualQuery",BridgeVirtualQuery)
+    KERNEL_EXTRA("IsBadWritePtr",BridgeIsBadWritePtr)
+    KERNEL_EXTRA("IsBadReadPtr",BridgeIsBadReadPtr)
+    KERNEL_EXTRA("IsBadCodePtr",BridgeIsBadCodePtr)
+    KERNEL_EXTRA("IsBadStringPtrA",BridgeIsBadStringPtr<char>)
+    KERNEL_EXTRA("IsBadStringPtrW",BridgeIsBadStringPtr<wchar_t>)
     KERNEL_EXTRA("VirtualAllocEx",BridgeVirtualAllocEx)
     KERNEL_EXTRA("VirtualFreeEx",BridgeVirtualFreeEx)
     KERNEL_EXTRA("VirtualProtectEx",BridgeVirtualProtectEx)

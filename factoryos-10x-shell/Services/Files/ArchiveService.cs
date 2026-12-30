@@ -41,7 +41,7 @@ namespace factoryos_10x_shell.Services.Files
             : base("This archive requires a password, or the supplied password is incorrect.", inner) { }
     }
 
-    internal static class ArchiveService
+    internal static partial class ArchiveService
     {
         internal static bool IsArchive(StorageFile file)
         {
@@ -77,7 +77,7 @@ namespace factoryos_10x_shell.Services.Files
         }
 
         internal static Task ExtractAsync(StorageFile archiveFile, StorageFolder destination,
-            string password, IProgress<ArchiveProgress> progress, CancellationToken cancellationToken)
+            string password, IProgress<ArchiveProgress> progress, CancellationToken cancellationToken, bool testOnly = false)
         {
             return Task.Run(() =>
             {
@@ -85,6 +85,11 @@ namespace factoryos_10x_shell.Services.Files
                 try
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (TrySevenZip(archiveFile, destination, password, progress, cancellationToken, extractedFiles, testOnly))
+                    {
+                        progress?.Report(new ArchiveProgress { Item = "Completed", Percent = 100 });
+                        return;
+                    }
                     // Enumerating a solid RAR once just to calculate its total can be
                     // nearly as expensive as extracting it. Keep RAR progress
                     // indeterminate and process the archive in a single pass.
@@ -92,7 +97,9 @@ namespace factoryos_10x_shell.Services.Files
                         ? 0
                         : GetUncompressedSize(archiveFile, password);
                     using (Stream input = archiveFile.OpenStreamForReadAsync().GetAwaiter().GetResult())
-                    using (IReader reader = OpenReader(input, archiveFile.FileType, password))
+                    using (IArchive solid = archiveFile.FileType.Equals(".7z", StringComparison.OrdinalIgnoreCase)
+                        ? OpenArchive(input, archiveFile.FileType, password) : null)
+                    using (IReader reader = solid?.ExtractAllEntries() ?? OpenReader(input, archiveFile.FileType, password))
                     {
                         ulong completed = 0;
                         var progressClock = Stopwatch.StartNew();
@@ -111,7 +118,15 @@ namespace factoryos_10x_shell.Services.Files
 
                             if (entry.IsDirectory)
                             {
-                                EnsureFolderAsync(destination, safePath).GetAwaiter().GetResult();
+                                if (!testOnly) EnsureFolderAsync(destination, safePath).GetAwaiter().GetResult();
+                                continue;
+                            }
+                            if (testOnly)
+                            {
+                                using (Stream source = reader.OpenEntryStream())
+                                    CopyWithProgress(source, Stream.Null, ToUnsignedSize(entry.Size), ref completed,
+                                        total, safePath, progress, cancellationToken, progressClock,
+                                        ref lastProgressMilliseconds, copyBuffer);
                                 continue;
                             }
 
@@ -349,7 +364,7 @@ namespace factoryos_10x_shell.Services.Files
             if (string.IsNullOrWhiteSpace(value)) return string.Empty;
             string path = value.Replace('\\', '/');
             string[] segments = path.Split(new[] { '/' }, StringSplitOptions.RemoveEmptyEntries);
-            if (path.StartsWith("/", StringComparison.Ordinal) || segments.Any(segment =>
+            if (path.IndexOf('\0') >= 0 || path.StartsWith("/", StringComparison.Ordinal) || segments.Any(segment =>
                 segment == ".." || segment.EndsWith(" ", StringComparison.Ordinal) ||
                 (segment != "." && segment.EndsWith(".", StringComparison.Ordinal)) || segment.Contains(":")))
                 throw new InvalidDataException("The archive contains an unsafe path.");

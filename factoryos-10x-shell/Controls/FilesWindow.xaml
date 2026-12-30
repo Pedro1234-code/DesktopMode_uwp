@@ -375,6 +375,10 @@
                                 <MenuFlyoutSubItem Tag="ArchiveActions" Text="{i18n:Translate Text='Archive'}">
                                     <MenuFlyoutItem Text="{i18n:Translate Text='Extract here'}" Click="ArchiveExtractHere_Click" />
                                     <MenuFlyoutItem Text="{i18n:Translate Text='Extract to folder...'}" Click="ArchiveExtractTo_Click" />
+                                    <MenuFlyoutItem x:Name="ExtractNamedItem" Click="ArchiveExtractNamed_Click" />
+                                    <MenuFlyoutItem x:Name="ExtractOpenItem" Text="{i18n:Translate Text='Extract and open folder'}" Click="ArchiveExtractOpen_Click" />
+                                    <MenuFlyoutSeparator />
+                                    <MenuFlyoutItem Text="{i18n:Translate Text='Test archive'}" Click="ArchiveTest_Click" />
                                     <MenuFlyoutItem Text="{i18n:Translate Text='Open archive'}" Click="ArchiveOpen_Click" />
                                 </MenuFlyoutSubItem>
                                 <MenuFlyoutSubItem Text="{i18n:Translate Text='Compress to'}">

@@ -8,6 +8,7 @@
 #include "Bridge\\Kernel32Shims.h"
 #include "Bridge\\GDI\\MiniGdi.h"
 #include "Bridge/GuestMetrics.h"
+#include "Bridge/GuestAtoms.h"
 #include "Bridge/GuestResources.h"
 #include "Bridge/GuestStorage.h"
 #include "Bridge/GuestRuntime.h"
@@ -2455,10 +2456,22 @@ HBRUSH WINAPI Win32Bridge::Bridge::BridgeGetSysColorBrush(int color)
         return nullptr;
     }
 
-    // Match the documented WNDCLASS encoding: COLOR_* + 1. FillRect and the
-    // class-background path recognize this non-owning system-brush form.
+    // COLOR_* + 1 is a shorthand accepted by WNDCLASS and FillRect. A
+    // GetSysColorBrush result must also be selectable into a DC by guest DLLs.
+    auto* manager = CurrentManagerOrFail();
+    if (!manager) return nullptr;
+    auto& gdi = manager->Gdi();
+    const unsigned index = MiniGdi::GdiContext::SystemBrushBase + color;
+    auto brush = gdi.StockObject(index);
+    if (brush == MiniGdi::InvalidObject)
+        brush = gdi.CacheStockObject(index, gdi.CreateSolidBrush(GuestSystemColor(color)));
+    if (brush == MiniGdi::InvalidObject)
+    {
+        BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
     BridgeSetLastError(ERROR_SUCCESS);
-    return reinterpret_cast<HBRUSH>(static_cast<ULONG_PTR>(color + 1));
+    return reinterpret_cast<HBRUSH>(static_cast<ULONG_PTR>(brush));
 }
 
 BOOL WINAPI Win32Bridge::Bridge::BridgeAdjustWindowRect(LPRECT rect, DWORD, BOOL hasMenu)
@@ -3963,6 +3976,8 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeEndDialog(HWND dialog, INT_PTR result)
 BOOL WINAPI Win32Bridge::Bridge::BridgeSystemParametersInfoW(
     UINT action, UINT parameter, PVOID value, UINT)
 {
+    if (action == 0x001fu) // SPI_GETICONTITLELOGFONT, including uiParam == 0
+        return QueryGuestIconTitleFont(value, false);
     if (action == SPI_SETDOUBLECLICKTIME)
     {
         const auto manager = CurrentManagerOrFail();
@@ -3981,7 +3996,10 @@ BOOL WINAPI Win32Bridge::Bridge::BridgeSystemParametersInfoW(
     // These scalar queries are frequently used by controls to choose input
     // and animation behavior. They are process-independent policy values in
     // the virtual desktop and must not expose host settings.
-    if (value && action == SPI_GETWHEELSCROLLLINES)
+    constexpr UINT GetFocusBorderWidth = 0x200e, GetFocusBorderHeight = 0x2010;
+    if (value && (action == GetFocusBorderWidth || action == GetFocusBorderHeight))
+        *static_cast<UINT*>(value) = GuestMetrics::Border;
+    else if (value && action == SPI_GETWHEELSCROLLLINES)
         *static_cast<UINT*>(value) = 3;
     else if (value && action == SPI_GETWHEELSCROLLCHARS)
         *static_cast<UINT*>(value) = 3;
@@ -5644,6 +5662,8 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFillRect);
     else if (_wcsicmp(symbol.name.c_str(), L"drawtextw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDrawTextW);
+    else if (_wcsicmp(symbol.name.c_str(), L"drawtexta") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDrawTextA);
     else if (_wcsicmp(symbol.name.c_str(), L"loadstringw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeLoadStringW);
     else if (_wcsicmp(symbol.name.c_str(), L"screentoclient") == 0)
@@ -5760,6 +5780,7 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeChildWindowFromPointEx);
     else if (_wcsicmp(symbol.name.c_str(), L"windowfrompoint") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeWindowFromPoint);
+    else if (_wcsicmp(symbol.name.c_str(), L"getkeynametextw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetKeyNameTextW);
     else if (_wcsicmp(symbol.name.c_str(), L"mapvirtualkeyw") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeMapVirtualKeyW);
     else if (_wcsicmp(symbol.name.c_str(), L"clienttoscreen") == 0)
@@ -5815,6 +5836,7 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
     else if (_wcsicmp(symbol.name.c_str(), L"createdialogparamw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateDialogParamW);
     else if (_wcsicmp(symbol.name.c_str(), L"createdialogparama") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateDialogParamA);
     else if (_wcsicmp(symbol.name.c_str(), L"drawtextexw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeDrawTextExW);
+    else if (_wcsicmp(symbol.name.c_str(), L"getdesktopwindow") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetDesktopWindow);
     else if (_wcsicmp(symbol.name.c_str(), L"getancestor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetAncestor);
     else if (_wcsicmp(symbol.name.c_str(), L"findwindoww") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFindWindowW);
     else if (_wcsicmp(symbol.name.c_str(), L"findwindowa") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFindWindowA);
@@ -5939,8 +5961,10 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
     else if (_wcsicmp(symbol.name.c_str(), L"getscrollpos") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetScrollPos);
     else if (_wcsicmp(symbol.name.c_str(), L"getscrollrange") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetScrollRange);
     else if (_wcsicmp(symbol.name.c_str(), L"setscrollrange") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetScrollRange);
+    else if (_wcsicmp(symbol.name.c_str(), L"enablescrollbar") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEnableScrollBar);
     else if (_wcsicmp(symbol.name.c_str(), L"showscrollbar") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeShowScrollBar);
     else if (_wcsicmp(symbol.name.c_str(), L"scrollwindow") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeScrollWindow);
+    else if (_wcsicmp(symbol.name.c_str(), L"scrollwindowex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeScrollWindowEx);
     else if (_wcsicmp(symbol.name.c_str(), L"setlayeredwindowattributes") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetLayeredWindowAttributes);
     else if (_wcsicmp(symbol.name.c_str(), L"lockwindowupdate") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeLockWindowUpdate);
     else if (_wcsicmp(symbol.name.c_str(), L"flashwindowex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeFlashWindowEx);
@@ -5965,6 +5989,9 @@ ImportResolution Win32Bridge::Bridge::ResolveUser32Import(const ImportedSymbol& 
     else if (_wcsicmp(symbol.name.c_str(), L"copyacceleratortablea") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCopyAcceleratorTableA);
     else if (_wcsicmp(symbol.name.c_str(), L"getcomboboxinfo") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetComboBoxInfo);
     else if (_wcsicmp(symbol.name.c_str(), L"getmenubarinfo") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetMenuBarInfo);
+    else if (_wcsicmp(symbol.name.c_str(), L"getwindowrgn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowRgn);
+    else if (_wcsicmp(symbol.name.c_str(), L"getwindowrgnbox") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowRgnBox);
+    else if (_wcsicmp(symbol.name.c_str(), L"setwindowrgn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetWindowRgn);
     else if (_wcsicmp(symbol.name.c_str(), L"getupdatergn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetUpdateRgn);
     else if (_wcsicmp(symbol.name.c_str(), L"excludeupdatergn") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeExcludeUpdateRgn);
     else if (_wcsicmp(symbol.name.c_str(), L"mouse_event") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeMouseEvent);

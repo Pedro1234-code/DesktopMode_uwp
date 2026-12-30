@@ -5,6 +5,9 @@
 #include "Bridge/Advapi32Shims.h"
 #include "Bridge/GuestRegistry.h"
 #include "Bridge/ApiSet.h"
+#include "Bridge/LibraryPolicy.h"
+#include "Bridge/LiberNTProviders.h"
+#include "Bridge/GuestAtoms.h"
 #include "Bridge/DirectX/GraphicsShims.h"
 #include "Bridge/DirectX/AudioShims.h"
 #include "Bridge/GuestWindow.h"
@@ -772,7 +775,6 @@ namespace
     {
         const wchar_t* library;
         ULONG_PTR token;
-        bool preferGuestImage = false;
     };
 
     constexpr BridgeSystemModule BridgeSystemModules[] =
@@ -804,24 +806,25 @@ namespace
         { L"cmdext.dll", BridgeSystemModuleBaseToken + 25 },
         { L"winbrand.dll", BridgeSystemModuleBaseToken + 26 },
         { L"wldp.dll", BridgeSystemModuleBaseToken + 27 },
-        { L"msvcp140.dll", BridgeSystemModuleBaseToken + 28, true },
-        { L"msvcp140_app.dll", BridgeSystemModuleBaseToken + 29, true },
+        { L"msvcp140.dll", BridgeSystemModuleBaseToken + 28 },
+        { L"msvcp140_app.dll", BridgeSystemModuleBaseToken + 29 },
         { L"dxgi.dll", BridgeSystemModuleBaseToken + 30 },
         { L"d3d11.dll", BridgeSystemModuleBaseToken + 31 },
         { L"d3d12.dll", BridgeSystemModuleBaseToken + 32 },
         { L"d3dcompiler_47.dll", BridgeSystemModuleBaseToken + 33 },
         { L"psapi.dll", BridgeSystemModuleBaseToken + 34 },
-        { L"dwmapi.dll", BridgeSystemModuleBaseToken + 35, true },
-        { L"uxtheme.dll", BridgeSystemModuleBaseToken + 36, true },
-        { L"wer.dll", BridgeSystemModuleBaseToken + 37, true },
-        { L"powrprof.dll", BridgeSystemModuleBaseToken + 38, true },
+        { L"dwmapi.dll", BridgeSystemModuleBaseToken + 35 },
+        { L"uxtheme.dll", BridgeSystemModuleBaseToken + 36 },
+        { L"wer.dll", BridgeSystemModuleBaseToken + 37 },
+        { L"powrprof.dll", BridgeSystemModuleBaseToken + 38 },
         { L"normaliz.dll", BridgeSystemModuleBaseToken + 39 },
-        { L"winmm.dll", BridgeSystemModuleBaseToken + 40, true },
+        { L"winmm.dll", BridgeSystemModuleBaseToken + 40 },
         { L"propsys.dll", BridgeSystemModuleBaseToken + 41 },
         { L"dwrite.dll", BridgeSystemModuleBaseToken + 42 },
         { L"d2d1.dll", BridgeSystemModuleBaseToken + 43 },
         { L"xaudio2_8.dll", BridgeSystemModuleBaseToken + 44 },
         { L"xaudio2_9.dll", BridgeSystemModuleBaseToken + 45 },
+        { L"xmllite.dll", BridgeSystemModuleBaseToken + 46 },
     };
 
     HMODULE GuestMainModule()
@@ -1160,7 +1163,14 @@ namespace
 
     bool PreferGuestModuleImage(const BridgeSystemModule* module)
     {
-        return module && module->preferGuestImage;
+        // Keep a single WINMM facade for static and dynamic MMIO consumers.
+        // A full app-local override still takes precedence at both call sites.
+        if (module && !_wcsicmp(module->library, L"winmm.dll"))
+        {
+            auto loader = CurrentGuestModuleLoader();
+            if (loader && loader->HasDllProvider(LiberNTProviders::Mmio)) return false;
+        }
+        return module && PreferredLibraryProvider(module->library) != LibraryPreference::BridgeFirst;
     }
 
     bool IsUnqualifiedLibraryName(LPCWSTR name)
@@ -2522,8 +2532,8 @@ HMODULE LookupGuestModuleByName(LPCWSTR moduleName, bool addReference, bool pin)
 {
     const auto systemModule = FindBridgeSystemModule(moduleName);
     auto loader = CurrentGuestModuleLoader();
-    const bool applicationOverride = loader && loader->HasApplicationDllOverride(moduleName);
-    if (PreferGuestModuleImage(systemModule) || applicationOverride)
+    const bool selectedProvider = loader && loader->HasDllProvider(moduleName);
+    if (PreferGuestModuleImage(systemModule) || selectedProvider)
     {
         HMODULE module = nullptr;
         DWORD error = ERROR_MOD_NOT_FOUND;
@@ -2532,7 +2542,7 @@ HMODULE LookupGuestModuleByName(LPCWSTR moduleName, bool addReference, bool pin)
             SetGuestLastError(ERROR_SUCCESS);
             return module;
         }
-        if (applicationOverride || !IsUnqualifiedLibraryName(moduleName) || error != ERROR_MOD_NOT_FOUND)
+        if (selectedProvider || !IsUnqualifiedLibraryName(moduleName) || error != ERROR_MOD_NOT_FOUND)
         {
             SetGuestLastError(error);
             return nullptr;
@@ -3964,9 +3974,9 @@ HMODULE LoadGuestLibrary(LPCWSTR fileName, HANDLE file, DWORD flags, LPCWSTR sea
     const auto systemModule = FindBridgeSystemModule(fileName);
     constexpr DWORD resourceOnlyFlags = 0x00000062u;
     auto loader = CurrentGuestModuleLoader();
-    const bool applicationOverride = loader && (flags & resourceOnlyFlags) == 0 &&
-        loader->HasApplicationDllOverride(fileName);
-    if (systemModule && !PreferGuestModuleImage(systemModule) && !applicationOverride)
+    const bool selectedProvider = loader && (flags & resourceOnlyFlags) == 0 &&
+        loader->HasDllProvider(fileName);
+    if (systemModule && !PreferGuestModuleImage(systemModule) && !selectedProvider)
     {
         SetGuestLastError(ERROR_SUCCESS);
         RuntimeDiagnostics::Record(L"LOAD LIBRARY EX: bridge " + std::wstring(systemModule->library) + L".");
@@ -3983,7 +3993,7 @@ HMODULE LoadGuestLibrary(LPCWSTR fileName, HANDLE file, DWORD flags, LPCWSTR sea
     if (!loader->LoadLibrary(
         fileName, &module, &error, requestedSearchFlags, behaviorFlags, searchPath))
     {
-        if (systemModule && !applicationOverride && error == ERROR_MOD_NOT_FOUND &&
+        if (systemModule && !selectedProvider && error == ERROR_MOD_NOT_FOUND &&
             !behaviorFlags && IsUnqualifiedLibraryName(fileName))
         {
             SetGuestLastError(ERROR_SUCCESS);
@@ -5749,7 +5759,13 @@ static HANDLE CreateGuestFileMapping(
     requestedSize.LowPart = maximumSizeLow;
     ULONGLONG mappingSize = requestedSize.QuadPart;
     ULONGLONG sourceSize = 0;
-    GuestStorageContext::MappedFile backing;
+    std::shared_ptr<GuestFileMapping> mapping;
+    try { mapping = std::make_shared<GuestFileMapping>(); }
+    catch (const std::bad_alloc&)
+    {
+        SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
 
     if (file == INVALID_HANDLE_VALUE)
     {
@@ -5765,7 +5781,9 @@ static HANDLE CreateGuestFileMapping(
         const bool executable = pageProtection == PAGE_EXECUTE_READ ||
             pageProtection == PAGE_EXECUTE_READWRITE || pageProtection == PAGE_EXECUTE_WRITECOPY;
         error = storage ? storage->CaptureMappedFile(file, IsWritableMappingProtection(protection),
-            executable, backing, sourceSize) : ERROR_INVALID_HANDLE;
+            executable, mapping->backing, sourceSize, mappingSize, protection,
+            (protection == PAGE_READONLY || protection == PAGE_WRITECOPY || protection == PAGE_READWRITE)
+                ? &mapping->nativeSection : nullptr) : ERROR_INVALID_HANDLE;
         if (error != ERROR_SUCCESS)
         {
             SetGuestLastError(error);
@@ -5785,19 +5803,9 @@ static HANDLE CreateGuestFileMapping(
         return nullptr;
     }
 
-    std::shared_ptr<GuestFileMapping> mapping;
-    try
-    {
-        mapping = std::make_shared<GuestFileMapping>();
-        mapping->size = static_cast<SIZE_T>(mappingSize);
-        mapping->protection = protection;
-        mapping->backing = std::move(backing);
-    }
-    catch (const std::bad_alloc&)
-    {
-        SetGuestLastError(ERROR_NOT_ENOUGH_MEMORY);
-        return nullptr;
-    }
+    mapping->size = static_cast<SIZE_T>(mappingSize);
+    mapping->protection = protection;
+    const bool fileSection = mapping->nativeSection != nullptr;
     DWORD nativeProtection = protection;
     if (mapping->backing)
     {
@@ -5814,15 +5822,22 @@ static HANDLE CreateGuestFileMapping(
         nativeProtection = executable ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
     }
     // Guest names remain in the bridge namespace, even with native views.
-    mapping->nativeSection = ::CreateFileMappingFromApp(INVALID_HANDLE_VALUE,
-        nullptr, nativeProtection, mappingSize, nullptr);
+    if (!fileSection)
+        mapping->nativeSection = ::CreateFileMappingFromApp(INVALID_HANDLE_VALUE,
+            nullptr, nativeProtection, mappingSize, nullptr);
     if (!mapping->nativeSection)
     {
         SetGuestLastError(::GetLastError());
         return nullptr;
     }
-    if (mapping->backing)
+    if (fileSection)
+        RuntimeDiagnostics::Record(protection == PAGE_READWRITE ?
+            L"FILE MAPPING: native shared writable file section." : protection == PAGE_WRITECOPY ?
+            L"FILE MAPPING: native copy-on-write file section." :
+            L"FILE MAPPING: native read-only file section.");
+    else if (mapping->backing)
     {
+        RuntimeDiagnostics::Record(L"FILE MAPPING: stream-backed section.");
         mapping->memory = static_cast<BYTE*>(::MapViewOfFileFromApp(mapping->nativeSection,
             FILE_MAP_WRITE, 0, mapping->size));
         if (!mapping->memory)
@@ -6225,6 +6240,7 @@ void WINAPI Win32Bridge::Bridge::BridgeRaiseException(
 
 #include "Bridge/NativeGuestShims.inl"
 #include "Bridge/ExtendedKernelShims.inl"
+#include "Bridge/HybridKernel.inl"
 
 namespace
 {
@@ -6479,6 +6495,34 @@ bool Win32Bridge::Bridge::InvokeX86KernelAdapter(LPCWSTR name, const DWORD* a, v
     return false;
 }
 
+namespace
+{
+    ATOM WINAPI BridgeGlobalAddAtomW(LPCWSTR name)
+    {
+        try
+        {
+            const auto atom = GuestAtoms::Shared().Lookup(name, true);
+            if (!atom) BridgeSetLastError(ERROR_INVALID_PARAMETER);
+            return atom;
+        }
+        catch (const std::bad_alloc&) { BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    }
+
+    ATOM WINAPI BridgeGlobalFindAtomW(LPCWSTR name)
+    {
+        const auto atom = GuestAtoms::Shared().Lookup(name, false);
+        if (!atom) BridgeSetLastError(ERROR_FILE_NOT_FOUND);
+        return atom;
+    }
+
+    ATOM WINAPI BridgeGlobalDeleteAtom(ATOM atom)
+    {
+        if (GuestAtoms::Shared().Release(atom)) return 0;
+        BridgeSetLastError(ERROR_INVALID_HANDLE);
+        return atom;
+    }
+}
+
 ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol& symbol)
 {
     auto resolution = CompatibilityCatalog::Resolve(symbol);
@@ -6522,8 +6566,17 @@ ImportResolution Win32Bridge::Bridge::ResolveKernel32Import(const ImportedSymbol
         return resolution;
     }
 
+    if (const auto address = HybridKernelExport(symbol))
+        return {ImportDisposition::NeedsBridge, L"Hybrid NT runtime service.", address};
+
     if (_wcsicmp(symbol.library.c_str(), L"ntdll.dll") != 0)
     {
+        if (symbol.name == L"GlobalAddAtomW")
+            return {ImportDisposition::NeedsBridge, L"Guest global atom", reinterpret_cast<ULONGLONG>(&BridgeGlobalAddAtomW)};
+        if (symbol.name == L"GlobalFindAtomW")
+            return {ImportDisposition::NeedsBridge, L"Guest global atom", reinterpret_cast<ULONGLONG>(&BridgeGlobalFindAtomW)};
+        if (symbol.name == L"GlobalDeleteAtom")
+            return {ImportDisposition::NeedsBridge, L"Guest global atom", reinterpret_cast<ULONGLONG>(&BridgeGlobalDeleteAtom)};
         const auto extra = ResolveExtendedKernelImport(symbol);
         if (extra.targetAddress) return extra;
     }

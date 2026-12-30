@@ -6,8 +6,8 @@ Exit code 10 checks generated fixed-layout adapters with performance counters an
 
 The Win32 target X86Gallery.exe exercises Unicode window creation, child controls, keyboard input and GDI. Type in the edit field and click **Apply text**. The colored panel should display the new text. **Change color** switches between teal and purple. Resize the window and close it. Check X86Gallery.log in the guest temporary directory for events and errors.
 
-Open `C:\Windows\test_apps` in Desktop Mode Files. Each executable has its own
-menu. The graphical apps use buttons. In ConsoleValidation, enter the test
+Open `C:\Windows\test_apps` in Desktop Mode Files. The LiberNT probes run
+automatically. The interactive graphical apps use buttons. In ConsoleValidation, enter the test
 number and press Enter. GraphicsContracts opens a renderer for the selected
 case. Resize the window during rendering, use Space for first-frame tests,
 and press Escape to return to test selection.
@@ -16,7 +16,9 @@ and press Escape to return to test selection.
 | --- | --- |
 | `X86Validation.exe` | PE32 console startup without CRT initialization, static and dynamic TLS, arithmetic, stdcall and cdecl imports, command lines, last error and standard output. Expect `PE32 x86 PASS` and exit code 0. Code 1 indicates a general contract failure, 2 a console write failure, 3 a process heap failure, 4 an MSVCRT failure, 5 a UCRT failure and 6 a temporary file failure (create, write, flush, seek, read, truncate, close and delete). The UCRT check requires ucrtbase.dll on native Windows. |
 | `CrtValidation.exe` | Dynamic CRT, aligned heap and realloc, format/scan, binary stdio, locale and Unicode, thread-local errno, RTTI, unwind and `exception_ptr`. Uses MSVC's FH3 exception format. |
-| `SystemValidation.exe` | Registry, COM, Automation, memory, environment and separate XAudio2 2.8 and 2.9 playback checks. Use Previous and Next to switch pages. Each audio check submits a quiet 250 ms tone and verifies engine passes, guest process and thread identity, buffer context, event signaling and queue drain. Confirm audible output separately. |
+| `SystemValidation.exe` | Five hybrid checks cover geometry, events, semaphore consumption, atomic waits, private views, shared writes and duplicate file cursors. Also covers registry, COM, Automation, memory, environment and separate XAudio2 2.8 and 2.9 playback checks. Use Previous and Next to switch pages. Each audio check submits a quiet 250 ms tone and verifies engine passes, guest process and thread identity, buffer context, event signaling and queue drain. Confirm audible output separately. |
+| `LiberNTGraphics\LiberNTGraphics.exe` | Optional x64 bundle. Checks USER32 and GDI32 routing, drawing, paths, window painting and destruction. The preview shows the raster result for up to 1.5 seconds. Check LiberNTGraphics.log for all three results after automatic exit. |
+| `LiberNTCombined\LiberNTControls.exe` | Optional x64 bundle. Checks providers, ListView and Header class procedures, delayed image list creation, MMIO, desktop, regions, indexed DIBs, notifications, custom draw, label editing and recreation. Exits automatically. Keep each bundle with its DLLs and profile. See [hybrid build instructions](../../Hybrid-NT-x64.md). |
 | `ConsoleValidation.exe` | Cell access when exported, input mode, colors, VT sequences and Unicode through Desktop Mode Terminal. |
 | `Win32Gallery.exe` | Edit, buttons, combo, progress, tabs, tree, ListView, context menus, GDI primitives and DIBs, resource dialog, property-sheet contracts and file picker. |
 | `FileHandleContracts.exe` | File metadata, rename, replacement, locks, mapping and copy-on-write, overlapped and NT I/O, completion ports, loader exports, synchronization and child-process lifecycle. |

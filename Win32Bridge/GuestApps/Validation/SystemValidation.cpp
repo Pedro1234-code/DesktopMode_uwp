@@ -6,6 +6,7 @@
 #include <psapi.h>
 #include <shlwapi.h>
 #include <xaudio2.h>
+#include <xmllite.h>
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
@@ -18,6 +19,286 @@
 
 namespace
 {
+    int HybridGeometry(HWND)
+    {
+        RECT a{-5, 1, 10, 8}, b{2, -3, 11, 5}, expected{2, 1, 10, 5};
+        if (!IntersectRect(&a, &a, &b) || !EqualRect(&a, &expected) ||
+            !PtInRect(&a, POINT{2, 1}) || PtInRect(&a, POINT{10, 5})) return __LINE__;
+        XFORM x{1, 0, 0, 1, 2, -3}, y{2, 0, 0, 3, 1, 4};
+        if (!CombineTransform(&x, &x, &y) || x.eDx != 5 || x.eDy != -5 ||
+            x.eM11 != 2 || x.eM22 != 3 || x.eM12 || x.eM21) return __LINE__;
+        return 0;
+    }
+
+    int HybridWait(HWND)
+    {
+        HANDLE events[] = { CreateEventW(nullptr, TRUE, FALSE, nullptr),
+            CreateEventW(nullptr, TRUE, FALSE, nullptr), CreateEventW(nullptr, FALSE, FALSE, nullptr) };
+        const bool ok = events[0] && events[1] && events[2] &&
+            WaitForSingleObject(events[0], 10) == WAIT_TIMEOUT &&
+            WaitForMultipleObjects(2, events, FALSE, 10) == WAIT_TIMEOUT &&
+            SetEvent(events[1]) && WaitForMultipleObjects(2, events, FALSE, 0) == WAIT_OBJECT_0 + 1 &&
+            WaitForSingleObject(events[1], 0) == WAIT_OBJECT_0 &&
+            SetEvent(events[0]) && WaitForMultipleObjects(2, events, FALSE, 0) == WAIT_OBJECT_0 &&
+            WaitForMultipleObjects(2, events, TRUE, 0) == WAIT_OBJECT_0 &&
+            ResetEvent(events[0]) && ResetEvent(events[1]) && SetEvent(events[2]) &&
+            WaitForMultipleObjects(3, events, FALSE, 0) == WAIT_OBJECT_0 + 2 &&
+            WaitForMultipleObjects(3, events, FALSE, 10) == WAIT_TIMEOUT;
+        for (HANDLE event : events) if (event) CloseHandle(event);
+        return ok ? 0 : __LINE__;
+    }
+
+    int HybridMixed(HWND)
+    {
+        HANDLE objects[] = { CreateEventW(nullptr, FALSE, TRUE, nullptr),
+            CreateSemaphoreW(nullptr, 0, 2, nullptr) };
+        auto check = [&]() -> int
+        {
+            if (!objects[0] || !objects[1]) return __LINE__;
+            // A failed group wait must leave every ready member untouched.
+            if (WaitForMultipleObjects(2, objects, TRUE, 10) != WAIT_TIMEOUT ||
+                WaitForSingleObject(objects[0], 0) != WAIT_OBJECT_0) return __LINE__;
+            LONG previous = -1;
+            if (!ReleaseSemaphore(objects[1], 1, &previous) || previous != 0 ||
+                WaitForMultipleObjects(2, objects, TRUE, 10) != WAIT_TIMEOUT ||
+                !ReleaseSemaphore(objects[1], 1, &previous) || previous != 1 ||
+                !SetEvent(objects[0]) ||
+                WaitForMultipleObjects(2, objects, TRUE, 0) != WAIT_OBJECT_0 ||
+                WaitForSingleObject(objects[0], 0) != WAIT_TIMEOUT ||
+                WaitForMultipleObjects(2, objects, FALSE, 0) != WAIT_OBJECT_0 + 1 ||
+                WaitForMultipleObjects(2, objects, FALSE, 0) != WAIT_TIMEOUT) return __LINE__;
+
+            for (BOOL all : { FALSE, TRUE })
+            {
+                if (all && !SetEvent(objects[0])) return __LINE__;
+                HANDLE workerHandle = nullptr;
+                if (!DuplicateHandle(GetCurrentProcess(), objects[1], GetCurrentProcess(),
+                    &workerHandle, 0, FALSE, DUPLICATE_SAME_ACCESS)) return __LINE__;
+                HANDLE thread = CreateThread(nullptr, 0, [](void* handle) -> DWORD
+                {
+                    Sleep(10);
+                    const BOOL released = ReleaseSemaphore(handle, 1, nullptr);
+                    CloseHandle(handle);
+                    return released ? 0 : 1;
+                }, workerHandle, 0, nullptr);
+                if (!thread)
+                {
+                    CloseHandle(workerHandle);
+                    return __LINE__;
+                }
+                const DWORD result = WaitForMultipleObjects(2, objects, all, 1000);
+                const DWORD joined = WaitForSingleObject(thread, 1000);
+                CloseHandle(thread);
+                if (result != (all ? WAIT_OBJECT_0 : WAIT_OBJECT_0 + 1) ||
+                    joined != WAIT_OBJECT_0 ||
+                    WaitForMultipleObjects(2, objects, FALSE, 0) != WAIT_TIMEOUT) return __LINE__;
+            }
+            return 0;
+        };
+        const int result = check();
+        for (HANDLE object : objects) if (object) CloseHandle(object);
+        return result;
+    }
+
+    int HybridSection(HWND)
+    {
+        wchar_t temp[MAX_PATH]{};
+        struct Sample
+        {
+            wchar_t path[MAX_PATH]{};
+            HANDLE file = INVALID_HANDLE_VALUE, mapping = nullptr;
+            const DWORD* view = nullptr;
+            DWORD* copy = nullptr;
+            DWORD* sibling = nullptr;
+            void Close()
+            {
+                if (mapping) CloseHandle(mapping);
+                if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+                mapping = nullptr;
+                file = INVALID_HANDLE_VALUE;
+            }
+            ~Sample()
+            {
+                if (view) UnmapViewOfFile(view);
+                if (copy) UnmapViewOfFile(copy);
+                if (sibling) UnmapViewOfFile(sibling);
+                Close();
+                if (*path) DeleteFileW(path);
+            }
+        } sample;
+        const DWORD length = GetTempPathW(MAX_PATH, temp);
+        if (!length || length >= MAX_PATH || !GetTempFileNameW(temp, L"wbs", 0, sample.path)) return __LINE__;
+        sample.file = CreateFileW(sample.path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        DWORD value = 0x12345678, written = 0;
+        if (sample.file == INVALID_HANDLE_VALUE ||
+            !WriteFile(sample.file, &value, sizeof(value), &written, nullptr) || written != sizeof(value)) return __LINE__;
+        sample.Close();
+        sample.file = CreateFileW(sample.path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (sample.file == INVALID_HANDLE_VALUE) return __LINE__;
+        BYTE first = 0;
+        DWORD received = 0;
+        if (!ReadFile(sample.file, &first, 1, &received, nullptr) || received != 1 || first != 0x78)
+            return __LINE__;
+        sample.mapping = CreateFileMappingW(sample.file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        if (!sample.mapping) return __LINE__;
+        sample.view = static_cast<const DWORD*>(MapViewOfFile(sample.mapping, FILE_MAP_READ, 0, 0, sizeof(value)));
+        BYTE tail[3]{};
+        if (!ReadFile(sample.file, tail, sizeof(tail), &received, nullptr) || received != sizeof(tail) ||
+            tail[0] != 0x56 || tail[1] != 0x34 || tail[2] != 0x12) return __LINE__;
+        if (!ReadFile(sample.file, &first, 1, &received, nullptr) || received != 0) return __LINE__;
+        LARGE_INTEGER start{};
+        DWORD reread = 0;
+        if (!SetFilePointerEx(sample.file, start, nullptr, FILE_BEGIN) ||
+            !ReadFile(sample.file, &reread, sizeof(reread), &received, nullptr) ||
+            received != sizeof(reread) || reread != value) return __LINE__;
+        CloseHandle(sample.mapping);
+        sample.mapping = CreateFileMappingW(sample.file, nullptr, PAGE_WRITECOPY, 0, 0, nullptr);
+        if (!sample.mapping) return __LINE__;
+        sample.copy = static_cast<DWORD*>(MapViewOfFile(sample.mapping, FILE_MAP_COPY, 0, 0, sizeof(value)));
+        sample.sibling = static_cast<DWORD*>(MapViewOfFile(sample.mapping, FILE_MAP_COPY, 0, 0, sizeof(value)));
+        sample.Close();
+        if (!sample.view || !sample.copy || !sample.sibling || *sample.copy != value) return __LINE__;
+        *sample.copy = 0;
+        return *sample.view == value && *sample.sibling == value ? 0 : __LINE__;
+    }
+
+    int HybridSharedSection(HWND)
+    {
+        struct Sample
+        {
+            wchar_t path[MAX_PATH]{};
+            HANDLE file = INVALID_HANDLE_VALUE, alias = nullptr, rw = nullptr, ro = nullptr;
+            DWORD* writer = nullptr;
+            const DWORD* reader = nullptr;
+            void Close()
+            {
+                if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+                if (alias) CloseHandle(alias);
+                if (rw) CloseHandle(rw);
+                if (ro) CloseHandle(ro);
+                file = INVALID_HANDLE_VALUE;
+                alias = rw = ro = nullptr;
+            }
+            ~Sample()
+            {
+                if (writer) UnmapViewOfFile(writer);
+                if (reader) UnmapViewOfFile(reader);
+                Close();
+                if (*path) DeleteFileW(path);
+            }
+        } sample;
+        wchar_t temp[MAX_PATH]{};
+        const DWORD length = GetTempPathW(MAX_PATH, temp);
+        if (!length || length >= MAX_PATH || !GetTempFileNameW(temp, L"wbw", 0, sample.path)) return __LINE__;
+        sample.file = CreateFileW(sample.path, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
+            CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (sample.file == INVALID_HANDLE_VALUE ||
+            !DuplicateHandle(GetCurrentProcess(), sample.file, GetCurrentProcess(), &sample.alias,
+                0, FALSE, DUPLICATE_SAME_ACCESS)) return __LINE__;
+        const DWORD first = 0x01020304, second = 0x11223344, updated = 0xf0e0d0c0;
+        DWORD n = 0;
+        LARGE_INTEGER zero{}, pos{};
+        if (!WriteFile(sample.file, &first, sizeof(first), &n, nullptr) || n != sizeof(first) ||
+            !WriteFile(sample.alias, &second, sizeof(second), &n, nullptr) || n != sizeof(second) ||
+            !SetFilePointerEx(sample.file, zero, &pos, FILE_CURRENT) || pos.QuadPart != 8 ||
+            !FlushFileBuffers(sample.alias)) return __LINE__;
+        sample.rw = CreateFileMappingW(sample.file, nullptr, PAGE_READWRITE, 0, 0, nullptr);
+        sample.ro = CreateFileMappingW(sample.alias, nullptr, PAGE_READONLY, 0, 0, nullptr);
+        if (!sample.rw || !sample.ro) return __LINE__;
+        sample.writer = static_cast<DWORD*>(MapViewOfFile(sample.rw, FILE_MAP_WRITE, 0, 0, 8));
+        sample.reader = static_cast<const DWORD*>(MapViewOfFile(sample.ro, FILE_MAP_READ, 0, 0, 8));
+        if (!sample.writer || !sample.reader || sample.writer[0] != first ||
+            sample.reader[1] != second) return __LINE__;
+        sample.Close();
+        sample.writer[1] = updated;
+        // A snapshot fallback may persist bytes but cannot pass this independent
+        // section coherence check merely by writing the snapshot back on flush.
+        const bool coherent = sample.reader[1] == updated;
+        if (!FlushViewOfFile(sample.writer + 1, sizeof(updated))) return __LINE__;
+        if (!UnmapViewOfFile(sample.writer)) return __LINE__;
+        sample.writer = nullptr;
+        if (!UnmapViewOfFile(sample.reader)) return __LINE__;
+        sample.reader = nullptr;
+        sample.file = CreateFileW(sample.path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE |
+            FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        DWORD values[2]{};
+        if (sample.file == INVALID_HANDLE_VALUE || !ReadFile(sample.file, values, sizeof(values), &n, nullptr) ||
+            n != sizeof(values) || values[0] != first || values[1] != updated) return __LINE__;
+        return coherent ? 0 : __LINE__;
+    }
+
+    int XmlLibrary(HWND)
+    {
+        struct Resources
+        {
+            HMODULE module = LoadLibraryW(L"xmllite.dll");
+            IXmlReader* reader = nullptr;
+            IXmlWriter* writer = nullptr;
+            IStream* stream = nullptr;
+            ~Resources()
+            {
+                if (reader) reader->Release();
+                if (writer) writer->Release();
+                if (stream) stream->Release();
+                if (module) FreeLibrary(module);
+            }
+        } xml;
+        if (!xml.module || GetModuleHandleW(L"xmllite.dll") != xml.module) return __LINE__;
+        auto create = reinterpret_cast<decltype(&CreateXmlReader)>(
+            GetProcAddress(xml.module, "CreateXmlReader"));
+        if (!create || FAILED(create(__uuidof(IXmlReader),
+            reinterpret_cast<void**>(&xml.reader), nullptr)) || !xml.reader) return __LINE__;
+        auto createWriter = reinterpret_cast<decltype(&CreateXmlWriter)>(
+            GetProcAddress(xml.module, "CreateXmlWriter"));
+        if (!createWriter || FAILED(createWriter(__uuidof(IXmlWriter),
+            reinterpret_cast<void**>(&xml.writer), nullptr)) || !xml.writer) return __LINE__;
+        xml.stream = SHCreateMemStream(nullptr, 0);
+        if (!xml.stream || FAILED(xml.writer->SetOutput(xml.stream)) ||
+            FAILED(xml.writer->SetProperty(XmlWriterProperty_OmitXmlDeclaration, TRUE)) ||
+            FAILED(xml.writer->WriteElementString(nullptr, L"item", nullptr, L"A&B")) ||
+            FAILED(xml.writer->Flush())) return __LINE__;
+        xml.writer->Release();
+        xml.writer = nullptr;
+        LARGE_INTEGER start{};
+        if (FAILED(xml.stream->Seek(start, STREAM_SEEK_SET, nullptr)) ||
+            FAILED(xml.reader->SetInput(xml.stream))) return __LINE__;
+        XmlNodeType type{};
+        const WCHAR* value = nullptr;
+        UINT length = 0;
+        if (xml.reader->Read(&type) != S_OK || type != XmlNodeType_Element ||
+            xml.reader->GetLocalName(&value, &length) != S_OK || !value ||
+            std::wstring_view(value, length) != L"item") return __LINE__;
+        if (xml.reader->Read(&type) != S_OK || type != XmlNodeType_Text ||
+            xml.reader->GetValue(&value, &length) != S_OK || !value ||
+            std::wstring_view(value, length) != L"A&B") return __LINE__;
+        if (xml.reader->Read(&type) != S_OK || type != XmlNodeType_EndElement ||
+            xml.reader->Read(&type) != S_FALSE) return __LINE__;
+        return 0;
+    }
+
+#ifdef BRIDGE_HYBRID_AUTOMATIC
+}
+
+// Same checks as the interactive panel. The isolated runner has no XAML
+// surface, and must not require keystrokes or guest command-line switches.
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
+{
+    Validation::Log log(L"HybridSystem");
+    const struct { LPCWSTR name; int (*run)(HWND); } checks[] = {
+        {L"Geometry", HybridGeometry}, {L"Manual events", HybridWait},
+        {L"Semaphore and atomic wait", HybridMixed}, {L"Private views", HybridSection},
+        {L"Shared writable views", HybridSharedSection}, {L"XmlLite", XmlLibrary}
+    };
+    int failure = 0;
+    for (const auto& test : checks)
+    {
+        const int result = test.run(nullptr);
+        log.Write(Validation::Outcome(result), test.name, result);
+        if (result && !failure) failure = result;
+    }
+    return failure;
+}
+#else
     Validation::Log* registryLog = nullptr;
     constexpr wchar_t RegistryChildArgument[] = L"--registry-child ";
     constexpr wchar_t ErrorModeChildArgument[] = L"--error-mode-child ";
@@ -1828,10 +2109,10 @@ namespace
             if (listed < 2 || listed > devices.size() || devices[listed - 1] || devices[listed - 2])
                 return __LINE__;
             bool listedDrive = false, listedGuid = false;
-            for (const wchar_t* entry = devices.data(); *entry; entry += std::wcslen(entry) + 1)
+            for (const wchar_t* listedName = devices.data(); *listedName; listedName += std::wcslen(listedName) + 1)
             {
-                listedDrive |= _wcsicmp(entry, drive) == 0;
-                listedGuid |= _wcsicmp(entry, guidName.c_str()) == 0;
+                listedDrive |= _wcsicmp(listedName, drive) == 0;
+                listedGuid |= _wcsicmp(listedName, guidName.c_str()) == 0;
             }
             if (!listedDrive || !listedGuid) return __LINE__;
         }
@@ -2652,7 +2933,7 @@ namespace
         if (EnumSystemLocalesEx(nullptr, 0, 0, nullptr) ||
             GetLastError() != ERROR_INVALID_PARAMETER) return __LINE__;
 
-        constexpr LCID portuguese = 0x0416;
+        static constexpr LCID portuguese = 0x0416;
         static thread_local unsigned legacyCallbacks = 0;
         static thread_local bool legacyMatches = false;
         legacyCallbacks = 0;
@@ -2681,7 +2962,7 @@ namespace
 
     int LocaleContracts(HWND)
     {
-        constexpr LCID portuguese = 0x0416;
+        static constexpr LCID portuguese = 0x0416;
         constexpr LCID english = 0x0409;
         wchar_t locale[LOCALE_NAME_MAX_LENGTH]{};
         if (!LCIDToLocaleName(portuguese, locale, ARRAYSIZE(locale), 0) ||
@@ -3340,6 +3621,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
         {L"Environment and expansion", Environment}, {L"Temporary path policy", TemporaryPathPolicy},
         {L"Private profile contracts", PrivateProfileContracts},
         {L"ANSI system paths and drives", AnsiSystemPaths},
+        {L"Hybrid USER32 and GDI32 geometry", HybridGeometry},
+        {L"Hybrid manual events, WAIT_ANY and mixed waits", HybridWait},
+        {L"Hybrid auto-reset, semaphore and atomic WAIT_ALL", HybridMixed},
+        {L"Hybrid read and copy-on-write views after close", HybridSection},
+        {L"Hybrid shared writable sections and duplicate cursor", HybridSharedSection},
+        {L"XmlLite DLL and XML entity decoding", XmlLibrary},
         {L"ANSI path and volume metadata", AnsiPathMetadata}, {L"ANSI and OEM file names", FileApiEncoding},
         {L"Computer identity", ComputerIdentity},
         {L"Volume discovery and GUID paths", VolumeDiscovery},
@@ -3374,3 +3661,4 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR command, int)
     Validation::Panel(instance, log, choices, ARRAYSIZE(choices)).Show(L"System validation");
     return 0;
 }
+#endif

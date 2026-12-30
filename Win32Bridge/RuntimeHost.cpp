@@ -1,8 +1,12 @@
 #include "pch.h"
 #include "RuntimeHost.h"
+#include "Bridge/HostWindowProbe.h"
 
 #include <windows.applicationmodel.h>
+#include <windows.system.profile.h>
 
+#include <memory>
+#include <thread>
 #include <vector>
 
 using namespace concurrency;
@@ -84,6 +88,35 @@ namespace
 
 Win32Bridge::RuntimeHost::RuntimeHost()
 {
+}
+
+IAsyncOperation<Win32Bridge::HostWindowResult^>^ Win32Bridge::RuntimeHost::RunHostWindowProbeAsync()
+{
+    return create_async([]() -> task<HostWindowResult^>
+    {
+        const auto version = Windows::System::Profile::AnalyticsInfo::VersionInfo;
+        const std::wstring platform = std::wstring(version->DeviceFamily->Data()) +
+            L" version=" + version->DeviceFamilyVersion->Data();
+        const std::wstring path = std::wstring(ApplicationData::Current->LocalFolder->Path->Data()) +
+            L"\\Win32Bridge-host-window.log";
+
+        // Never pump the shell or a PPL worker's thread messages.
+        task_completion_event<std::wstring> finished;
+        auto frame = std::make_shared<Bridge::HostWindowFrame>();
+        std::thread([path, platform, finished, frame]() mutable
+        {
+            try { finished.set(Bridge::RunHostWindowProbe(path, platform, *frame)); }
+            catch (...) { finished.set_exception(std::current_exception()); }
+        }).detach();
+        return create_task(finished).then([frame](const std::wstring& result)
+        {
+            Platform::Array<unsigned char>^ pixels = nullptr;
+            if (!frame->bgra.empty())
+                pixels = ref new Platform::Array<unsigned char>(frame->bgra.data(),
+                    static_cast<unsigned int>(frame->bgra.size()));
+            return ref new HostWindowResult(ref new String(result.c_str()), frame->width, frame->height, pixels);
+        });
+    });
 }
 
 String^ Win32Bridge::RuntimeHost::DriveRootName::get()

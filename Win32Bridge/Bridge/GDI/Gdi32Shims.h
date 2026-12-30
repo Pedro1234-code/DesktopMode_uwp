@@ -10,6 +10,7 @@ namespace Win32Bridge
 {
 namespace Bridge
 {
+    bool TryHostControl(HDC dc, RECT* box, bool frame, UINT kind, UINT flags);
     HBRUSH WINAPI BridgeCreateSolidBrush(COLORREF color);
     HPEN WINAPI BridgeCreatePen(int style, int width, COLORREF color);
     HFONT WINAPI BridgeCreateFontW(
@@ -31,6 +32,7 @@ namespace Bridge
     BOOL WINAPI BridgeGetTextMetricsW(HDC dc, GuestAbi::TextMetricW* metrics);
     int WINAPI BridgeGetTextFaceW(HDC dc, int characterCapacity, LPWSTR faceName);
     int WINAPI BridgeGetObjectW(HGDIOBJ object, int bufferBytes, LPVOID buffer);
+    BOOL QueryGuestIconTitleFont(void* output, bool ansi);
     HGDIOBJ WINAPI BridgeGetStockObject(int object);
     BOOL WINAPI BridgeDeleteObject(HGDIOBJ object);
     // Shared rectangular-region access used by USER32 update-region APIs.

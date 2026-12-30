@@ -10,6 +10,10 @@ Win32Bridge targets broad application compatibility with Windows 7 x64 (NT 6.1).
 
 Use the [Windows 7 x64 export map](EXPORT-MAP.md) to track API coverage. Prioritize imports and behavior shared by multiple applications, including those required by their dependencies. Validate representative application workflows on the host alongside export coverage.
 
+## Hybrid host architecture
+
+Win32Bridge reuses host NT services by resource family and keeps guest identity and object ownership under the bridge. The x64 implementation includes selected native USER32 and GDI32 operations, offscreen painting for classic controls, read-only file sections, manual event waits, and XmlLite factories. The architecture notes track fallback behavior, desktop test evidence, and pending Xbox validation. [Hybrid-NT-x64.md](Hybrid-NT-x64.md)
+
 ## Compatibility map
 
 ![Win32Bridge progress by API family and subsystem. Green shows implemented milestones, amber shows partial milestones, and slate shows planned milestones.](compatibility-progress.svg)
@@ -45,7 +49,31 @@ The generator follows reference forwarders through named exports, ordinals, and 
 
 Release x64 includes diagnostic stubs by default, including when Visual Studio builds the shell for Xbox deployment. Once actual resolution fails, the loader can satisfy a static import of a function classified by the ReactOS spec. Calling that stub emits the same log message and raises noncontinuable `STATUS_NOT_IMPLEMENTED` through guest exception handling. Dynamic `GetProcAddress` lookups retain their existing behavior. Use `/p:Win32BridgeDiagnosticStubs=false` to disable this in Release x64 or `/p:Win32BridgeDiagnosticStubs=true` to enable it in another x64 configuration.
 
+### Reusing x64 libraries
+
+The [XmlLite provider](Bridge/HostXmlLite.h) binds the six named Windows SDK reader and writer factories to the host through WindowsApp.lib. The application supplies COM streams, so opening a virtual file remains the responsibility of the guest file and stream services. The provider requires no Windows 7 files. The SDK imports require an OS with the corresponding XmlLite contracts.
+
+At x64 preparation, `HOST INVENTORY` records exports visible in already loaded modules. A plus indicates an address returned by GetProcAddress, a minus indicates lookup failure, and “not observed” means the module was absent from the snapshot. The snapshot depends on what the shell has loaded, including the runtime's own dependencies.
+
+Run **XmlLite DLL and XML entity decoding** in SystemValidation to check module identity, dynamic lookup, writing and reading an in-memory XML document, entity decoding and end of document. To compare a guest implementation, place a compatible x64 xmllite.dll beside the executable and list it in SystemValidation.exe.dll-overrides. Check for `DLL OVERRIDE ACTIVE` in the runtime log to verify image selection. Use separate sessions for the two runs.
+
+The [library preference policy](Bridge/LibraryPolicy.h) selects guest-first resolution for MSVCP140 and its app variant. Explicit loads of DWMAPI, UXTHEME, WER, POWRPROF and WINMM prefer guest images while static imports retain their existing bridge bindings. Other modules default to the bridge resolver. An explicit eligible profile entry takes priority over these defaults.
+
+For optional offline analysis run `python Tools/Audit-LibraryReuse.py --directory PATH_TO_SYSTEM32 --output reuse.json`. The report splits direct and delayed imports, lists forwarders, and locates Wine and ReactOS source directories. Source registration matches can include partial implementations. Wine's xmllite builds reader.c and writer.c. The ReactOS build also specifies msvcrt, kernel32 and ntdll imports. Neither source tree is required for host XmlLite.
+
+### Guest System32 defaults for x64
+
+The x64 Shell package provisions seven guest DLLs in `drive_c\Windows\System32`. The loader selects them on demand for ordinary AMD64 processes, including children. It uses whole LiberNT images for `ucrtbase.dll`, `msvcrt.dll` and `comctl32.dll` v5. Selected USER32, GDI32 and MMIO functions use `libernt-user32.dll`, `libernt-gdi32.dll`, `bridgewin32u.dll` and `libernt-mmio.dll` behind the existing virtual modules. The [hybrid architecture notes](Hybrid-NT-x64.md) cover the service boundaries, provenance and tests.
+
+A private profile takes precedence. Prefix an entry with a minus sign, e.g. `-comctl32.dll`, to disable that default for one process. The first entry per DLL wins. An omitted entry keeps its global default. The loader checks each global image against the staged [catalog](Bridge/LiberNTSystem.inc) and checks required static imports from the main EXE before binding. Missing or unrecognized files and missing required exports retain the Bridge route for the entire module. The loader does not switch providers after binding. Later plugin imports and delay loads can still fail.
+
+Use `python Tools\Test-LiberNTSystem.py` from an x64 Native Tools prompt for an isolated PC check. When deliberately replacing binaries, regenerate the catalog using `python Tools\Stage-LiberNTSystem.py` after staging the matching bundles. The Shell copies only missing files. An existing guest file of a different version stays in place and logs `DLL SYSTEM FALLBACK`.
+
 ### App-local DLL overrides
+
+For an isolated x64 common-controls experiment, run `Tools\Build-LiberNTControls.ps1` in an x64 VS developer shell with LLVM lld-link on PATH. The script builds the 29 C sources in the local LiberNT checkout's comctl32 target, the English resources and the export table from its spec. It adapts SDK declarations, critical-section debug labels, Wine diagnostics, SEH and version resources in a separate working directory. This targets the v5 implementation. Credits and licensing are in the [LiberNT sources](https://github.com/LiberNT/LiberNT/tree/main/dll/win32/comctl32), derived from ReactOS and Wine.
+
+Keep `LiberNTControls.exe`, `comctl32.dll` and `LiberNTControls.exe.dll-overrides` together in a dedicated guest folder. Launch the EXE. Its log records the module owning the ListView class procedure, checks the full path against the adjacent DLL and verifies a text round trip. The probe uses a qualified path because Windows can select its own WinSxS image for an unqualified load. The sidecar covers additional basename requests in the Bridge. A native Windows pass verifies the test DLL against Windows USER32/GDI32. A separate guest run is required to establish Bridge compatibility.
 
 To select an app-supplied library, place the x64 DLL and a text file named after the full executable name plus `.dll-overrides` beside the executable. For example, `game.exe.dll-overrides` can contain:
 
@@ -54,9 +82,9 @@ To select an app-supplied library, place the x64 DLL and a text file named after
 d3d9.dll
 ```
 
-The profile is read at guest startup. Use one DLL basename per line, with optional blank lines and `#` comments. Eligible names are `d3d8.dll`, `d3d9.dll`, `ddraw.dll`, `d3dcompiler_43.dll`, `d3dcompiler_46.dll`, `d3dcompiler_47.dll`, `dinput.dll`, `dinput8.dll`, `dsound.dll`, `opengl32.dll`, `vulkan-1.dll`, `winmm.dll`, XAudio2 versions 2.7 through 2.9, and XInput versions 1.1 through 1.4 and 9.1.0. Other entries are ignored with a diagnostic.
+The profile is read at guest startup. Use one DLL basename per line, with optional blank lines and `#` comments. Eligible desktop libraries include `xmllite.dll`, `msimg32.dll`, `shlwapi.dll`, `version.dll`, `comctl32.dll`, `comdlg32.dll`, `gdiplus.dll` and `riched20.dll`. The [loader allowlist](Bridge/GuestModule.cpp) also covers graphics, audio and input libraries. Other entries are ignored with a diagnostic.
 
-A configured module takes precedence when requested by basename, including delay loads and dynamic lookups. A missing DLL, failed initialization, or missing export is reported through the corresponding loader error. Absolute or relative path requests and resource-only mappings keep their existing behavior. Each child executable reads its own profile. Check the runtime log for `DLL OVERRIDE ACTIVE` and the final import report for bindings from the app-local image.
+A configured module takes precedence when requested by basename, including delay loads and dynamic lookups. A missing DLL, failed initialization, or missing export is reported through the corresponding loader error. Paths resolving to guest System32 share the same provider as the basename. Other explicit paths and resource-only mappings keep their existing behavior. Each child executable reads its own profile. Check the runtime log for `DLL OVERRIDE ACTIVE` and the final import report for bindings from the app-local image.
 
 ## Implemented subsystems
 

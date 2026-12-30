@@ -166,6 +166,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         {L"Binary stdio", Stdio}, {L"C++ exceptions and unwind", Exceptions}, {L"RTTI and dynamic_cast", Rtti},
         {L"Legacy MSVCRT exception objects", LegacyExceptions},
         {L"Locale and Unicode", Locale}, {L"CRT thread-local state", ThreadState}};
+#ifdef BRIDGE_HYBRID_AUTOMATIC
+    int firstFailure = 0;
+    for (const auto& choice : choices)
+    {
+        log.Write(L"STEP", choice.label);
+        const int result = choice.run(nullptr);
+        log.Write(Validation::Outcome(result), choice.label, result);
+        if (!firstFailure && result) firstFailure = result;
+    }
+    return firstFailure;
+#else
     Validation::Panel(instance, log, choices, ARRAYSIZE(choices)).Show(L"CRT validation");
     return 0;
+#endif
 }

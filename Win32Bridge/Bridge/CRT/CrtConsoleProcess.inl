@@ -17,6 +17,12 @@ int __cdecl CrtSehFilter(unsigned long code,void*) {
     // registered guest signal handler. Never consume a native access violation.
     (void)code;return EXCEPTION_CONTINUE_SEARCH;
 }
+int __cdecl CrtDllSehFilter(unsigned long code, PEXCEPTION_POINTERS pointers)
+{
+    // UCRT misc/exception_filter.cpp: only MSVC C++ exceptions reach the
+    // process filter from DLL startup. Preserve the guest's SEH chain.
+    return code == 0xE06D7363UL ? CrtSehFilter(code, pointers) : EXCEPTION_CONTINUE_SEARCH;
+}
 void* __cdecl CrtWPopen(const wchar_t* command,const wchar_t* mode) {
     using namespace Win32Bridge::Bridge;
     auto runtime=CurrentGuestRuntime();auto loader=CurrentGuestModuleLoader();auto state=CurrentCrt();
@@ -67,6 +73,7 @@ Win32Bridge::Bridge::ImportResolution ResolveCrtConsoleProcess(const Win32Bridge
     CRT_EXTRA("_wcsupr",CrtUpper)
     CRT_EXTRA("_ultoa",CrtUltoa)
     CRT_EXTRA("_seh_filter_exe",CrtSehFilter)
+    CRT_EXTRA("_seh_filter_dll",CrtDllSehFilter)
     CRT_EXTRA("_wpopen",CrtWPopen)
     CRT_EXTRA("_pclose",CrtPClose)
     {}

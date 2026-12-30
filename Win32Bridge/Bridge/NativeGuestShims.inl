@@ -1,6 +1,51 @@
 // NT ABI adapters. All handles/paths stay in the guest namespace.
+#include <cstdarg>
 namespace Win32Bridge { namespace Bridge {
 namespace {
+// LiberNT spec2def emits this warning even when a generated function just
+// returns a default value. Retain the symbol only, never the arguments.
+void RecordGuestSpecWarning(const char* format) noexcept
+{
+    constexpr char prefix[] = "WARNING: calling stub ";
+    char begin[sizeof(prefix) - 1];
+    if (!CopyConsoleBytes(begin, format, sizeof(begin)) || memcmp(begin, prefix, sizeof(begin))) return;
+    WCHAR name[192]{};
+    for (size_t i = 0; i + 1 < _countof(name); ++i)
+    {
+        char c = 0;
+        if (!CopyConsoleBytes(&c, format + sizeof(begin) + i, 1)) return;
+        if (i && c == '(')
+        {
+            try { RuntimeDiagnostics::Record(std::wstring(L"GUEST STUB CALL: ") + name); }
+            catch (...) {}
+            return;
+        }
+        if (c <= ' ' || c > '~' || c == '%') return;
+        name[i] = c;
+    }
+}
+
+ULONG __cdecl GuestDbgPrint(const char* format, ...)
+{
+    if (!format) return 0xc000000du;
+    RecordGuestSpecWarning(format);
+    // Delegate formatting to NT, including the NT-specific counted strings.
+    // No access to a desktop debugger handle or to the host process table.
+    using Print = ULONG (__cdecl*)(ULONG, ULONG, const char*, va_list);
+    static const Print print = []() -> Print {
+        HMODULE nt = nullptr;
+        if (!::GetModuleHandleExW(0, L"ntdll.dll", &nt)) return nullptr;
+        auto fn = reinterpret_cast<Print>(::GetProcAddress(nt, "vDbgPrintEx"));
+        if (!fn) ::FreeLibrary(nt);
+        return fn;
+    }();
+    if (!print) return 0xc00000bbu;
+    va_list args;
+    va_start(args, format);
+    const ULONG result = print(0xffffffffu, 0, format, args);
+    va_end(args);
+    return result;
+}
 // NT create options (ReactOS sdk/include/ndk/iotypes.h); distinct from Win32 FILE_FLAG_* flags.
 constexpr ULONG GuestNtFileDirectoryFile=0x00000001u;
 constexpr ULONG GuestNtFileSynchronousIoAlert=0x00000010u;
@@ -4363,6 +4408,7 @@ ImportResolution ResolveNativeGuestImport(const ImportedSymbol& symbol){
     if(_wcsicmp(symbol.library.c_str(),L"ntdll.dll"))return result;
     static const struct { const wchar_t* name; ULONGLONG address; } exports[] = {
 #define NATIVE_EXPORT(exportName,function) {L##exportName, reinterpret_cast<ULONGLONG>(&function)},
+    NATIVE_EXPORT("DbgPrint",GuestDbgPrint)
     NATIVE_EXPORT("EtwRegisterTraceGuidsW",GuestRegisterTrace)
     NATIVE_EXPORT("EtwRegisterTraceGuidsA",GuestRegisterTrace)
     NATIVE_EXPORT("EtwUnregisterTraceGuids",GuestEventUnregister)

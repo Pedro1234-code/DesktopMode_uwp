@@ -2,6 +2,8 @@
 #include "Bridge/DialogResources.h"
 #include "Bridge/RuntimeDiagnostics.h"
 #include "Bridge/ApiSet.h"
+#include "Bridge/HostXmlLite.h"
+#include "Bridge/HostGeometry.h"
 #include "Bridge/GuestResources.h"
 #include "Bridge/GuestWindow.h"
 #include "Bridge\\Win32Shims.h"
@@ -1229,6 +1231,14 @@ static ImportResolution ResolveRuntimeImportDirect(const ImportedSymbol& symbol)
     ImportedSymbol canonical = symbol;
     canonical.library = ApiSetHostLibrary(symbol.library);
     auto resolution = CompatibilityCatalog::Resolve(canonical);
+    const auto xml = ResolveHostXmlLite(canonical);
+    if (xml.targetAddress) return xml;
+    const auto geometry = ResolveHostGeometry(canonical);
+    if ((canonical.library == L"user32.dll" && canonical.name == L"IntersectRect") ||
+        (canonical.library == L"gdi32.dll" && canonical.name == L"CombineTransform"))
+        RuntimeDiagnostics::Record(L"HOST GEOMETRY: " + canonical.name +
+            (geometry.targetAddress ? L" native." : L" bridge fallback."));
+    if (geometry.targetAddress) return geometry;
     const auto optionalResolution = ResolveOptionalContractImport(canonical);
     if (optionalResolution.targetAddress != 0) return optionalResolution;
     const auto nativeResolution = ResolveNativeGuestImport(canonical);

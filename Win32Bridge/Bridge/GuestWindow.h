@@ -85,6 +85,7 @@ namespace Bridge
         BOOL SetGuestForegroundWindow(HWND window, bool mouseActivation, DWORD* win32Error);
         HWND GetGuestLastActivePopup(HWND window, DWORD* win32Error) const;
         HWND GetGuestWindowAncestor(HWND window, UINT flags, DWORD* win32Error) const;
+        void DiscardFailedProviderProcedures(ULONG_PTR base, size_t size);
         void DestroyGuestWindowsForProcess(
             DWORD processId,
             HWND restoreForeground,
@@ -101,6 +102,9 @@ namespace Bridge
         BOOL GetGuestClientRect(HWND window, LPRECT rect, DWORD* win32Error) const;
         BOOL GetGuestWindowRect(HWND window, LPRECT rect, DWORD* win32Error) const;
         RECT GetGuestViewportRect() const;
+        // Reserved below the first allocatable window token. Never pass this
+        // handle to host USER32 or create a second DesktopMode surface for it.
+        static HWND DesktopHandle() { return reinterpret_cast<HWND>(static_cast<ULONG_PTR>(0x1ffff)); }
         POINT GuestPointerPosition() const;
         UINT GuestDoubleClickTime() const;
         void SetGuestDoubleClickTime(UINT milliseconds);
@@ -116,6 +120,7 @@ namespace Bridge
         BOOL IsGuestWindowVisible(HWND window, DWORD* win32Error) const;
         BOOL IsGuestWindowEnabled(HWND window, DWORD* win32Error) const;
         BOOL EnableGuestWindow(HWND window, BOOL enable, DWORD* win32Error);
+        BOOL EnableGuestScrollBar(HWND window, int bar, UINT flags, DWORD* win32Error);
         HWND SetGuestFocus(HWND window, DWORD* win32Error);
         HWND GetGuestFocus(DWORD* win32Error);
         HWND SetGuestCapture(HWND window, DWORD* win32Error);
@@ -215,6 +220,8 @@ namespace Bridge
         BOOL ValidateGuestRegion(HWND window, const MiniGdi::Region& region, DWORD* win32Error);
         BOOL GetGuestUpdateRect(HWND window, RECT* rect, BOOL erase, DWORD* win32Error);
         BOOL GetGuestUpdateRegion(HWND window, MiniGdi::Region* region, BOOL erase, DWORD* win32Error);
+        BOOL GetGuestWindowRegion(HWND window, MiniGdi::Region& region, DWORD* win32Error) const;
+        BOOL SetGuestWindowRegion(HWND window, const MiniGdi::Region* region, BOOL redraw, DWORD* win32Error);
         BOOL SetGuestErasePending(HWND window, BOOL pending, DWORD* win32Error);
         BOOL SetGuestInternalPaint(HWND window, BOOL pending, DWORD* win32Error);
         BOOL UpdateGuestWindow(HWND window, DWORD* win32Error);

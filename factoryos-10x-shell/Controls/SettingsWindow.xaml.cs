@@ -1,5 +1,8 @@
 using System;
 using System.Linq;
+using System.IO;
+using System.Runtime.InteropServices.WindowsRuntime;
+using System.Threading.Tasks;
 using Windows.Foundation;
 using Windows.Security.ExchangeActiveSyncProvisioning;
 using Windows.Storage;
@@ -67,6 +70,8 @@ namespace factoryos_10x_shell.Controls
             DisableNavigationSoundsToggle.IsOn = AppState.Instance.DisableNavigationSounds;
             BackgroundToggle.IsOn = AppState.Instance.IsBgChangeButtonVisible;
             Win32SupportToggle.IsOn = Win32WindowManagerService.Instance.IsAppSupportEnabled;
+            if (Windows.ApplicationModel.Package.Current.Id.Architecture == Windows.System.ProcessorArchitecture.X64)
+                HostWindowProbePanel.Visibility = Visibility.Visible;
             AutomaticUpdateCheckToggle.IsOn = UpdateCheckService.IsAutomaticCheckEnabled;
             CustomCursorToggle.IsOn = MainPage.IsCustomCursorEnabled;
             UpdateCursorHelp();
@@ -722,6 +727,45 @@ namespace factoryos_10x_shell.Controls
                 App.ServiceProvider.GetRequiredService<AppHelper>().IsLivePackageTrackingEnabled =
                     !DisableLivePackageTrackingToggle.IsOn;
         }
+        private async void HostWindowProbe_Click(object sender, RoutedEventArgs e)
+        {
+            HostWindowProbeButton.IsEnabled = false;
+            HostWindowPreview.Visibility = Visibility.Collapsed;
+            HostWindowPreview.Source = null;
+            HostWindowProbeStatus.Text = ShellText.Get("Testing the native window...");
+            try
+            {
+                var probe = Win32Bridge.RuntimeHost.RunHostWindowProbeAsync().AsTask();
+                if (await Task.WhenAny(probe, Task.Delay(TimeSpan.FromSeconds(12))) != probe)
+                {
+                    HostWindowProbeStatus.Text = ShellText.Get("Still waiting for the host window thread.");
+                    if (ShellDiagnostics.IsLoggingEnabled)
+                        HostWindowProbeStatus.Text += "\nLocalState\\Win32Bridge-host-window.log";
+                }
+                var result = await probe;
+                HostWindowProbeStatus.Text = result.Summary;
+                if (result.Width > 0 && result.Height > 0)
+                {
+                    var pixels = result.GetPixels();
+                    var bitmap = new WriteableBitmap(result.Width, result.Height);
+                    using (var stream = bitmap.PixelBuffer.AsStream())
+                        stream.Write(pixels, 0, pixels.Length);
+                    bitmap.Invalidate();
+                    HostWindowPreview.Source = bitmap;
+                    HostWindowPreview.Visibility = Visibility.Visible;
+                    HostWindowProbeStatus.Text += $"\nWM_PRINT · {result.Width} × {result.Height}";
+                }
+            }
+            catch (Exception error)
+            {
+                HostWindowProbeStatus.Text = $"Win32Bridge (0x{error.HResult:X8}) {error.Message}";
+            }
+            finally
+            {
+                HostWindowProbeButton.IsEnabled = true;
+            }
+        }
+
         private void Win32SupportToggle_Toggled(object sender, RoutedEventArgs e) { if (!m_initializing) Win32WindowManagerService.Instance.IsAppSupportEnabled = Win32SupportToggle.IsOn; }
     }
 }

@@ -3,6 +3,7 @@
 #include "Bridge/GuestKernel.h"
 #include "Bridge/GuestCodePages.h"
 #include "Bridge/GuestRuntime.h"
+#include "Bridge/GuestModule.h"
 #include "Bridge\\CommonControlsShims.h"
 #include "Bridge\\ActivationContext.h"
 #include "Bridge\\DialogResources.h"
@@ -3024,6 +3025,7 @@ struct GuestWindowManager::WindowRecord final
     bool comboDropped = false;
     int comboDroppedWidth = 0;
     int scrollPosition = 0;
+    UINT disabledScrollArrows[3]{}; // SB_HORZ, SB_VERT, SB_CTL
     std::vector<std::wstring> listViewColumns;
     std::vector<int> listViewColumnWidths;
     std::vector<int> listViewColumnFormats;
@@ -3136,6 +3138,9 @@ struct GuestWindowManager::WindowRecord final
     std::uint64_t paintValidationSerial = 0;
     bool erasePending = false;
     bool paintActive = false;
+    // Window-relative shape. A null pointer restores the default rectangle.
+    std::shared_ptr<const MiniGdi::Region> windowRegion;
+    void RefreshWindowClip(MiniGdi::GdiContext& gdi) const;
     MiniGdi::Region updateRegion;
     MiniGdi::GdiContext::ClipSelection paintPreviousClip;
     MiniGdi::GdiContext::ClipSelection paintPreviousApplicationClip;
@@ -3610,7 +3615,7 @@ ATOM GuestWindowManager::RegisterGuestClass(const GuestAbi::WndClassExW* windowC
         return 0;
     }
 
-    std::lock_guard<std::mutex> guard(m_classesLock);
+    std::unique_lock<std::mutex> guard(m_classesLock);
     const HINSTANCE classScope = (windowClass->style & 0x00004000u) != 0
         ? nullptr : windowClass->hInstance; // CS_GLOBALCLASS
     const std::wstring processClassName = GuestClassKey(processId, classScope, name);
@@ -3663,6 +3668,10 @@ ATOM GuestWindowManager::RegisterGuestClass(const GuestAbi::WndClassExW* windowC
     }
     m_classes.emplace(processClassName, registered);
     m_classesByAtom.emplace(registered->atom, registered);
+    const auto procedure = reinterpret_cast<ULONG_PTR>(registered->procedure);
+    guard.unlock();
+    if (auto* loader = CurrentGuestModuleLoader())
+        loader->RetainProcedureProvider(procedure, L"RegisterClass");
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return registered->atom;
 }
@@ -4121,6 +4130,7 @@ HWND GuestWindowManager::CreateGuestWindow(
             initialClient.top - window->bounds.top,
             initialClient.right - window->bounds.left,
             initialClient.bottom - window->bounds.top };
+        if (window->windowRegion) window->RefreshWindowClip(m_gdi);
     }
     if (!ncCreated ||
         CallWindowProcedure(window, GuestAbi::WmCreate, 0, reinterpret_cast<LPARAM>(&create)) == -1)
@@ -5521,6 +5531,12 @@ BOOL GuestWindowManager::SetGuestWindowPlacement(HWND window, const GuestAbi::Wi
 
 BOOL GuestWindowManager::GetGuestClientRect(HWND window, LPRECT rect, DWORD* win32Error) const
 {
+    if (window == DesktopHandle() && rect)
+    {
+        *rect = {0, 0, (std::max)(1, m_viewportWidth.load()), (std::max)(1, m_viewportHeight.load())};
+        SetWin32Error(win32Error, ERROR_SUCCESS);
+        return TRUE;
+    }
     const auto record = FindWindow(window);
     if (!record || !rect)
     {
@@ -5659,6 +5675,7 @@ BOOL GuestWindowManager::SetGuestWindowMenuBar(HWND window, BOOL visible, DWORD*
                     clientBounds.top - record->bounds.top,
                     clientBounds.right - record->bounds.left,
                     clientBounds.bottom - record->bounds.top };
+                if (record->windowRegion) record->RefreshWindowClip(m_gdi);
                 width = (std::max)(0L,
                     record->clientArea.right - record->clientArea.left);
                 height = (std::max)(0L,
@@ -5923,6 +5940,11 @@ HWND GuestWindowManager::GetGuestWindowAncestor(HWND window, UINT flags, DWORD* 
         return nullptr;
     }
 
+    if (window == DesktopHandle())
+    {
+        SetWin32Error(win32Error, ERROR_SUCCESS);
+        return flags == Parent ? nullptr : window;
+    }
     size_t remaining;
     {
         std::lock_guard<std::mutex> guard(m_windowsLock);
@@ -5949,6 +5971,40 @@ HWND GuestWindowManager::GetGuestWindowAncestor(HWND window, UINT flags, DWORD* 
     }
     SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
     return nullptr;
+}
+
+void GuestWindowManager::DiscardFailedProviderProcedures(ULONG_PTR base, size_t size)
+{
+    if (!base || !size) return;
+    const DWORD process = BridgeGetCurrentProcessId();
+    const auto owned = [base, size](GuestAbi::WndProc proc) {
+        const auto address = reinterpret_cast<ULONG_PTR>(proc);
+        return address >= base && address - base < size;
+    };
+    // No guest code or destroy messages during unsuccessful DLL initialization.
+    // Only retire records whose procedure points inside this particular image.
+    {
+        std::lock_guard<std::mutex> guard(m_classesLock);
+        for (auto it = m_classes.begin(); it != m_classes.end();)
+        {
+            const auto& entry = it->second;
+            if (entry->processId != process || !owned(entry->procedure)) { ++it; continue; }
+            entry->procedure = nullptr;
+            m_classesByAtom.erase(entry->atom);
+            it = m_classes.erase(it);
+        }
+    }
+    {
+        std::lock_guard<std::mutex> guard(m_windowsLock);
+        for (const auto& item : m_windows)
+        {
+            const auto& window = item.second;
+            std::lock_guard<std::mutex> windowGuard(window->lock);
+            if (window->processId == process && owned(window->procedure))
+                window->procedure = nullptr;
+        }
+    }
+    ForgetFailedProviderSubclasses(base, size);
 }
 
 void GuestWindowManager::DestroyGuestWindowsForProcess(
@@ -6122,6 +6178,12 @@ BOOL GuestWindowManager::EndGuestMenu(DWORD* win32Error)
 
 BOOL GuestWindowManager::GetGuestWindowRect(HWND window, LPRECT rect, DWORD* win32Error) const
 {
+    if (window == DesktopHandle() && rect)
+    {
+        *rect = GetGuestViewportRect();
+        SetWin32Error(win32Error, ERROR_SUCCESS);
+        return TRUE;
+    }
     if (!rect)
     {
         SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
@@ -6198,6 +6260,12 @@ BOOL GuestWindowManager::GetGuestWindowRect(HWND window, LPRECT rect, DWORD* win
 
 BOOL GuestWindowManager::GetGuestClientOrigin(HWND window, LPPOINT point, DWORD* win32Error) const
 {
+    if (window == DesktopHandle() && point)
+    {
+        *point = ViewportOrigin();
+        SetWin32Error(win32Error, ERROR_SUCCESS);
+        return TRUE;
+    }
     if (!point)
     {
         SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
@@ -6319,11 +6387,12 @@ int GuestWindowManager::GetGuestWindowTextLength(HWND window, DWORD* win32Error)
 
 BOOL GuestWindowManager::IsGuestWindow(HWND window) const
 {
-    return FindWindow(window) ? TRUE : FALSE;
+    return window == DesktopHandle() || FindWindow(window) ? TRUE : FALSE;
 }
 
 std::vector<HWND> GuestWindowManager::SnapshotGuestWindows(HWND parent, bool descendants) const
 {
+    if (parent == DesktopHandle()) parent = nullptr;
     std::vector<std::shared_ptr<WindowRecord>> records;
     {
         std::lock_guard<std::mutex> guard(m_windowsLock);
@@ -6543,6 +6612,7 @@ HWND GuestWindowManager::SetGuestOwner(HWND window, HWND owner, DWORD* win32Erro
 
 BOOL GuestWindowManager::IsGuestWindowVisible(HWND window, DWORD* win32Error) const
 {
+    if (window == DesktopHandle()) { SetWin32Error(win32Error, ERROR_SUCCESS); return TRUE; }
     const auto record = FindWindow(window);
     if (!record)
     {
@@ -6564,6 +6634,7 @@ BOOL GuestWindowManager::IsGuestWindowVisible(HWND window, DWORD* win32Error) co
 
 BOOL GuestWindowManager::IsGuestWindowEnabled(HWND window, DWORD* win32Error) const
 {
+    if (window == DesktopHandle()) { SetWin32Error(win32Error, ERROR_SUCCESS); return TRUE; }
     const auto record = FindWindow(window);
     if (!record)
     {
@@ -6581,6 +6652,36 @@ BOOL GuestWindowManager::IsGuestWindowEnabled(HWND window, DWORD* win32Error) co
 
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return IsGuestWindowEnabledInternal(window) ? TRUE : FALSE;
+}
+
+BOOL GuestWindowManager::EnableGuestScrollBar(HWND window, int bar, UINT flags, DWORD* win32Error)
+{
+    const auto record = FindWindow(window);
+    SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+    if (!record) return FALSE;
+    if (bar < 0 || bar > 3 || flags > 3)
+    {
+        SetWin32Error(win32Error, ERROR_INVALID_PARAMETER);
+        return FALSE;
+    }
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> guard(record->lock);
+        if (record->destroyed) return FALSE;
+        for (int i = 0; i < 3; ++i)
+        {
+            if (bar != i && !(bar == 3 && i < 2)) continue;
+            if (record->disabledScrollArrows[i] == flags) continue;
+            record->disabledScrollArrows[i] = flags;
+            changed = true;
+        }
+    }
+    SetWin32Error(win32Error, ERROR_SUCCESS);
+    if (!changed) return FALSE;
+    if (bar == 2 && (flags == 0 || flags == 3))
+        EnableGuestWindow(window, flags == 0, nullptr);
+    PostPaint(record, nullptr, FALSE);
+    return TRUE;
 }
 
 BOOL GuestWindowManager::EnableGuestWindow(HWND window, BOOL enable, DWORD* win32Error)
@@ -6951,6 +7052,76 @@ bool GuestWindowManager::GetGuestSurfaceGeometry(
     return false;
 }
 
+BOOL GuestWindowManager::GetGuestWindowRegion(HWND window, MiniGdi::Region& region, DWORD* win32Error) const
+{
+    const auto record = FindWindow(window);
+    SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+    if (!record) return FALSE;
+    std::lock_guard<std::mutex> guard(record->lock);
+    if (record->destroyed) return FALSE;
+    SetWin32Error(win32Error, ERROR_SUCCESS);
+    if (!record->windowRegion) return FALSE;
+    region = *record->windowRegion;
+    return TRUE;
+}
+
+BOOL GuestWindowManager::SetGuestWindowRegion(HWND window, const MiniGdi::Region* region, BOOL redraw, DWORD* win32Error)
+{
+    const auto record = FindWindow(window);
+    SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
+    if (!record) return FALSE;
+    const auto shape = region ? std::make_shared<const MiniGdi::Region>(*region) : nullptr;
+    HWND parent = nullptr;
+    RECT bounds{};
+    bool visible = false;
+    {
+        std::lock_guard<std::mutex> guard(record->lock);
+        if (record->destroyed) return FALSE;
+        record->windowRegion = shape;
+        record->RefreshWindowClip(m_gdi);
+        parent = record->parent;
+        bounds = record->bounds;
+        visible = record->visible;
+    }
+    if (redraw && visible)
+    {
+        // The parent may now be visible through holes in the new shape.
+        if (parent) InvalidateGuestRect(parent, &bounds, TRUE, nullptr);
+        PostPaint(record, nullptr, TRUE);
+        Present(record);
+    }
+    SetWin32Error(win32Error, ERROR_SUCCESS);
+    return TRUE;
+}
+
+namespace
+{
+    // Translate a window shape into a different surface's coordinates. Never
+    // alter the caller's HRGN or the immutable copy shared with hit testing.
+    MiniGdi::Region OffsetWindowShape(MiniGdi::Region shape, int dx, int dy)
+    {
+        for (auto& rect : shape.rectangles)
+        {
+            rect.left = SaturatingAdd(rect.left, dx);
+            rect.right = SaturatingAdd(rect.right, dx);
+            rect.top = SaturatingAdd(rect.top, dy);
+            rect.bottom = SaturatingAdd(rect.bottom, dy);
+        }
+        return shape;
+    }
+}
+
+void GuestWindowManager::WindowRecord::RefreshWindowClip(MiniGdi::GdiContext& gdi) const
+{
+    MiniGdi::GdiContext::ClipSelection clip;
+    if (windowRegion)
+    {
+        clip.selected = true;
+        clip.region = OffsetWindowShape(*windowRegion, -clientArea.left, -clientArea.top);
+    }
+    gdi.SetWindowClip(dc, std::move(clip));
+}
+
 MiniGdi::Region GuestWindowManager::VisibleRegionForWindow(HWND window, bool clipChildren) const
 {
     HWND root = nullptr;
@@ -6974,6 +7145,7 @@ MiniGdi::Region GuestWindowManager::VisibleRegionForWindow(HWND window, bool cli
         style = target->style;
         zOrder = target->zOrder;
         targetTopMost = target->zTopMost;
+        if (target->windowRegion) visible = MiniGdi::IntersectRegion(visible, *target->windowRegion);
     }
 
     // Every ancestor client clips descendants. Coordinates are converted from
@@ -6996,6 +7168,9 @@ MiniGdi::Region GuestWindowManager::VisibleRegionForWindow(HWND window, bool cli
             clientOffsetX = record->clientArea.left;
             clientOffsetY = record->clientArea.top;
             nextAncestor = record->parent;
+            if (record->windowRegion)
+                visible = MiniGdi::IntersectRegion(visible,
+                    OffsetWindowShape(*record->windowRegion, al - left, at - top));
         }
         visible = MiniGdi::IntersectRegion(visible, MiniGdi::RectRegion(MiniGdi::Rect{
             SaturatingAdd(al - left, clientOffsetX + client.left),
@@ -7018,6 +7193,7 @@ MiniGdi::Region GuestWindowManager::VisibleRegionForWindow(HWND window, bool cli
         std::int64_t candidateZ = 0;
         bool candidateTopMost = false;
         bool candidateDecorative = false;
+        std::shared_ptr<const MiniGdi::Region> shape;
         {
             std::lock_guard<std::mutex> guard(candidate->lock);
             candidateHandle = candidate->handle;
@@ -7025,6 +7201,7 @@ MiniGdi::Region GuestWindowManager::VisibleRegionForWindow(HWND window, bool cli
             candidateVisible = candidate->visible && !candidate->destroyed;
             candidateZ = candidate->zOrder;
             candidateTopMost = candidate->zTopMost;
+            shape = candidate->windowRegion;
             if (candidate->windowClass)
             {
                 const auto kind = candidate->windowClass->builtinKind;
@@ -7048,8 +7225,9 @@ MiniGdi::Region GuestWindowManager::VisibleRegionForWindow(HWND window, bool cli
         if (GetGuestSurfaceGeometry(candidateHandle, &candidateRoot, &crw, &crh,
             &cw, &ch, &cl, &ct))
         {
-            visible = MiniGdi::SubtractRegion(visible, MiniGdi::RectRegion(MiniGdi::Rect{
-                cl - left, ct - top, SaturatingAdd(cl - left, cw), SaturatingAdd(ct - top, ch) }));
+            auto area = MiniGdi::RectRegion(MiniGdi::Rect{0, 0, cw, ch});
+            if (shape) area = MiniGdi::IntersectRegion(area, *shape);
+            visible = MiniGdi::SubtractRegion(visible, OffsetWindowShape(std::move(area), cl - left, ct - top));
         }
     }
     return visible;
@@ -7064,6 +7242,7 @@ HWND GuestWindowManager::HitTestGuestWindow(HWND rootWindow, int rootX, int root
 
     struct HitTestSnapshot final
     {
+        std::shared_ptr<const MiniGdi::Region> shape;
         HWND handle = nullptr;
         HWND parent = nullptr;
         RECT bounds = {};
@@ -7100,6 +7279,7 @@ HWND GuestWindowManager::HitTestGuestWindow(HWND rootWindow, int rootX, int root
             snapshot.handle = record->handle;
             snapshot.parent = record->parent;
             snapshot.bounds = record->bounds;
+            snapshot.shape = record->windowRegion;
             if (record->windowClass &&
                 record->windowClass->builtinKind == BuiltinControlKind::ComboBox &&
                 !record->comboDropped &&
@@ -7173,6 +7353,7 @@ HWND GuestWindowManager::HitTestGuestWindow(HWND rootWindow, int rootX, int root
 
             const int childX = clientX - current->bounds.left;
             const int childY = clientY - current->bounds.top;
+            if (current->shape && !current->shape->Contains({childX, childY})) continue;
             hit = hitTestChildren(current->handle, childX, childY);
             if (!hit)
             {
@@ -7193,6 +7374,7 @@ HWND GuestWindowManager::HitTestGuestWindow(HWND rootWindow, int rootX, int root
             return window.handle == rootWindow && window.parent == nullptr && window.visible;
         });
     if (root == windows.end() || rootX < 0 || rootY < 0 ||
+        (root->shape && !root->shape->Contains({rootX, rootY})) ||
         rootX >= root->bounds.right - root->bounds.left ||
         rootY >= root->bounds.bottom - root->bounds.top)
     {
@@ -7590,6 +7772,7 @@ bool GuestWindowManager::HandleGuestMenuPointer(HWND rootWindow, int rootX, int 
 
 HWND GuestWindowManager::GetGuestParent(HWND window, DWORD* win32Error) const
 {
+    if (window == DesktopHandle()) { SetWin32Error(win32Error, ERROR_SUCCESS); return nullptr; }
     const auto record = FindWindow(window);
     if (!record)
     {
@@ -7681,8 +7864,14 @@ HWND GuestWindowManager::ChildGuestWindowFromPoint(
     UINT flags,
     DWORD* win32Error) const
 {
-    const auto parentRecord = FindWindow(parent);
-    if (!parentRecord)
+    const bool desktop = parent == DesktopHandle();
+    if (desktop)
+    {
+        const POINT origin = ViewportOrigin();
+        point.x = SaturatingAdd(point.x, origin.x);
+        point.y = SaturatingAdd(point.y, origin.y);
+    }
+    if (!desktop && !FindWindow(parent))
     {
         SetWin32Error(win32Error, ERROR_INVALID_WINDOW_HANDLE);
         return nullptr;
@@ -7711,8 +7900,10 @@ HWND GuestWindowManager::ChildGuestWindowFromPoint(
         {
             const auto& record = item.second;
             std::lock_guard<std::mutex> recordGuard(record->lock);
-            if (record->destroyed || record->parent != parent) continue;
+            if (record->destroyed || record->parent != (desktop ? nullptr : parent)) continue;
             RECT bounds = record->bounds;
+            if (record->windowRegion && !record->windowRegion->Contains(
+                {static_cast<int>(point.x - bounds.left), static_cast<int>(point.y - bounds.top)})) continue;
             if (record->windowClass &&
                 record->windowClass->builtinKind == BuiltinControlKind::ComboBox &&
                 !record->comboDropped &&
@@ -8011,6 +8202,8 @@ ULONG_PTR GuestWindowManager::SetGuestClassLongPtr(
     {
         const GuestAbi::WndProc replacement = windowClass->procedure;
         guard.unlock();
+        if (auto* loader = CurrentGuestModuleLoader())
+            loader->RetainProcedureProvider(reinterpret_cast<ULONG_PTR>(replacement), L"SetClassLongPtr");
         std::vector<std::shared_ptr<WindowRecord>> windows;
         {
             std::lock_guard<std::mutex> windowsGuard(m_windowsLock);
@@ -8211,6 +8404,7 @@ LONG_PTR GuestWindowManager::SetGuestWindowLongPtr(HWND window, int index, LONG_
     bool becameDisabled = false;
     bool styleChanged = false;
     bool subclassedBuiltin = false;
+    ULONG_PTR publishedProcedure = 0;
     {
         std::lock_guard<std::mutex> guard(record->lock);
         if (record->destroyed)
@@ -8291,6 +8485,7 @@ LONG_PTR GuestWindowManager::SetGuestWindowLongPtr(HWND window, int index, LONG_
                 {
                     record->procedure = procedure;
                     record->procedureUnicode = targetUnicode;
+                    publishedProcedure = reinterpret_cast<ULONG_PTR>(procedure);
                 }
                 break;
             }
@@ -8301,6 +8496,9 @@ LONG_PTR GuestWindowManager::SetGuestWindowLongPtr(HWND window, int index, LONG_
         }
     }
 
+    if (publishedProcedure)
+        if (auto* loader = CurrentGuestModuleLoader())
+            loader->RetainProcedureProvider(publishedProcedure, L"SetWindowLongPtr");
     if (styleChanged)
     {
         // SetWindowLongPtr does not synthesize WM_SHOWWINDOW or WM_ENABLE on
@@ -8675,6 +8873,7 @@ BOOL GuestWindowManager::SetGuestWindowPos(
                     nc.rectangles[0].top - currentTop,
                     nc.rectangles[0].right - currentLeft,
                     nc.rectangles[0].bottom - currentTop };
+                if (record->windowRegion) record->RefreshWindowClip(m_gdi);
             }
         }
         GuestWindowPosition completed{
@@ -10372,6 +10571,8 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
     }
     if (controlKind == BuiltinControlKind::ScrollBar)
     {
+        if (message == 0x00e4u) // SBM_ENABLE_ARROWS
+            return EnableGuestScrollBar(window->handle, 2, static_cast<UINT>(wParam), nullptr);
         if (message == ScrollBarSetPosition)
         {
             std::lock_guard<std::mutex> guard(window->lock);
@@ -14056,6 +14257,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
         int listViewSelectedItem = -1;
         int listViewTopItem = 0;
         int listViewEditItem = -1;
+        UINT disabledScrollArrows = 0;
         bool listViewNotifyUnicode = true;
         bool listViewHasHeaderChild = false;
         std::wstring listViewEditText;
@@ -14125,6 +14327,7 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
             text = window->title;
             style = window->style;
             enabled = window->enabled;
+            disabledScrollArrows = window->disabledScrollArrows[2];
             visualStyles = window->visualStyles && !GuestWindowThemeDisabled(window->handle);
             pressed = window->buttonPressed || window->buttonKeyboardPressed;
             buttonCheck = window->buttonCheck;
@@ -14635,8 +14838,33 @@ LRESULT GuestWindowManager::BuiltinControlProcedure(
                         MiniGdi::Rect{ fillLeft, 2, (std::min)(width - 2, fillRight), height - 2 }, bar);
                 }
             }
-            else if (controlKind == BuiltinControlKind::ComboBox ||
-                controlKind == BuiltinControlKind::ScrollBar)
+            else if (controlKind == BuiltinControlKind::ScrollBar)
+            {
+                const bool vertical = (style & 1u) != 0;
+                const int length = vertical ? height : width;
+                const int breadth = vertical ? width : height;
+                const int extent = (std::min)(length / 2, GuestMetrics::ScrollBarExtent);
+                MiniGdi::FillRect(*surface, fullRect, MiniGdi::MakeColor(240, 240, 240));
+                for (int end = 0; end < 2; ++end)
+                {
+                    const int start = end ? length - extent : 0;
+                    const auto face = vertical ? MiniGdi::Rect{0, start, breadth, start + extent}
+                        : MiniGdi::Rect{start, 0, start + extent, breadth};
+                    MiniGdi::DrawRectangle(*surface, face, MiniGdi::MakeColor(228, 228, 228),
+                        MiniGdi::MakeColor(160, 160, 160));
+                    const auto color = !enabled || (disabledScrollArrows & (1u << end))
+                        ? MiniGdi::MakeColor(165, 165, 165) : MiniGdi::MakeColor(50, 50, 50);
+                    const int radius = (std::min)(extent, breadth) / 4;
+                    for (int j = 0; j < radius; ++j)
+                    {
+                        const int axis = start + extent / 2 + (end ? 1 : -1) * (radius / 2 - j);
+                        const int low = breadth / 2 - j, high = breadth / 2 + j + 1;
+                        MiniGdi::FillRect(*surface, vertical ? MiniGdi::Rect{low, axis, high, axis + 1}
+                            : MiniGdi::Rect{axis, low, axis + 1, high}, color);
+                    }
+                }
+            }
+            else if (controlKind == BuiltinControlKind::ComboBox)
             {
                 // For CBS_DROPDOWN/CBS_DROPDOWNLIST the CreateWindow height
                 // includes the future drop-list.  Only the selection field is
@@ -19588,6 +19816,9 @@ HDC GuestWindowManager::BeginGuestPaint(HWND window, GuestAbi::PaintStruct* pain
         if (record->invalidated)
         {
             updateRegion = record->updateRegion;
+            if (record->windowRegion)
+                updateRegion = MiniGdi::IntersectRegion(updateRegion,
+                    OffsetWindowShape(*record->windowRegion, -record->clientArea.left, -record->clientArea.top));
             const MiniGdi::Rect bounds = updateRegion.Bounds();
             update = { bounds.left, bounds.top, bounds.right, bounds.bottom };
             erase = record->erasePending;
@@ -19697,7 +19928,7 @@ BOOL GuestWindowManager::EndGuestPaint(HWND window, const GuestAbi::PaintStruct*
 
 HDC GuestWindowManager::GetGuestDC(HWND window, DWORD* win32Error)
 {
-    if (!window)
+    if (!window || window == DesktopHandle())
     {
         std::lock_guard<std::mutex> guard(m_screenDcLock);
         if (m_screenDc == MiniGdi::InvalidDc || !m_gdi.HasDc(m_screenDc))
@@ -19754,7 +19985,7 @@ HDC GuestWindowManager::GetGuestDC(HWND window, DWORD* win32Error)
 
 int GuestWindowManager::ReleaseGuestDC(HWND window, HDC dc, DWORD* win32Error)
 {
-    if (!window)
+    if (!window || window == DesktopHandle())
     {
         std::lock_guard<std::mutex> guard(m_screenDcLock);
         if (m_screenDc == MiniGdi::InvalidDc || FromGuestDc(dc) != m_screenDc ||
@@ -20056,6 +20287,7 @@ void GuestWindowManager::Present(const std::shared_ptr<WindowRecord>& window)
 
         compositionStage = L"compose window surfaces";
         MiniGdi::Surface composite;
+        std::shared_ptr<const MiniGdi::Region> rootShape;
         {
             const auto rootRecord = snapshots[root].record;
             std::lock_guard<std::mutex> guard(rootRecord->lock);
@@ -20066,6 +20298,7 @@ void GuestWindowManager::Present(const std::shared_ptr<WindowRecord>& window)
                 return;
             }
             composite.Pixels() = rootRecord->surface.Pixels();
+            rootShape = rootRecord->windowRegion;
         }
         if (composite.Empty() || composite.Pixels().empty())
         {
@@ -20357,6 +20590,14 @@ void GuestWindowManager::Present(const std::shared_ptr<WindowRecord>& window)
             }
         }
 
+        if (rootShape)
+        {
+            const auto outside = MiniGdi::SubtractRegion(MiniGdi::RectRegion(
+                {0, 0, composite.Width(), composite.Height()}), *rootShape);
+            for (const auto& rect : outside.rectangles)
+                MiniGdi::FillRect(composite, rect, MiniGdi::Transparent);
+        }
+
         PopupMenuSession activePopup;
         {
             std::lock_guard<std::mutex> guard(m_popupMenuLock);
@@ -20557,10 +20798,17 @@ void GuestWindowManager::Present(const std::shared_ptr<WindowRecord>& window)
             if (preservedFrame && foregroundPopup != noWindow)
             {
                 const RECT& popup = snapshots[foregroundPopup].bounds;
-                redraw = MiniGdi::SubtractRegion(redraw,
-                    MiniGdi::RectRegion({ popup.left - origin.x, popup.top - origin.y,
-                        popup.right - origin.x, popup.bottom - origin.y }));
+                auto protectedArea = MiniGdi::RectRegion({ popup.left - origin.x, popup.top - origin.y,
+                    popup.right - origin.x, popup.bottom - origin.y });
+                const auto popupRecord = snapshots[foregroundPopup].record;
+                std::lock_guard<std::mutex> guard(popupRecord->lock);
+                if (popupRecord->windowRegion)
+                    protectedArea = MiniGdi::IntersectRegion(protectedArea,
+                        OffsetWindowShape(*popupRecord->windowRegion, popup.left - origin.x, popup.top - origin.y));
+                redraw = MiniGdi::SubtractRegion(redraw, protectedArea);
             }
+            if (rootShape && !activePopup.open)
+                redraw = MiniGdi::IntersectRegion(redraw, OffsetWindowShape(*rootShape, rootLeft, rootTop));
             for (const auto& clip : redraw.rectangles)
                 MiniGdi::CopyRect(desktop, MiniGdi::Point{ rootLeft, rootTop },
                     composite, composite.Bounds(), nullptr, &clip);

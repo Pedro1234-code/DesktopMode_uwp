@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "Bridge/GuestConsole.h"
 #include "Bridge/GuestPipes.h"
+#include "Bridge/HostWaitSignal.h"
 
 #include <condition_variable>
 #include <chrono>
@@ -265,6 +266,8 @@ namespace Bridge
         std::mutex m_traceLock;
         std::unordered_map<ULONGLONG,TraceProvider> m_traceProviders;
         std::atomic<bool> m_stopping{false};
+        HostWaitSignal m_shutdownSignal;
+        unsigned m_reportedHostWait = 0;
         std::atomic<DWORD> m_processErrorMode{0};
         std::atomic<bool> m_fileApisUseAnsi{true};
         std::mutex m_stopLock;
@@ -330,6 +333,7 @@ namespace Bridge
             // Event state.
             bool manualReset = false;
             bool signaled = false;
+            HostWaitSignal manualWait;
             bool suppressFileSignal = false;
             std::unique_ptr<NativeWaitSource> nativeWait;
             std::unique_ptr<WaitableTimerSchedule> timer;

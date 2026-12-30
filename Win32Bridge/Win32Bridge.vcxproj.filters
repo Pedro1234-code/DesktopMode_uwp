@@ -18,6 +18,8 @@
     <ClCompile Include="Bridge\X86\Tiramisu\x86_jit.cpp"><Filter>Bridge\X86</Filter></ClCompile>
     <None Include="Bridge\X86\Tiramisu\LICENSE"><Filter>Bridge\X86</Filter></None>
     <ClInclude Include="RuntimeHost.h" />
+    <ClInclude Include="Bridge\HostWindowProbe.h"><Filter>Bridge</Filter></ClInclude>
+    <ClCompile Include="Bridge\HostWindowProbe.cpp"><Filter>Bridge</Filter></ClCompile>
     <ClInclude Include="RuntimeSession.h" />
     <Filter Include="Bridge">
       <UniqueIdentifier>{6D6B260B-86C6-4503-8501-F8F3967C7E9D}</UniqueIdentifier>
@@ -111,6 +113,8 @@
     <ClInclude Include="Bridge\GuestMetrics.h">
       <Filter>Bridge</Filter>
     </ClInclude>
+    <ClInclude Include="Bridge\LiberNTGraphics.h"><Filter>Bridge</Filter></ClInclude>
+    <ClInclude Include="Bridge\LiberNTGraphics.inc"><Filter>Bridge</Filter></ClInclude>
     <ClCompile Include="RuntimeHost.cpp" />
     <ClCompile Include="RuntimeSession.cpp" />
     <ClCompile Include="Bridge\CRT\CrtFileIo.cpp"><Filter>Bridge\CRT</Filter></ClCompile>

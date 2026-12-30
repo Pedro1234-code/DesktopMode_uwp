@@ -755,9 +755,17 @@ namespace factoryos_10x_shell.Controls
                     .OfType<MenuFlyoutSubItem>()
                     .FirstOrDefault(item => string.Equals(item.Tag as string, "ArchiveActions", StringComparison.Ordinal));
                 if (archiveMenu != null)
-                    archiveMenu.Visibility = entry.IsArchive
-                        ? Visibility.Visible
-                        : Visibility.Collapsed;
+                {
+                    archiveMenu.Visibility = selection.All(x => x.IsArchive) ? Visibility.Visible : Visibility.Collapsed;
+                    foreach (var action in archiveMenu.Items.OfType<MenuFlyoutItem>())
+                    {
+                        if (action.Name == "ExtractNamedItem")
+                            action.Text = selection.Count > 1 ? ShellText.Get("Extract each to a separate folder")
+                                : ShellText.Format("Extract to {0}", ArchiveFolderName(entry.Name) + "\\");
+                        if (action.Name == "ExtractOpenItem")
+                            action.Visibility = selection.Count == 1 ? Visibility.Visible : Visibility.Collapsed;
+                    }
+                }
             }
             else
             {
@@ -1826,22 +1834,69 @@ namespace factoryos_10x_shell.Controls
             catch (Exception) { await ShowOperationErrorAsync(ShellText.Get("CoreShell could not rename this item.")); }
         }
 
-        private async void ArchiveExtractHere_Click(object sender, RoutedEventArgs e)
+        private enum ExtractionMode { Here, Pick, Named, OpenFolder, Test }
+
+        private static string ArchiveFolderName(string name)
         {
-            FileEntry entry = GetEntry(sender);
-            var destination = entry?.Parent ?? m_currentFolder;
-            if (destination == null || entry == null) return;
-            if (await entry.ResolveAsync() is StorageFile file) await ExtractArchiveWithPasswordAsync(file, destination);
+            string stem = System.IO.Path.GetFileNameWithoutExtension(name).TrimEnd(' ', '.');
+            return stem.Length == 0 ? "Archive" : stem;
         }
 
-        private async void ArchiveExtractTo_Click(object sender, RoutedEventArgs e)
+        private async void ArchiveExtractHere_Click(object sender, RoutedEventArgs e) =>
+            await ExtractSelectionAsync(sender, ExtractionMode.Here);
+
+        private async void ArchiveExtractTo_Click(object sender, RoutedEventArgs e) =>
+            await ExtractSelectionAsync(sender, ExtractionMode.Pick);
+
+        private async void ArchiveExtractNamed_Click(object sender, RoutedEventArgs e) =>
+            await ExtractSelectionAsync(sender, ExtractionMode.Named);
+
+        private async void ArchiveExtractOpen_Click(object sender, RoutedEventArgs e) =>
+            await ExtractSelectionAsync(sender, ExtractionMode.OpenFolder);
+
+        private async void ArchiveTest_Click(object sender, RoutedEventArgs e) =>
+            await ExtractSelectionAsync(sender, ExtractionMode.Test);
+
+        private async Task ExtractSelectionAsync(object sender, ExtractionMode mode)
         {
-            FileEntry entry = GetEntry(sender);
-            if (entry == null || !(await entry.ResolveAsync() is StorageFile file)) return;
-            var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.Downloads };
-            picker.FileTypeFilter.Add("*");
-            StorageFolder destination = await picker.PickSingleFolderAsync();
-            if (destination != null) await ExtractArchiveWithPasswordAsync(file, destination);
+            try
+            {
+                var entries = GetOperationEntries(sender).Where(x => x.IsArchive).ToArray();
+                var tab = m_activeTab;
+                var original = m_currentFolder;
+                StorageFolder chosen = null;
+                if (mode == ExtractionMode.Pick)
+                {
+                    var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.Downloads };
+                    picker.FileTypeFilter.Add("*");
+                    chosen = await picker.PickSingleFolderAsync();
+                    if (chosen == null) return;
+                }
+
+                foreach (var entry in entries)
+                {
+                    if (!(await entry.ResolveAsync() is StorageFile file))
+                        throw new InvalidOperationException(ShellText.Get("This item is no longer available."));
+                    var destination = chosen ?? entry.Parent ?? original;
+                    StorageFolder parent = null;
+                    if (mode != ExtractionMode.Test && destination == null)
+                        throw new InvalidOperationException(ShellText.Get("This item is no longer available."));
+                    if (mode == ExtractionMode.Named || mode == ExtractionMode.OpenFolder)
+                    {
+                        parent = destination;
+                        destination = await parent.CreateFolderAsync(ArchiveFolderName(file.Name),
+                            CreationCollisionOption.GenerateUniqueName);
+                    }
+                    var operation = FileOperationService.Instance.StartExtraction(file, destination,
+                        mode == ExtractionMode.Test, parent);
+                    var result = await operation.Completion;
+                    if (result.Cancelled) break;
+                    if (mode == ExtractionMode.OpenFolder && result.Errors.Count == 0 &&
+                        m_activeTab == tab && original == m_currentFolder && IsLoaded)
+                        await OpenFolderAsync(destination, destination.DisplayName, true, parent: CaptureFolderLocation());
+                }
+            }
+            catch (Exception error) { await ShowOperationErrorAsync(error.Message); }
         }
 
         private async void ArchiveOpen_Click(object sender, RoutedEventArgs e)
@@ -1855,12 +1910,6 @@ namespace factoryos_10x_shell.Controls
 
         private async void CompressSevenZip_Click(object sender, RoutedEventArgs e) =>
             await CompressEntryAsync(sender, true);
-
-        private Task ExtractArchiveWithPasswordAsync(StorageFile archive, StorageFolder destination)
-        {
-            FileOperationService.Instance.StartExtraction(archive, destination);
-            return Task.CompletedTask;
-        }
 
         private async Task OpenArchivePreviewAsync(StorageFile archive)
         {
@@ -1898,7 +1947,7 @@ namespace factoryos_10x_shell.Controls
                         var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.Downloads };
                         picker.FileTypeFilter.Add("*");
                         StorageFolder folder = await picker.PickSingleFolderAsync();
-                        if (folder != null) await ExtractArchiveWithPasswordAsync(archive, folder);
+                        if (folder != null) FileOperationService.Instance.StartExtraction(archive, folder, initialPassword: password);
                     }
                     return;
                 }

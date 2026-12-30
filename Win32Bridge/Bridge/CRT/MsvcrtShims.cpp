@@ -336,7 +336,10 @@ Win32Bridge::Bridge::ImportResolution Win32Bridge::Bridge::ResolveMsvcrtImport(c
         else if (symbol.name == L"__C_specific_handler") target = reinterpret_cast<ULONGLONG>(&BridgeCSpecificHandler);
         // VCRUNTIME has a small memory-operation surface, not UCRT's file,
         // process, locale, or global-state APIs. Never alias the whole DLL.
-        else if (vcruntime && (symbol.name == L"memcpy" || symbol.name == L"memmove" || symbol.name == L"memset" || symbol.name == L"memcmp"))
+        else if (vcruntime && (symbol.name == L"memcpy" || symbol.name == L"memmove" ||
+            symbol.name == L"memset" || symbol.name == L"memcmp" ||
+            symbol.name == L"strchr" || symbol.name == L"strrchr" ||
+            symbol.name == L"wcschr" || symbol.name == L"wcsrchr" || symbol.name == L"wcsstr"))
         {
             ImportedSymbol data = symbol; data.library = L"ucrtbase.dll";
             target = ResolveCrtDataImport(data).targetAddress;
@@ -369,6 +372,8 @@ Win32Bridge::Bridge::ImportResolution Win32Bridge::Bridge::ResolveMsvcrtImport(c
     const bool ucrt = _wcsicmp(symbol.library.c_str(), L"ucrtbase.dll") == 0;
     if (!symbol.importedByOrdinal && (IsMsvcrt(symbol.library) || ucrt))
     {
+        if (_wcsicmp(symbol.name.c_str(), L"iswctype") == 0)
+            return {ImportDisposition::NeedsBridge, L"Guest CRT wide character classification.", reinterpret_cast<ULONGLONG>(&BridgeIswctype)};
         if (symbol.name == L"strtok")
             return {ImportDisposition::NeedsBridge, L"Guest thread token cursor.", reinterpret_cast<ULONGLONG>(&GuestStrtok)};
         if (symbol.name == L"_mbstok")
@@ -429,7 +434,6 @@ Win32Bridge::Bridge::ImportResolution Win32Bridge::Bridge::ResolveMsvcrtImport(c
     else if (_wcsicmp(symbol.name.c_str(), L"srand") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSrand);
     else if (_wcsicmp(symbol.name.c_str(), L"rand") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeRand);
     else if (_wcsicmp(symbol.name.c_str(), L"_wtol") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeWtol);
-    else if (_wcsicmp(symbol.name.c_str(), L"iswctype") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIswctype);
     else if (_wcsicmp(symbol.name.c_str(), L"wcsrchr") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeWcsrchr);
     else if (_wcsicmp(symbol.name.c_str(), L"wcsncmp") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeWcsncmp);
     else if (_wcsicmp(symbol.name.c_str(), L"_amsg_exit") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeAmsgExit);

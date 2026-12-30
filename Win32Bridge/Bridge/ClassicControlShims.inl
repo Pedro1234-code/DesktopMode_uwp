@@ -70,6 +70,7 @@ BOOL WINAPI BridgeDrawFocusRect(HDC dc,const RECT* rect) {
 BOOL WINAPI BridgeDrawEdge(HDC dc,LPRECT rect,UINT edge,UINT flags) {
     if(!rect){BridgeSetLastError(ERROR_INVALID_PARAMETER);return FALSE;}
     if(!ClassicValidDc(dc))return FALSE;
+    if(TryHostControl(dc,rect,false,edge,flags))return TRUE;
     if(flags&BF_DIAGONAL){BridgeSetLastError(ERROR_NOT_SUPPORTED);return FALSE;}
     const UINT outer=edge&3u,inner=edge&12u;
     const bool mono=(flags&BF_MONO)!=0,flat=(flags&BF_FLAT)!=0,soft=(flags&BF_SOFT)!=0;
@@ -109,6 +110,7 @@ BOOL WINAPI BridgeDrawFrameControl(HDC dc,LPRECT rect,UINT type,UINT state) {
     if(type<1||type>4||(type==1&&shape>4)||(type==2&&shape>4)||
         (type==3&&shape>3&&shape!=5&&shape!=8&&shape!=16)||(type==4&&shape!=0&&shape!=1&&shape!=2&&shape!=4&&shape!=8&&shape!=16)){
         BridgeSetLastError(ERROR_INVALID_PARAMETER);return FALSE;}
+    if(TryHostControl(dc,rect,true,type,state))return TRUE;
     if(type==4&&(shape==1||shape==2)){BridgeSetLastError(ERROR_NOT_SUPPORTED);return FALSE;}
     RECT box=*rect;
     if(box.right<=box.left||box.bottom<=box.top)return TRUE;

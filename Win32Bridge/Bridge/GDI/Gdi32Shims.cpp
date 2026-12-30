@@ -146,6 +146,7 @@ namespace
         MiniGdi::GdiContext& gdi = manager->Gdi();
         switch (object)
         {
+        case MiniGdi::GdiContext::DcBrushIndex:
         case GuestAbi::BrushWhite:
             return gdi.CreateSolidBrush(MiniGdi::OpaqueWhite);
         case GuestAbi::BrushLtGray:
@@ -160,6 +161,7 @@ namespace
             return gdi.CreateNullBrush();
         case GuestAbi::PenWhite:
             return gdi.CreatePen(MiniGdi::OpaqueWhite);
+        case MiniGdi::GdiContext::DcPenIndex:
         case GuestAbi::PenBlack:
             return gdi.CreatePen(MiniGdi::OpaqueBlack);
         case GuestAbi::PenNull:
@@ -341,6 +343,56 @@ namespace
 }
 
 #include "Bridge/GDI/Gdi32CompatibilityShims.inl"
+
+#include "Bridge/HostControls.h"
+bool Win32Bridge::Bridge::TryHostControl(HDC dc, RECT* box, bool frame, UINT kind, UINT flags)
+{
+    struct PreserveError { DWORD saved = ::GetLastError(); ~PreserveError(){ ::SetLastError(saved); } } preserve;
+    const auto w = static_cast<long long>(box->right) - box->left;
+    const auto h = static_cast<long long>(box->bottom) - box->top;
+    if (w < 4 || h < 4 || w > 4096 || h > 4096 || w*h > 1048576) return false;
+    const auto state = DcState(dc);
+    if (state.graphicsMode == GM_ADVANCED || state.viewportExtent.cx != state.windowExtent.cx ||
+        state.viewportExtent.cy != state.windowExtent.cy) return false;
+    auto manager = CurrentGuestWindowManager();
+    if (!manager) return false;
+    const auto id = FromGuestDc(dc);
+    auto surface = manager->Gdi().GetSurface(id);
+    MiniGdi::Region clip;
+    if (!surface || !manager->Gdi().GetClipRegion(id, &clip)) return false;
+    static const HostControls::Api api;
+    static const bool reported = (RuntimeDiagnostics::Record(api.ready ?
+        L"HOST CONTROLS: offscreen USER32/GDI32 probe passed." :
+        L"HOST CONTROLS: using MiniGDI fallback."), true);
+    (void)reported;
+    if (!api.ready) return false;
+    const int width = static_cast<int>(w), height = static_cast<int>(h);
+    const POINT origin = LogicalToDevicePoint(state, box->left, box->top);
+    if (origin.x > LONG_MAX-width || origin.y > LONG_MAX-height) return false;
+    HostControls::Canvas canvas(api, width, height);
+    if (!canvas.pixels) return false;
+    for (int y=0; y<height; ++y) for (int x=0; x<width; ++x)
+    {
+        auto pixel = surface->PixelAt(origin.x+x, origin.y+y);
+        canvas.pixels[y*width+x] = 0x7f000000u | (pixel ? *pixel & 0xffffffu : 0);
+    }
+    RECT local{0,0,width,height};
+    const BOOL drawn = (frame ? api.frame : api.edge)(canvas.dc, &local, kind, flags);
+    if (!api.flush() || !drawn || local.left < 0 || local.top < 0 ||
+        local.right > width || local.bottom > height || local.left > local.right ||
+        local.top > local.bottom) return false;
+    for (int y=0; y<height; ++y) for (int x=0; x<width; ++x)
+    {
+        const int tx = origin.x+x, ty = origin.y+y;
+        if (!clip.Contains({tx,ty})) continue;
+        auto pixel = surface->PixelAt(tx,ty);
+        const DWORD color = canvas.pixels[y*width+x];
+        if (pixel && color != (0x7f000000u | (*pixel & 0xffffffu))) *pixel = color | 0xff000000u;
+    }
+    if (flags & (frame ? 0x2000u : BF_ADJUST))
+        *box = {box->left+local.left, box->top+local.top, box->left+local.right, box->top+local.bottom};
+    return true;
+}
 
 int Win32Bridge::Bridge::SaveGuestGdiState(HDC dc) { return BridgeSaveDC(dc); }
 bool Win32Bridge::Bridge::RestoreGuestGdiState(HDC dc, int saved) { return BridgeRestoreDC(dc, saved) != FALSE; }
@@ -671,9 +723,12 @@ namespace
             MiniGdi::BitmapFormat format{};
             auto* surface = gdi.GetBitmapSurface(handle);
             if (!surface || !gdi.GetBitmapFormat(handle, &format)) return 0;
-            const auto pitch = static_cast<LONG>(BitmapWordStride(surface->Width(), format.bitsPerPixel));
+            const auto pitch = static_cast<LONG>(surface->Indexed().Active() ? surface->Indexed().Pitch() :
+                BitmapWordStride(surface->Width(), format.bitsPerPixel));
+            void* dibBits = surface->Indexed().Active() ? static_cast<void*>(surface->Indexed().Bits()) :
+                static_cast<void*>(surface->Data());
             const GuestBitmapObject result{0, surface->Width(), surface->Height(), pitch, 1,
-                static_cast<WORD>(format.bitsPerPixel), format.dibHeight ? surface->Data() : nullptr};
+                static_cast<WORD>(format.bitsPerPixel), format.dibHeight ? dibBits : nullptr};
             if (!format.dibHeight || capacity < static_cast<int>(sizeof(GuestDibSection)) || !output)
                 return ReturnGdiObject(result, capacity, output);
             GuestDibSection section{};
@@ -859,6 +914,14 @@ namespace
     }
 }
 
+BOOL Win32Bridge::Bridge::QueryGuestIconTitleFont(void* output, bool ansi)
+{
+    if (!output) { BridgeSetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    const auto font = BridgeGetStockObject(GuestAbi::FontDefaultGui);
+    const int size = ansi ? sizeof(GuestLogFontA) : sizeof(GuestAbi::LogFontW);
+    return font && QueryGdiObject(font, size, output, ansi) == size;
+}
+
 int WINAPI Win32Bridge::Bridge::BridgeGetObjectW(HGDIOBJ object, int capacity, void* output)
 {
     return QueryGdiObject(object, capacity, output, false);
@@ -879,9 +942,16 @@ HGDIOBJ WINAPI Win32Bridge::Bridge::BridgeGetStockObject(int object)
         BridgeSetLastError(ERROR_SUCCESS);
         return reinterpret_cast<HGDIOBJ>(MiniGdi::DefaultPaletteHandle);
     }
-    const auto stock = object == DefaultBitmap
-        ? manager->Gdi().GetDefaultObject(MiniGdi::ObjectKind::Bitmap)
-        : CreateStockObject(manager, object);
+    auto& gdi = manager->Gdi();
+    auto stock = MiniGdi::InvalidObject;
+    if (object == DefaultBitmap)
+        stock = gdi.GetDefaultObject(MiniGdi::ObjectKind::Bitmap);
+    else if (object >= 0 && object <= MiniGdi::GdiContext::DcPenIndex)
+    {
+        stock = gdi.StockObject(object);
+        if (stock == MiniGdi::InvalidObject)
+            stock = gdi.CacheStockObject(object, CreateStockObject(manager, object));
+    }
     if (stock == MiniGdi::InvalidObject)
     {
         BridgeSetLastError(ERROR_NOT_SUPPORTED);
@@ -1215,6 +1285,20 @@ COLORREF WINAPI Win32Bridge::Bridge::BridgeGetPixel(HDC dc, int x, int y)
     return ColorRefFromColor(color);
 }
 
+namespace
+{
+    DWORD WINAPI BridgeGetLayout(HDC dc)
+    {
+        // MiniGDI currently paints all DCs left to right.
+        return HasValidDc(CurrentManagerOrFail(), dc, nullptr) ? 0u : 0xffffffffu;
+    }
+
+    COLORREF WINAPI BridgeSetPixel(HDC dc, int x, int y, COLORREF color)
+    {
+        return BridgeSetPixelV(dc, x, y, color) ? BridgeGetPixel(dc, x, y) : GuestAbi::ColorInvalid;
+    }
+}
+
 int WINAPI Win32Bridge::Bridge::BridgeGetDeviceCaps(HDC dc, int index)
 {
     GuestWindowManager* manager = CurrentManagerOrFail();
@@ -1463,6 +1547,28 @@ bool Win32Bridge::Bridge::InvokeX86GdiAdapter(LPCWSTR name, const DWORD* a, void
     return false;
 }
 
+namespace
+{
+    COLORREF DcPaintColor(HDC dc, bool pen, const COLORREF* replacement)
+    {
+        const auto manager = CurrentManagerOrFail();
+        MiniGdi::Color previous{};
+        const auto value = replacement ? ColorFromColorRef(*replacement) : MiniGdi::OpaqueBlack;
+        if (!manager || !manager->Gdi().DcObjectColor(FromGuestDc(dc), pen, &previous,
+            replacement ? &value : nullptr))
+        {
+            BridgeSetLastError(ERROR_INVALID_HANDLE);
+            return GuestAbi::ColorInvalid;
+        }
+        return ColorRefFromColor(previous);
+    }
+
+    COLORREF WINAPI BridgeGetDCPenColor(HDC dc) { return DcPaintColor(dc, true, nullptr); }
+    COLORREF WINAPI BridgeSetDCPenColor(HDC dc, COLORREF c) { return DcPaintColor(dc, true, &c); }
+    COLORREF WINAPI BridgeGetDCBrushColor(HDC dc) { return DcPaintColor(dc, false, nullptr); }
+    COLORREF WINAPI BridgeSetDCBrushColor(HDC dc, COLORREF c) { return DcPaintColor(dc, false, &c); }
+}
+
 ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& symbol)
 {
     ImportResolution resolution = CompatibilityCatalog::Resolve(symbol);
@@ -1471,7 +1577,11 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
         return resolution;
     }
 
-    if (_wcsicmp(symbol.name.c_str(), L"createsolidbrush") == 0)
+    if (_wcsicmp(symbol.name.c_str(), L"getdcbrushcolor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetDCBrushColor);
+    else if (_wcsicmp(symbol.name.c_str(), L"setdcbrushcolor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetDCBrushColor);
+    else if (_wcsicmp(symbol.name.c_str(), L"getdcpencolor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetDCPenColor);
+    else if (_wcsicmp(symbol.name.c_str(), L"setdcpencolor") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetDCPenColor);
+    else if (_wcsicmp(symbol.name.c_str(), L"createsolidbrush") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateSolidBrush);
     else if (_wcsicmp(symbol.name.c_str(), L"createpen") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreatePen);
@@ -1506,6 +1616,10 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeLineTo);
     else if (_wcsicmp(symbol.name.c_str(), L"setpixelv") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetPixelV);
+    else if (_wcsicmp(symbol.name.c_str(), L"setpixel") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetPixel);
+    else if (_wcsicmp(symbol.name.c_str(), L"getlayout") == 0)
+        resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetLayout);
     else if (_wcsicmp(symbol.name.c_str(), L"getpixel") == 0)
         resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetPixel);
     else if (_wcsicmp(symbol.name.c_str(), L"getdevicecaps") == 0)
@@ -1675,7 +1789,8 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
     if (_wcsicmp(symbol.name.c_str(), L"exttextoutw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeExtTextOutW);
     else if (_wcsicmp(symbol.name.c_str(), L"exttextouta") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeExtTextOutA);
     else if (_wcsicmp(symbol.name.c_str(), L"gettextextentpointw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetTextExtentPointW);
-    else if (_wcsicmp(symbol.name.c_str(), L"gettextextentpoint32a") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetTextExtentPoint32A);
+    else if (_wcsicmp(symbol.name.c_str(), L"gettextextentpoint32a") == 0 ||
+        _wcsicmp(symbol.name.c_str(), L"gettextextentpointa") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetTextExtentPoint32A);
     else if (_wcsicmp(symbol.name.c_str(), L"gettextextentexpointw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetTextExtentExPointW);
     else if (_wcsicmp(symbol.name.c_str(), L"gettextextentexpointa") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetTextExtentExPointA);
     else if (_wcsicmp(symbol.name.c_str(), L"stretchblt") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeStretchBlt);
@@ -1688,6 +1803,8 @@ ImportResolution Win32Bridge::Bridge::ResolveGdi32Import(const ImportedSymbol& s
     else if (_wcsicmp(symbol.name.c_str(), L"transparentblt") == 0 ||
         _wcsicmp(symbol.name.c_str(), L"gditransparentblt") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeTransparentBlt);
     else if (_wcsicmp(symbol.name.c_str(), L"enumfontfamiliesexw") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeEnumFontFamiliesExW);
+    else if (_wcsicmp(symbol.name.c_str(), L"getdibcolortable") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetDIBColorTable);
+    else if (_wcsicmp(symbol.name.c_str(), L"setdibcolortable") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeSetDIBColorTable);
     else if (_wcsicmp(symbol.name.c_str(), L"createdibsection") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateDIBSection);
     else if (_wcsicmp(symbol.name.c_str(), L"gdiflush") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGdiFlush);
     else if (_wcsicmp(symbol.name.c_str(), L"createdibitmap") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCreateDIBitmap);

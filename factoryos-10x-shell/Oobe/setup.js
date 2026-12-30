@@ -55,7 +55,17 @@
         }
     };
     var accountName = '', password = '', saving = false;
+    function revealLanguage(row) {
+        if (i !== 0 || !row || row.getAttribute('role') !== 'option') return;
+        var scroll = view.querySelector('.scroll-view');
+        if (!scroll || !scroll.contains(row)) return;
+        var bounds = scroll.getBoundingClientRect(), rect = row.getBoundingClientRect();
+        if (rect.top < bounds.top + 3) scroll.scrollTop -= bounds.top + 3 - rect.top;
+        else if (rect.bottom > bounds.bottom - 3) scroll.scrollTop += rect.bottom - bounds.bottom + 3;
+    }
+    view.addEventListener('focusin', function (event) { revealLanguage(event.target); });
     function show(keepGraphic) {
+        view.classList.toggle('language-page', i === 0);
         var page = pages[i], items = (page[3] || []).map(function (name) { return { value: name, displayName: i === 0 ? languages[name] : t(name) }; });
         vm.accountError(t(''));
         vm.accountType(page[4] === 'Name' ? 'text' : 'password');
@@ -92,7 +102,10 @@
         } catch (err) { animation = null; }
         setTimeout(function () {
             var el = input || document.getElementById('connections') || document.querySelector('.list-item.selected') || document.getElementById('next');
-            if (el) el.focus();
+            if (el) {
+                el.focus();
+                revealLanguage(el);
+            }
         }, 30);
     }
     function navigate(target) {
@@ -215,6 +228,27 @@
         if (busy || saving) { event.preventDefault(); return; }
         document.documentElement.setAttribute('focus-visible', 'true');
         var code = event.keyCode;
+        if (i === 0 && vm.items().length && [38,40,203,204,211,212,33,34,36,35].indexOf(code) >= 0) {
+            var rows = view.querySelectorAll('.list-item[role="option"]');
+            if (!rows.length) return;
+            var up = code === 38 || code === 203 || code === 211 || code === 33;
+            var step = 1;
+            if (code === 33 || code === 34)
+                step = Math.max(1, Math.floor(view.querySelector('.scroll-view').clientHeight / (rows[0].offsetHeight + 3)));
+            var pos = vm.items().indexOf(selected());
+            if (code === 36) pos = 0;
+            else if (code === 35) pos = rows.length - 1;
+            else if (event.target.id !== 'next') pos += up ? -step : step;
+            else if (!up) pos = rows.length;
+            var target = pos >= rows.length && !up && step === 1 && code !== 35
+                ? document.getElementById('next') : rows[Math.max(0, Math.min(pos, rows.length - 1))];
+            event.preventDefault();
+            if (target) {
+                target.focus();
+                revealLanguage(target);
+            }
+            return;
+        }
         if (event.target.id === 'accountInput' && code === 195) return;
         if (code === 27 || code === 196 || code === 195 || (code === 13 && event.target.tagName !== 'BUTTON')) {
             // Synthetic clicks don't enter the browser's :active state.

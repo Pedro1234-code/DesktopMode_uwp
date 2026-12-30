@@ -121,6 +121,17 @@ namespace
 
     BOOL WINAPI BridgeIsThemeActive() { return CurrentGuestUsesVisualStyles() ? TRUE : FALSE; }
     BOOL WINAPI BridgeIsAppThemed() { return BridgeIsThemeActive(); }
+    BOOL WINAPI BridgeIsThemePartDefined(HANDLE theme, int part, int state)
+    {
+        // The current renderer has the generic, opaque background only.
+        // A control should use its own fallback for part-specific artwork.
+        return ValidGuestTheme(theme) && part == 0 && state == 0;
+    }
+    BOOL WINAPI BridgeIsThemeBackgroundPartiallyTransparent(HANDLE theme, int, int)
+    {
+        if (!ValidGuestTheme(theme)) BridgeSetLastError(ERROR_INVALID_HANDLE);
+        return FALSE;
+    }
     HRESULT WINAPI BridgeSetWindowTheme(HWND window, LPCWSTR subApp, LPCWSTR subIds)
     {
         const auto manager = CurrentGuestWindowManager();
@@ -896,6 +907,8 @@ namespace
             return FALSE;
         }
 
+        if (auto* loader = CurrentGuestModuleLoader())
+            loader->RetainProcedureProvider(reinterpret_cast<ULONG_PTR>(procedure), L"SetWindowSubclass");
         RuntimeDiagnostics::Record(
             L"CONTROL SUBCLASS: " + std::wstring(updated ? L"updated" : L"registered") +
             L" handle " + std::to_wstring(reinterpret_cast<ULONG_PTR>(window)) +
@@ -1118,6 +1131,22 @@ namespace
             }
         }
         return result;
+    }
+}
+
+void Win32Bridge::Bridge::ForgetFailedProviderSubclasses(ULONG_PTR base, size_t size)
+{
+    SubclassRegistryLock guard;
+    for (auto* state = g_subclasses; state; state = state->next)
+    {
+        const auto original = reinterpret_cast<ULONG_PTR>(state->original);
+        if (original >= base && original - base < size) state->original = nullptr;
+        for (auto* entry = state->first; entry; entry = entry->next)
+        {
+            const auto address = reinterpret_cast<ULONG_PTR>(entry->procedure);
+            if (address >= base && address - base < size) entry->removed = true;
+        }
+        PurgeRemovedSubclassEntriesUnlocked(state);
     }
 }
 
@@ -2048,6 +2077,8 @@ Win32Bridge::Bridge::ImportResolution Win32Bridge::Bridge::ResolveCommonControls
         if (_wcsicmp(symbol.name.c_str(), L"openthemedata") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeOpenThemeData);
         else if (_wcsicmp(symbol.name.c_str(), L"openthemedataex") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeOpenThemeDataEx);
         else if (_wcsicmp(symbol.name.c_str(), L"closethemedata") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeCloseThemeData);
+        else if (_wcsicmp(symbol.name.c_str(), L"isthemepartdefined") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsThemePartDefined);
+        else if (_wcsicmp(symbol.name.c_str(), L"isthemebackgroundpartiallytransparent") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsThemeBackgroundPartiallyTransparent);
         else if (_wcsicmp(symbol.name.c_str(), L"getwindowtheme") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeGetWindowTheme);
         else if (_wcsicmp(symbol.name.c_str(), L"isthemeactive") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsThemeActive);
         else if (_wcsicmp(symbol.name.c_str(), L"isappthemed") == 0) resolution.targetAddress = reinterpret_cast<ULONGLONG>(&BridgeIsAppThemed);

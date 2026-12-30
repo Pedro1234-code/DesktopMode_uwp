@@ -10,6 +10,7 @@
 #include <memory>
 #include <unordered_map>
 #include <vector>
+#include "IndexedDib.h"
 
 namespace Win32Bridge
 {
@@ -128,6 +129,9 @@ namespace MiniGdi
         std::size_t PixelCount() const { return m_pixels.size(); }
         std::vector<Color>& Pixels() { return m_pixels; }
         const std::vector<Color>& Pixels() const { return m_pixels; }
+        IndexedDib& Indexed() { return m_indexed; }
+        const IndexedDib& Indexed() const { return m_indexed; }
+        void SynchronizeDib() { if (m_indexed.Active()) m_indexed.Synchronize(Data()); }
 
         // Returns nullptr rather than allowing an out-of-range access.
         Color* PixelAt(int x, int y);
@@ -138,6 +142,7 @@ namespace MiniGdi
         int m_height = 0;
         bool m_bottomUp = false;
         std::vector<Color> m_pixels;
+        IndexedDib m_indexed;
     };
 
     // All primitives use half-open RECTs and apply the optional clip after
@@ -408,11 +413,18 @@ namespace MiniGdi
             const BitmapFormat& format = {});
         bool GetBitmapSize(BitmapHandle bitmap, Size* size) const;
         bool GetBitmapFormat(BitmapHandle bitmap, BitmapFormat* format) const;
+        void FlushIndexedDibs();
         bool SetBitmapDimensions(BitmapHandle bitmap, Size dimensions, Size* previous);
         Surface* GetBitmapSurface(BitmapHandle bitmap);
         const Surface* GetBitmapSurface(BitmapHandle bitmap) const;
         bool DeleteObject(ObjectHandle object);
         bool IsStockObject(ObjectHandle object) const;
+        // Stock objects belong to the session. DC_PEN and DC_BRUSH have a
+        // shared identity, but their effective colors belong to each DC.
+        enum : unsigned { DcBrushIndex = 18, DcPenIndex = 19, SystemBrushBase = 32 };
+        ObjectHandle StockObject(unsigned index) const;
+        ObjectHandle CacheStockObject(unsigned index, ObjectHandle handle);
+        bool DcObjectColor(DcHandle dc, bool pen, Color* result, const Color* replacement);
         bool ObjectType(ObjectHandle object, ObjectKind* kind) const;
         // Returns an owned HFONT's retained LOGFONT-like attributes.  The
         // implicit default is intentionally queried through GetSelectedFont;
@@ -456,6 +468,7 @@ namespace MiniGdi
         };
         bool GetApplicationClip(DcHandle dc, ClipSelection* clip) const;
         bool SetPaintClip(DcHandle dc, ClipSelection clip, ClipSelection* previous = nullptr);
+        bool SetWindowClip(DcHandle dc, ClipSelection clip);
 
         bool MoveTo(DcHandle dc, Point point, Point* previous = nullptr);
         bool GetCurrentPosition(DcHandle dc, Point* point) const;
@@ -532,6 +545,7 @@ namespace MiniGdi
             Region clip;
             ClipSelection applicationClip;
             ClipSelection paintClip;
+            ClipSelection windowClip;
             Point current;
             Point brushOrigin;
             ObjectHandle pen = InvalidObject;
@@ -541,6 +555,8 @@ namespace MiniGdi
             bool isMemoryDc = false;
             Color textColor = OpaqueBlack;
             Color backgroundColor = OpaqueWhite;
+            Pen dcPen;
+            Brush dcBrush;
             BackgroundMode backgroundMode = BackgroundMode::Opaque;
             std::shared_ptr<Palette> palette;
         };
@@ -548,8 +564,8 @@ namespace MiniGdi
         DeviceContext* FindDc(DcHandle dc);
         const DeviceContext* FindDc(DcHandle dc) const;
         static void RefreshClip(DeviceContext& context);
-        const Pen& ResolvePen(ObjectHandle object) const;
-        const Brush& ResolveBrush(ObjectHandle object) const;
+        const Pen& ResolvePen(const DeviceContext& dc) const;
+        const Brush& ResolveBrush(const DeviceContext& dc) const;
         const Font& ResolveFont(ObjectHandle object) const;
         Surface* ResolveBitmap(BitmapHandle bitmap);
         const Surface* ResolveBitmap(BitmapHandle bitmap) const;
@@ -565,6 +581,7 @@ namespace MiniGdi
         std::unordered_map<DcHandle, DeviceContext> m_dcs;
         std::unordered_map<DcHandle, std::vector<DeviceContext>> m_savedDcs;
         ObjectHandle m_defaultObjects[4]{};
+        ObjectHandle m_stockObjects[SystemBrushBase + 31]{};
         // Low integer HBRUSH values are reserved by WNDCLASS for the
         // (COLOR_* + 1) shorthand. Keep bridge-owned GDI tokens outside that
         // range so a class background can unambiguously be either a system

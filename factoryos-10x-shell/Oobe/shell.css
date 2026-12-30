@@ -44,3 +44,21 @@ oobe-footer{display:flex;justify-content:flex-end;gap:12px;padding:12px 2px 3px}
 html[dir=rtl] #connections, html[dir=rtl] .controls { text-align:right; }
 html[dir=rtl] .connected-network>span { margin-right:0; margin-left:16px; }
 #loopback canvas { direction:ltr; }
+
+/* EdgeHTML needs a definite height through the custom list component.
+   Keep only the options scrollable, leaving the heading and Next in place. */
+#_view.language-page{min-width:0;-ms-text-size-adjust:100%}
+#_view.language-page .container-content{flex:1 1 0px;overflow:hidden;padding:0 4px}
+#_view.language-page oobe-header,#_view.language-page oobe-footer{flex:0 0 auto}
+#_view.language-page .body-sub-header:empty{display:none}
+#_view.language-page .content-box{position:relative;flex:1 1 0px;min-height:0;margin:0}
+#_view.language-page oobe-listview{position:absolute;top:0;bottom:0;left:0;right:0}
+#_view.language-page .scroll-view{min-width:0;height:100%;overflow-x:hidden;overflow-y:auto;-ms-overflow-style:scrollbar;touch-action:pan-y}
+#_view.language-page .list-item{align-items:center;min-height:44px;margin:3px;padding:10px 16px;font-size:16px;line-height:22px}
+#_view.language-page .listItemHeader{padding:0;min-width:0;overflow-wrap:break-word}
+@media(max-height:600px){
+    #_view.language-page{padding:2%}
+    #_view.language-page .body-header h1{font-size:21px;line-height:25px;margin-bottom:8px}
+    #_view.language-page .list-item{min-height:38px;padding:7px 12px}
+    #_view.language-page oobe-footer{padding-top:6px}
+}

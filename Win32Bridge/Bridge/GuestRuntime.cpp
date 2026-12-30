@@ -36,6 +36,52 @@ Win32Bridge::Bridge::I386::Gui*& Win32Bridge::Bridge::I386::CurrentGui()
 
 namespace
 {
+    // Observe modules already present in this process without loading guest dependencies.
+    void RecordHostLibraries()
+    {
+        struct LastErrorScope
+        {
+            DWORD value = ::GetLastError();
+            ~LastErrorScope() { ::SetLastError(value); }
+        } preserveError;
+        if (!RuntimeDiagnostics::Enabled()) return;
+        struct Probe
+        {
+            LPCWSTR module;
+            const char* exports[3];
+        };
+        static constexpr Probe probes[] = {
+            {L"ucrtbase.dll", {"memcpy", "wcslen", "sqrt"}},
+            {L"ucrtbase_app.dll", {"memcpy", "wcslen", "sqrt"}},
+            {L"vcruntime140_app.dll", {"__CxxFrameHandler3", "__CxxFrameHandler4"}},
+            {L"bcrypt.dll", {"BCryptGenRandom", "BCryptOpenAlgorithmProvider"}},
+            {L"xmllite.dll", {"CreateXmlReader", "CreateXmlWriter"}},
+            {L"shlwapi.dll", {"PathCombineW", "StrCmpIW"}},
+            {L"comctl32.dll", {"InitCommonControlsEx", "ImageList_Create"}},
+            {L"user32.dll", {"CreateWindowExW", "GetSystemMetrics"}},
+            {L"gdi32.dll", {"CreateCompatibleDC", "GetTextMetricsW"}},
+            {L"windowscodecs.dll", {"WICCreateImagingFactory_Proxy"}},
+            {L"dwrite.dll", {"DWriteCreateFactory"}},
+            {L"d2d1.dll", {"D2D1CreateFactory"}},
+            {L"dxgi.dll", {"CreateDXGIFactory2"}},
+            {L"d3d11.dll", {"D3D11CreateDevice"}},
+            {L"d3d12.dll", {"D3D12CreateDevice"}}
+        };
+        for (const auto& probe : probes)
+        {
+            std::wstring line = std::wstring(L"HOST INVENTORY: ") + probe.module;
+            HMODULE module = ::GetModuleHandleW(probe.module);
+            if (!module) line += L" not observed";
+            else for (const auto* name : probe.exports)
+            {
+                if (!name) break;
+                line += ::GetProcAddress(module, name) ? L" +" : L" -";
+                while (*name) line += static_cast<wchar_t>(*name++);
+            }
+            RuntimeDiagnostics::Record(line);
+        }
+    }
+
     constexpr DWORD GuestStartupUsesSize = 0x00000002u;
     constexpr DWORD GuestStartupUsesPosition = 0x00000004u;
     constexpr DWORD GuestStartupWindowFlags =
@@ -602,6 +648,7 @@ bool GuestRuntime::Prepare(const BYTE* fileBytes, size_t fileSize, const ImportR
         RuntimeDiagnostics::Record(L"PREPARE FAILED: the main PE image is a DLL.");
         return false;
     }
+    if (m_metadata.machine == IMAGE_FILE_MACHINE_AMD64) RecordHostLibraries();
     if (!PeMapper::Materialize(fileBytes, fileSize, &m_mapped, error))
     {
         RuntimeDiagnostics::Record(L"PREPARE FAILED: PE materialization.");
@@ -730,7 +777,7 @@ bool GuestRuntime::Run(int* exitCode, std::wstring* error, const std::function<v
                 CrtStartupFile::Append | CrtStartupFile::Eof)) | type);
         }
         m_startupCrtData = EncodeCrtStartupFiles(inherited);
-        m_modules = std::make_shared<GuestModuleLoader>(m_storage, m_resolver, m_kernel, inherited);
+        m_modules = std::make_shared<GuestModuleLoader>(m_storage, m_resolver, m_kernel, inherited, &m_metadata);
     }
     catch (const std::bad_alloc&)
     { SetError(error, L"Not enough memory for guest CRT startup files."); return false; }

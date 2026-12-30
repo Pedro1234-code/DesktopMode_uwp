@@ -83,9 +83,18 @@ namespace factoryos_10x_shell.Controls
             var visible = modern ? Visibility.Visible : Visibility.Collapsed;
             ModernPane.Visibility = ModernTint.Visibility = ModernBackdrop.Visibility = ModernHeader.Visibility = SearchFrame.Visibility = visible;
             LegacyCaption.Visibility = LegacyPane.Visibility = DetailTitle.Visibility = modern ? Visibility.Collapsed : Visibility.Visible;
-            ModernBackIcon.Visibility = visible;
-            LegacyBackIcon.Visibility = modern ? Visibility.Collapsed : Visibility.Visible;
-            SettingsBackButton.Width = modern ? 48 : 45;
+            SettingsBackButton.Width = modern ? 40 : 45;
+            SettingsBackButton.Margin = modern ? new Thickness(4, 2, 4, 2) : new Thickness(0);
+            if (modern)
+            {
+                SettingsBackButton.Height = 36;
+                SettingsBackButton.Template = (ControlTemplate)Resources["ModernBackTemplate"];
+            }
+            else
+            {
+                SettingsBackButton.ClearValue(FrameworkElement.HeightProperty);
+                SettingsBackButton.ClearValue(Control.TemplateProperty);
+            }
             Windows.UI.Xaml.Automation.AutomationProperties.SetName(SettingsBackButton, "Back");
             CaptionRow.Height = new GridLength(modern ? 48 : 36);
             TitleText.FontWeight = modern ? Windows.UI.Text.FontWeights.Normal : Windows.UI.Text.FontWeights.SemiBold;

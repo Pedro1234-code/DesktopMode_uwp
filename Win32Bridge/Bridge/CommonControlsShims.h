@@ -30,6 +30,7 @@ namespace Bridge
     // this at the emulated process boundary so callbacks and HWND keys from a
     // previous PE cannot be observed by the next one.
     void ResetGuestCommonControlState();
+    void ForgetFailedProviderSubclasses(ULONG_PTR base, size_t size);
     void ForgetGuestWindowSubclasses(HWND window);
     bool GuestWindowThemeDisabled(HWND window);
     void ForgetGuestWindowTheme(HWND window);

@@ -148,6 +148,18 @@
     <ClInclude Include="RuntimeHost.h" />
     <ClInclude Include="RuntimeSession.h" />
     <ClInclude Include="Bridge\CompatibilityCatalog.h" />
+    <ClInclude Include="Bridge\HostXmlLite.h" />
+    <ClInclude Include="Bridge\HostControls.h" />
+    <ClInclude Include="Bridge\HostWindowProbe.h" />
+    <ClInclude Include="Bridge\HostGeometry.h" />
+    <ClInclude Include="Bridge\HostReadSection.h" />
+    <ClInclude Include="Bridge\HostWaitSignal.h" />
+    <ClInclude Include="Bridge\LibraryPolicy.h" />
+    <ClInclude Include="Bridge\LiberNTGraphics.h" />
+    <ClInclude Include="Bridge\LiberNTGraphics.inc" />
+    <ClInclude Include="Bridge\LiberNTProviders.h" />
+    <ClInclude Include="Bridge\LiberNTMmio.inc" />
+    <ClInclude Include="Bridge\GuestAtoms.h" />
     <ClInclude Include="Bridge\ApiSet.h" />
     <ClInclude Include="Bridge\Advapi32Shims.h" />
     <ClInclude Include="Bridge\CryptoShims.h" />
@@ -250,6 +262,7 @@
     <ClInclude Include="Bridge\ImportBinder.h" />
     <ClInclude Include="Bridge\MouseInput.h" />
     <ClInclude Include="Bridge\GDI\MiniGdi.h" />
+    <ClInclude Include="Bridge\GDI\IndexedDib.h" />
     <ClInclude Include="Bridge\PeImage.h" />
     <ClInclude Include="Bridge\X86\GuestX86.h" />
     <ClInclude Include="Bridge\X86\GuestX86Tls.h" />
@@ -276,6 +289,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Bridge\CompatibilityCatalog.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="Bridge\FilesArchive.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="Bridge\Advapi32Shims.cpp" />
@@ -352,6 +368,11 @@
     <ClInclude Include="Bridge\Kernel32Shims.h" />
     <ClInclude Include="Bridge\VirtualPath.h" />
     <ClCompile Include="RuntimeHost.cpp" />
+    <ClCompile Include="Bridge\HostWindowProbe.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <CompileAsWinRT>false</CompileAsWinRT>
+      <ExceptionHandling>Sync</ExceptionHandling>
+    </ClCompile>
     <ClCompile Include="RuntimeSession.cpp" />
     <ClCompile Include="Bridge\CRT\CrtFileIo.cpp" />
     <ClCompile Include="Bridge\CRT\CrtExceptions.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><ExceptionHandling>Sync</ExceptionHandling><AdditionalOptions>/d2FH4- %(AdditionalOptions)</AdditionalOptions></ClCompile>

@@ -735,6 +735,16 @@ LONG WINAPI BridgeGetBitmapBits(HBITMAP bitmap, LONG requested, void* output)
     MiniGdi::BitmapFormat format;
     if (!surface || !gdi.GetBitmapFormat(object, &format))
     { BridgeSetLastError(ERROR_INVALID_HANDLE); return 0; }
+    if (surface->Indexed().Active())
+    {
+        const auto size = surface->Indexed().Pitch() * surface->Height();
+        if (!output) return static_cast<LONG>(size);
+        if (requested <= 0) return 0;
+        const auto n = (std::min)(static_cast<size_t>(requested), size);
+        if (!CopyGuestGdiBytes(output, surface->Indexed().Bits(), n))
+        { BridgeSetLastError(ERROR_NOACCESS); return 0; }
+        return static_cast<LONG>(n);
+    }
     const size_t stride = BitmapWordStride(surface->Width(), format.bitsPerPixel);
     const size_t total = stride * surface->Height();
     if (total > static_cast<size_t>(LONG_MAX) || (output && requested < 0))
@@ -2060,6 +2070,13 @@ BOOL WINAPI BridgeGetTextExtentExPointW(HDC dc, LPCWSTR text, int count, int max
     LPINT fit, LPINT advances, LPSIZE size)
 {
     if (!BridgeGetTextExtentPoint32W(dc, text, count, size)) return FALSE;
+    // DrawText measures whole runs. When it needs neither per-character
+    // positions nor a partial fit, the first measurement is sufficient.
+    if (!advances && (!fit || maximum < 0 || size->cx <= maximum))
+    {
+        if (fit) *fit = count;
+        return TRUE;
+    }
     int fitted = 0;
     for (int index = 0; index < count; ++index)
     {
@@ -2995,6 +3012,30 @@ HBRUSH WINAPI BridgeCreateDIBPatternBrush(HGLOBAL memory, UINT usage)
     return brush;
 }
 
+UINT WINAPI BridgeGetDIBColorTable(HDC dc, UINT start, UINT count, RGBQUAD* output)
+{
+    const auto manager = CurrentManagerOrFail();
+    auto* surface = manager ? manager->Gdi().GetSurface(FromGuestDc(dc)) : nullptr;
+    if (!surface || !surface->Indexed().Active() || !output) return 0;
+    MiniGdi::Color values[256]{};
+    count = surface->Indexed().GetColors(start, values, count);
+    if (count && !CopyGuestGdiBytes(output, values, count * sizeof(RGBQUAD)))
+    { BridgeSetLastError(ERROR_NOACCESS); return 0; }
+    return count;
+}
+
+UINT WINAPI BridgeSetDIBColorTable(HDC dc, UINT start, UINT count, const RGBQUAD* input)
+{
+    const auto manager = CurrentManagerOrFail();
+    auto* surface = manager ? manager->Gdi().GetSurface(FromGuestDc(dc)) : nullptr;
+    if (!surface || !surface->Indexed().Active() || !input) return 0;
+    MiniGdi::Color values[256]{};
+    count = surface->Indexed().Available(start, count);
+    if (count && !CopyGuestGdiBytes(values, input, count * sizeof(RGBQUAD)))
+    { BridgeSetLastError(ERROR_NOACCESS); return 0; }
+    return surface->Indexed().SetColors(start, values, count, surface->Data());
+}
+
 HBITMAP WINAPI BridgeCreateDIBSection(HDC, const BITMAPINFO* information, UINT usage,
     void** bits, HANDLE section, DWORD offset)
 {
@@ -3005,7 +3046,9 @@ HBITMAP WINAPI BridgeCreateDIBSection(HDC, const BITMAPINFO* information, UINT u
         return nullptr;
     }
 
-    const BITMAPINFOHEADER& header = information->bmiHeader;
+    BITMAPINFOHEADER header{};
+    if (!CopyGuestGdiBytes(&header, information, sizeof(header)))
+    { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
     if (header.biSize < sizeof(BITMAPINFOHEADER) || header.biWidth <= 0 ||
         header.biHeight == 0 || header.biHeight == (std::numeric_limits<LONG>::min)() ||
         header.biPlanes != 1 || usage != DIB_RGB_COLORS)
@@ -3014,14 +3057,12 @@ HBITMAP WINAPI BridgeCreateDIBSection(HDC, const BITMAPINFO* information, UINT u
         return nullptr;
     }
 
-    // MiniGdi surfaces deliberately use the native 32-bit BI_RGB byte layout
-    // (BGRA in little-endian memory).  That lets a guest write through ppvBits
-    // and lets the renderer consume the same stable allocation without a
-    // shadow-buffer race.  Other formats require conversion on every guest
-    // write, which cannot be observed through a raw DIB pointer, so do not
-    // pretend they are compatible.
-    if (header.biBitCount != 32 ||
-        (header.biCompression != BI_RGB && header.biCompression != BI_BITFIELDS))
+    // Keep the zero-copy 32-bit path. Indexed sections have stable, packed
+    // storage synchronized with MiniGdi at the next use of the DC or bitmap.
+    const bool indexed = header.biCompression == BI_RGB &&
+        (header.biBitCount == 1 || header.biBitCount == 4 || header.biBitCount == 8);
+    if (!indexed && (header.biBitCount != 32 ||
+        (header.biCompression != BI_RGB && header.biCompression != BI_BITFIELDS)))
     {
         BridgeSetLastError(ERROR_NOT_SUPPORTED);
         return nullptr;
@@ -3050,8 +3091,22 @@ HBITMAP WINAPI BridgeCreateDIBSection(HDC, const BITMAPINFO* information, UINT u
     GuestWindowManager* manager = CurrentManagerOrFail();
     if (!manager) return nullptr;
     MiniGdi::BitmapFormat format;
+    format.bitsPerPixel = header.biBitCount;
     format.dibHeight = header.biHeight;
     format.dibCompression = header.biCompression;
+    MiniGdi::Color colors[256]{};
+    unsigned count = 0;
+    if (indexed)
+    {
+        const unsigned limit = 1u << header.biBitCount;
+        count = header.biClrUsed ? header.biClrUsed : limit;
+        if (count > limit || (header.biSize != sizeof(header) && header.biSize != 52 &&
+            header.biSize != 56 && header.biSize != 108 && header.biSize != 124))
+        { BridgeSetLastError(ERROR_INVALID_PARAMETER); return nullptr; }
+        if (!CopyGuestGdiBytes(colors, reinterpret_cast<const BYTE*>(information) + header.biSize,
+            count * sizeof(RGBQUAD)))
+        { BridgeSetLastError(ERROR_NOACCESS); return nullptr; }
+    }
     if (header.biCompression == BI_BITFIELDS)
     {
         const auto* masks = reinterpret_cast<const DWORD*>(reinterpret_cast<const BYTE*>(information) + sizeof(BITMAPINFOHEADER));
@@ -3069,15 +3124,21 @@ HBITMAP WINAPI BridgeCreateDIBSection(HDC, const BITMAPINFO* information, UINT u
         BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return nullptr;
     }
-    *bits = surface->Data();
+    if (indexed && !surface->Indexed().Create(width, height, header.biBitCount, colors, count, surface->Data()))
+    {
+        BridgeDeleteObject(bitmap);
+        BridgeSetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+    *bits = indexed ? static_cast<void*>(surface->Indexed().Bits()) : static_cast<void*>(surface->Data());
     BridgeSetLastError(ERROR_SUCCESS);
     return bitmap;
 }
 
 BOOL WINAPI BridgeGdiFlush()
 {
-    // MiniGDI writes DIB pixels before returning from each drawing call.
-    // The host's frame queue presents a separate snapshot of that storage.
+    const auto manager = CurrentManagerOrFail();
+    if (manager) manager->Gdi().FlushIndexedDibs();
     return TRUE;
 }
 
@@ -3249,7 +3310,13 @@ int WINAPI BridgeGetDIBits(HDC dc, HBITMAP bitmap, UINT start, UINT lines,
         else
         {
             const auto& defaults = *MiniGdi::DefaultPalette().entries;
-            if (depth == 1) palette[1] = {255, 255, 255, 0};
+            if (surface->Indexed().Active() && format.bitsPerPixel == depth)
+            {
+                MiniGdi::Color values[256]{};
+                surface->Indexed().GetColors(0, values, colors);
+                memcpy(palette, values, colors * sizeof(RGBQUAD));
+            }
+            else if (depth == 1) palette[1] = {255, 255, 255, 0};
             else if (depth == 4)
             {
                 constexpr unsigned ega[] = {0, 1, 2, 3, 4, 5, 6, 12, 7, 13, 14, 15, 16, 17, 18, 19};
@@ -3280,8 +3347,17 @@ int WINAPI BridgeGetDIBits(HDC dc, HBITMAP bitmap, UINT start, UINT lines,
         {
             std::fill(row.begin(), row.end(), BYTE{});
             const auto sourceY = header.biHeight < 0 ? firstY + y : height - 1 - start - y;
-            const auto* pixels = surface->PixelAt(0, static_cast<int>(sourceY));
-            for (int x = 0; x < width; ++x) WriteDibPixel(depth, masks, palette, colors, row.data(), x, pixels[x]);
+            if (surface->Indexed().Active() && format.bitsPerPixel == depth &&
+                usage == DIB_RGB_COLORS && header.biWidth == surface->Width())
+            {
+                const auto physicalY = format.dibHeight < 0 ? sourceY : surface->Height() - 1 - sourceY;
+                memcpy(row.data(), surface->Indexed().Bits() + physicalY * stride, stride);
+            }
+            else
+            {
+                const auto* pixels = surface->PixelAt(0, static_cast<int>(sourceY));
+                for (int x = 0; x < width; ++x) WriteDibPixel(depth, masks, palette, colors, row.data(), x, pixels[x]);
+            }
             if (!CopyGuestGdiBytes(static_cast<BYTE*>(bits) + y * stride, row.data(), stride))
             { BridgeSetLastError(ERROR_NOACCESS); return 0; }
         }

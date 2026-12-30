@@ -263,6 +263,27 @@ public:
         catch (const std::bad_alloc&) { *error = ERROR_NOT_ENOUGH_MEMORY; return false; }
         *error = ERROR_SUCCESS; return true;
     }
+    // The terminal supplies committed UTF-16 text, not physical key releases.
+    // Record and stream reads consume the same queue. Peeking never consumes.
+    bool ReadKeys(HANDLE value, wchar_t* text, DWORD count, DWORD* read, bool peek, DWORD* error)
+    {
+        *read = 0;
+        Endpoint endpoint;
+        if (!Lookup(value, &endpoint) || !endpoint.input) { *error = ERROR_INVALID_HANDLE; return false; }
+        std::lock_guard<std::mutex> guard(endpoint.session->lock);
+        if (readsCancelled.load()) { *error = ERROR_OPERATION_ABORTED; return false; }
+        auto& queue = endpoint.session->input;
+        if (!text) *read = static_cast<DWORD>((std::min)(queue.size(), size_t(MAXDWORD)));
+        else
+        {
+            if (!peek && queue.empty() && !endpoint.session->eof) { *error = ERROR_NO_DATA; return false; }
+            *read = static_cast<DWORD>((std::min)(queue.size(), size_t(count)));
+            for (DWORD i = 0; i < *read; ++i) text[i] = queue[i];
+            if (!peek) queue.erase(queue.begin(), queue.begin() + *read);
+        }
+        *error = ERROR_SUCCESS;
+        return true;
+    }
     bool Read(HANDLE value, wchar_t* text, DWORD count, DWORD* read, DWORD* error)
     {
         if (readsCancelled.load()) { *read=0; *error=ERROR_OPERATION_ABORTED; return false; }

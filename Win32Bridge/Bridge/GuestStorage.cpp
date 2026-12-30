@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Bridge\\GuestStorage.h"
 #include "Bridge/GuestIoCompletionPort.h"
+#include "Bridge/HostReadSection.h"
 #include "Bridge\\Kernel32Shims.h"
 #include "Bridge/RuntimeDiagnostics.h"
 
@@ -479,7 +480,7 @@ struct GuestStorageContext::FileRecord final
           desiredAccess(access), shareMode(sharing), deleteOnClose((flags & FILE_FLAG_DELETE_ON_CLOSE) != 0),
           overlapped((flags & FILE_FLAG_OVERLAPPED) != 0), authorizedLowerLayer(!allowMetadataWrite)
     {
-        OpenMetadataHandle(item, allowMetadataWrite);
+        OpenMetadataHandle(item, allowMetadataWrite, flags);
     }
 
     FileRecord(StorageFolder^ value, bool allowMetadataWrite, std::wstring path, DWORD access, DWORD sharing, DWORD flags)
@@ -494,14 +495,57 @@ struct GuestStorageContext::FileRecord final
         if (metadataHandle != INVALID_HANDLE_VALUE) ::CloseHandle(metadataHandle);
     }
 
-    void OpenMetadataHandle(IStorageItem^ item, bool allowWrite)
+    void OpenMetadataHandle(IStorageItem^ item, bool allowWrite, DWORD flags = 0)
     {
         try
         {
             // Start from a storage item already opened through the guest namespace.
             // Retain the handle so renames cannot retarget metadata operations.
-            const auto path = item->Path;
             metadataWritable = allowWrite && HasWriteAttributes(desiredAccess);
+            if (writable && EligibleHostWriter(allowWrite, directory, desiredAccess, flags))
+            {
+                // Borrow no path-based write authority. The StorageFile is the
+                // same upper-layer item used for the guest's open stream.
+                const bool readWrite = (desiredAccess & (GENERIC_READ | GENERIC_ALL)) != 0;
+                metadataHandle = OpenHostWriter(reinterpret_cast<IUnknown*>(item), readWrite);
+                if (metadataHandle != INVALID_HANDLE_VALUE)
+                {
+                    nativeWriter = true;
+                    nativeReader = readWrite;
+                    itemIdentity = true;
+                    allocationError = ERROR_SUCCESS;
+                    return;
+                }
+            }
+            const bool tryReader = allowWrite && !directory && !writable && !metadataWritable &&
+                !deleteOnClose && HasReadAccess(desiredAccess) && !(shareMode & FILE_SHARE_WRITE);
+            if (tryReader)
+            {
+                metadataHandle = OpenHostReadHandle(reinterpret_cast<IUnknown*>(item));
+                if (metadataHandle != INVALID_HANDLE_VALUE)
+                {
+                    nativeReader = true;
+                    return;
+                }
+                // Compare the path against the StorageFile itself. Checking
+                // two fresh opens of a replaced path would validate the wrong file.
+                metadataHandle = OpenHostReadHandle(reinterpret_cast<IUnknown*>(item), true);
+                if (metadataHandle != INVALID_HANDLE_VALUE)
+                {
+                    itemIdentity = true;
+                    const auto itemPath = item->Path;
+                    if (!itemPath || !itemPath->Length()) return;
+                    const HANDLE reader = OpenVerifiedHostReader(metadataHandle, itemPath->Data());
+                    if (reader != INVALID_HANDLE_VALUE)
+                    {
+                        ::CloseHandle(metadataHandle);
+                        metadataHandle = reader;
+                        nativeReader = true;
+                    }
+                    return;
+                }
+            }
+            const auto path = item->Path;
             if (!path || path->Length() == 0) return;
             const DWORD access = FILE_READ_ATTRIBUTES | (metadataWritable ? FILE_WRITE_ATTRIBUTES : 0);
             CREATEFILE2_EXTENDED_PARAMETERS parameters{};
@@ -538,6 +582,10 @@ struct GuestStorageContext::FileRecord final
     DWORD metadataError = ERROR_NOT_SUPPORTED;
     DWORD allocationError = ERROR_NOT_SUPPORTED;
     bool metadataWritable = false;
+    bool nativeReader = false;
+    bool nativeWriter = false;
+    bool hostWritten = false;
+    bool itemIdentity = false;
     bool readable;
     bool writable;
     std::wstring canonicalPath; // Protected by the shared handle table lock.
@@ -2133,9 +2181,11 @@ GuestStorageContext::DiskFile GuestStorageContext::CaptureDiskFile(HANDLE file) 
 }
 
 DWORD GuestStorageContext::CaptureMappedFile(HANDLE file, bool writable, bool executable,
-    MappedFile& backing, ULONGLONG& size) const
+    MappedFile& backing, ULONGLONG& size, ULONGLONG requestedSize, DWORD protection,
+    HANDLE* nativeSection) const
 {
     backing = {};
+    if (nativeSection) *nativeSection = nullptr;
     size = 0;
     const auto record = LookupFile(file);
     if (!record) return ERROR_INVALID_HANDLE;
@@ -2145,13 +2195,46 @@ DWORD GuestStorageContext::CaptureMappedFile(HANDLE file, bool writable, bool ex
         const auto stream = record->stream.Get();
         if (record->closed || !stream) return ERROR_INVALID_HANDLE;
         const DWORD access = record->desiredAccess;
-        if (!HasReadAccess(access) || (writable && !(access & (FILE_WRITE_DATA | GENERIC_WRITE))) ||
-            (executable && !(access & (FILE_EXECUTE | GENERIC_EXECUTE)))) return ERROR_ACCESS_DENIED;
-        // The clone holds the backing file open with an independent cursor.
-        // A later rename, close or reuse of the guest path cannot redirect it.
-        const auto clone = stream->CloneStream();
-        size = clone->Size;
-        backing.m_state = std::make_shared<MappedFileState>(clone, record->ranges, writable);
+        if (!HasReadAccess(access) || (writable && !(access & (FILE_WRITE_DATA | GENERIC_WRITE | GENERIC_ALL))) ||
+            (executable && !(access & (FILE_EXECUTE | GENERIC_EXECUTE | GENERIC_ALL)))) return ERROR_ACCESS_DENIED;
+        size = stream->Size;
+        if (nativeSection && !executable && !record->authorizedLowerLayer && !record->deleteOnClose &&
+            size && requestedSize <= size)
+        {
+            const auto extent = requestedSize ? requestedSize : size;
+            const bool readOnlyFile = !record->writable && !writable && !(record->shareMode & FILE_SHARE_WRITE);
+            if (record->nativeReader && (record->nativeWriter || readOnlyFile))
+            {
+                *nativeSection = MapHostFileHandle(record->metadataHandle, extent, protection,
+                    writable && record->nativeWriter);
+                RuntimeDiagnostics::Record(!*nativeSection ?
+                    L"FILE MAPPING: retained handle could not map, using stream." : record->nativeWriter ?
+                    L"FILE MAPPING: retained read/write handle." : L"FILE MAPPING: retained read handle.");
+            }
+            else if (readOnlyFile && record->itemIdentity)
+            {
+                try
+                {
+                    const auto item = record->file.Get();
+                    const auto path = item ? item->Path : nullptr;
+                    if (path)
+                    {
+                        const HANDLE reader = OpenVerifiedHostReader(record->metadataHandle, path->Data());
+                        if (reader != INVALID_HANDLE_VALUE)
+                        {
+                            *nativeSection = MapHostReadHandle(reader, extent, protection);
+                            ::CloseHandle(reader);
+                        }
+                    }
+                }
+                catch (Exception^) { /* Brokered file: keep using the open stream. */ }
+            }
+            // A host section references the original file itself. Leave backing
+            // empty so FlushViewOfFile never uses the snapshot write-back path.
+            if (*nativeSection) return ERROR_SUCCESS;
+        }
+        // Snapshot fallback retains its own cursor and identity across close/rename.
+        backing.m_state = std::make_shared<MappedFileState>(stream->CloneStream(), record->ranges, writable);
         return ERROR_SUCCESS;
     }
     catch (Exception^ exception) { return ErrorFromException(exception); }
@@ -2387,6 +2470,31 @@ bool GuestStorageContext::ReadFileAt(HANDLE guestHandle, void* buffer,
         if (!record->ranges->AllowsIo(this, record.get(), 0,
             positioned ? offset : previousPosition, bytesToRead, false))
         { SetWin32Error(win32Error, ERROR_LOCK_VIOLATION); return false; }
+        if (record->nativeReader)
+        {
+            // This private synchronous handle is serialized by record->lock.
+            // The WinRT cursor remains authoritative for seeks and duplicated guest handles.
+            LARGE_INTEGER position{};
+            position.QuadPart = static_cast<LONGLONG>(positioned ? offset : previousPosition);
+            DWORD received = 0;
+            if (position.QuadPart < 0)
+            { SetWin32Error(win32Error, ERROR_INVALID_PARAMETER); return false; }
+            if (::SetFilePointerEx(record->metadataHandle, position, nullptr, FILE_BEGIN) &&
+                ::ReadFile(record->metadataHandle, buffer, bytesToRead, &received, nullptr))
+            {
+                if (!positioned && received) stream->Seek(previousPosition + received);
+                if (bytesRead) *bytesRead = received;
+                SetWin32Error(win32Error, ERROR_SUCCESS);
+                return true;
+            }
+            const DWORD error = ::GetLastError();
+            if (!CanRetryHostTransfer(error, received))
+            { SetWin32Error(win32Error, error); return false; }
+            // The stream has not advanced. Only retry unsupported operations,
+            // never permission failures, partial transfers or real I/O errors.
+            record->nativeReader = false;
+            RuntimeDiagnostics::Record(L"FILE READ: unsupported synchronous handle, using stream.");
+        }
         if (positioned) stream->Seek(offset);
         auto requested = ref new Buffer(bytesToRead);
         IBuffer^ data = create_task(stream->ReadAsync(requested, bytesToRead, InputStreamOptions::None)).get();
@@ -2434,13 +2542,6 @@ bool GuestStorageContext::WriteFileAt(HANDLE guestHandle, const void* buffer,
     }
     try
     {
-        Array<byte>^ copy = nullptr;
-        if (bytesToWrite != 0)
-        {
-            copy = ref new Array<byte>(bytesToWrite);
-            memcpy(copy->Data, buffer, bytesToWrite);
-        }
-
         std::lock_guard<std::mutex> guard(record->lock);
         IRandomAccessStream^ stream = record->stream.Get();
         if (record->closed || !stream)
@@ -2467,33 +2568,47 @@ bool GuestStorageContext::WriteFileAt(HANDLE guestHandle, const void* buffer,
         const ULONGLONG position = append ? stream->Size : (positioned ? offset : previousPosition);
         if (!record->ranges->AllowsIo(this, record.get(), 0, position, bytesToWrite, true))
         { SetWin32Error(win32Error, ERROR_LOCK_VIOLATION); return false; }
-        if (position != previousPosition) stream->Seek(position);
-        // Bind the writer directly to the random-access stream.  This is the
-        // UWP storage contract equivalent of synchronous Win32 WriteFile and
-        // avoids relying on a detached in-memory IBuffer being accepted by
-        // every IRandomAccessStream implementation.  DetachStream is required
-        // because disposing a DataWriter would otherwise close the file handle
-        // after the first write.
-        auto writer = ref new DataWriter(stream);
-        writer->WriteBytes(copy);
-        const unsigned int written = create_task(writer->StoreAsync()).get();
-        writer->DetachStream();
-        delete writer;
-        if (positioned && !append) stream->Seek(previousPosition);
-        if (bytesWritten)
+        DWORD written = 0;
+        DWORD result = ERROR_SUCCESS;
+        if (record->nativeWriter)
         {
-            *bytesWritten = written;
+            result = WriteHostAt(record->metadataHandle, position, buffer, bytesToWrite, written);
+            if (CanRetryHostTransfer(result, written))
+            {
+                record->nativeWriter = false;
+                RuntimeDiagnostics::Record(L"FILE WRITE: synchronous handle unsupported, using stream.");
+            }
+            else if (written)
+            {
+                record->hostWritten = true;
+                if (bytesWritten) *bytesWritten = written;
+                if (!positioned) stream->Seek(position + written);
+                if (!m_reportedNativeWrite.exchange(true))
+                    RuntimeDiagnostics::Record(L"FILE WRITE: retained StorageFile handle.");
+            }
         }
-        if (written != bytesToWrite)
+        if (!record->nativeWriter)
         {
-            SetWin32Error(win32Error, ERROR_WRITE_FAULT);
-            return false;
+            // Use an independent output cursor. A failed positioned write
+            // must not displace the file pointer shared by duplicate handles.
+            auto copy = ref new Array<byte>(bytesToWrite);
+            memcpy(copy->Data, buffer, bytesToWrite);
+            const auto output = stream->GetOutputStreamAt(position);
+            auto writer = ref new DataWriter(output);
+            writer->WriteBytes(copy);
+            written = create_task(writer->StoreAsync()).get();
+            writer->DetachStream();
+            delete writer;
+            delete output;
+            if ((!positioned || append) && written) stream->Seek(position + written);
+            result = written == bytesToWrite ? ERROR_SUCCESS : ERROR_WRITE_FAULT;
         }
-        SetWin32Error(win32Error, ERROR_SUCCESS);
+        if (bytesWritten) *bytesWritten = written;
+        SetWin32Error(win32Error, result);
         rangeGuard.unlock();
-        NotifyGuestDirectoryChange(FilePathSnapshot(*m_sharedFiles, *record), FILE_ACTION_MODIFIED,
+        if (written) NotifyGuestDirectoryChange(FilePathSnapshot(*m_sharedFiles, *record), FILE_ACTION_MODIFIED,
             FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE);
-        return true;
+        return result == ERROR_SUCCESS;
     }
     catch (Exception^ exception)
     {
@@ -2908,6 +3023,12 @@ bool GuestStorageContext::FlushFile(HANDLE guestHandle, DWORD* win32Error)
         {
             SetWin32Error(win32Error, ERROR_INVALID_HANDLE);
             return false;
+        }
+        if (record->hostWritten && !::FlushFileBuffers(record->metadataHandle))
+        {
+            const DWORD failure = ::GetLastError();
+            if (!CanRetryHostTransfer(failure, 0))
+            { SetWin32Error(win32Error, failure); return false; }
         }
         if (!create_task(stream->FlushAsync()).get())
         {

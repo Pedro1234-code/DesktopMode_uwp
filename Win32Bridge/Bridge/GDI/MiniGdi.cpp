@@ -709,6 +709,7 @@ bool Surface::Resize(int width, int height, Color clearColor, bool bottomUp)
         m_height = height;
         m_bottomUp = bottomUp;
         m_pixels.clear();
+        m_indexed = {};
         return true;
     }
 
@@ -723,6 +724,7 @@ bool Surface::Resize(int width, int height, Color clearColor, bool bottomUp)
     {
         std::vector<Color> pixels(pixelWidth * pixelHeight, clearColor);
         m_pixels.swap(pixels);
+        m_indexed = {};
         m_width = width;
         m_height = height;
         m_bottomUp = bottomUp;
@@ -1190,6 +1192,7 @@ bool GdiContext::RestoreDc(DcHandle dc, int saved)
     // DC instead restores the selected bitmap along with the drawing state.
     restored.surface = context->isMemoryDc ? ResolveBitmap(restored.bitmap) : context->surface;
     restored.paintClip = std::move(context->paintClip);
+    restored.windowClip = std::move(context->windowClip);
     RefreshClip(restored);
     *context = std::move(restored);
     stack.resize(static_cast<size_t>(index));
@@ -1206,6 +1209,7 @@ void GdiContext::Reset()
     m_dcs.clear();
     m_objects.clear();
     for (auto& object : m_defaultObjects) object = InvalidObject;
+    for (auto& object : m_stockObjects) object = InvalidObject;
 }
 
 bool GdiContext::HasDc(DcHandle dc) const
@@ -1396,6 +1400,32 @@ const Surface* GdiContext::GetBitmapSurface(BitmapHandle bitmap) const
     return ResolveBitmap(bitmap);
 }
 
+ObjectHandle GdiContext::StockObject(unsigned index) const
+{
+    return index < sizeof(m_stockObjects) / sizeof(m_stockObjects[0])
+        ? m_stockObjects[index] : InvalidObject;
+}
+
+ObjectHandle GdiContext::CacheStockObject(unsigned index, ObjectHandle handle)
+{
+    const auto found = m_objects.find(handle);
+    if (index >= sizeof(m_stockObjects) / sizeof(m_stockObjects[0]) ||
+        found == m_objects.end()) return InvalidObject;
+    found->second.stock = true;
+    m_stockObjects[index] = handle;
+    return handle;
+}
+
+bool GdiContext::DcObjectColor(DcHandle dc, bool pen, Color* result, const Color* replacement)
+{
+    auto* context = FindDc(dc);
+    if (!context || !result) return false;
+    Color& color = pen ? context->dcPen.color : context->dcBrush.color;
+    *result = color;
+    if (replacement) color = *replacement;
+    return true;
+}
+
 bool GdiContext::IsStockObject(ObjectHandle object) const
 {
     const auto found = m_objects.find(object);
@@ -1492,7 +1522,7 @@ bool GdiContext::GetSelectedBrush(DcHandle dc, Brush* brush) const
     if (!brush) return false;
     const DeviceContext* selectedDc = FindDc(dc);
     if (!selectedDc) return false;
-    *brush = ResolveBrush(selectedDc->brush);
+    *brush = ResolveBrush(*selectedDc);
     return true;
 }
 
@@ -1501,7 +1531,7 @@ bool GdiContext::GetSelectedPen(DcHandle dc, Pen* pen) const
     if (!pen) return false;
     const DeviceContext* selectedDc = FindDc(dc);
     if (!selectedDc) return false;
-    *pen = ResolvePen(selectedDc->pen);
+    *pen = ResolvePen(*selectedDc);
     return true;
 }
 
@@ -1701,6 +1731,7 @@ bool GdiContext::GetClipRegion(DcHandle dc, Region* clip) const
 void GdiContext::RefreshClip(DeviceContext& context)
 {
     context.clip = context.surface ? RectRegion(context.surface->Bounds()) : Region{};
+    if (context.windowClip.selected) context.clip = IntersectRegion(context.clip, context.windowClip.region);
     if (context.paintClip.selected) context.clip = IntersectRegion(context.clip, context.paintClip.region);
     if (context.applicationClip.selected) context.clip = IntersectRegion(context.clip, context.applicationClip.region);
 }
@@ -1710,6 +1741,15 @@ bool GdiContext::GetApplicationClip(DcHandle dc, ClipSelection* clip) const
     const auto context = FindDc(dc);
     if (!context || !clip) return false;
     *clip = context->applicationClip;
+    return true;
+}
+
+bool GdiContext::SetWindowClip(DcHandle dc, ClipSelection clip)
+{
+    auto* context = FindDc(dc);
+    if (!context || context->isMemoryDc || !context->surface) return false;
+    context->windowClip = std::move(clip);
+    RefreshClip(*context);
     return true;
 }
 
@@ -1761,7 +1801,7 @@ bool GdiContext::LineTo(DcHandle dc, Point point)
 
     const Point start = context->current;
     context->current = point;
-    const Pen& pen = ResolvePen(context->pen);
+    const Pen& pen = ResolvePen(*context);
     if (pen.isNull)
     {
         return false;
@@ -1809,7 +1849,7 @@ bool GdiContext::GetBrushPaint(DcHandle dc, BrushPaint* paint) const
 {
     const auto* context = FindDc(dc);
     if (!context || !paint) return false;
-    *paint = {ResolveBrush(context->brush), context->brushOrigin, context->textColor,
+    *paint = {ResolveBrush(*context), context->brushOrigin, context->textColor,
         context->backgroundColor, context->backgroundMode,
         context->palette ? std::atomic_load(&context->palette->entries) : nullptr};
     return true;
@@ -1847,8 +1887,8 @@ bool GdiContext::Rectangle(DcHandle dc, const Rect& rect)
         return false;
     }
 
-    const Brush& brush = ResolveBrush(context->brush);
-    const Pen& pen = ResolvePen(context->pen);
+    const Brush& brush = ResolveBrush(*context);
+    const Pen& pen = ResolvePen(*context);
     const bool patterned = brush.pattern || brush.hatch >= 0;
     const Color fill = brush.isNull || patterned ? Transparent : brush.color;
     const Color stroke = pen.isNull ? Transparent : pen.color;
@@ -1869,7 +1909,7 @@ bool GdiContext::Ellipse(DcHandle dc, const Rect& rect)
     BrushPaint paint;
     GetBrushPaint(dc, &paint);
     const auto& brush = paint.brush;
-    const Pen& pen = ResolvePen(context->pen);
+    const Pen& pen = ResolvePen(*context);
     const Color fill = brush.isNull ? Transparent : brush.color;
     const Color stroke = pen.isNull ? Transparent : pen.color;
     bool drawn = false;
@@ -2251,18 +2291,23 @@ bool GdiContext::DrawTextW(DcHandle dc, const Rect& layoutRect,
 GdiContext::DeviceContext* GdiContext::FindDc(DcHandle dc)
 {
     const auto found = m_dcs.find(dc);
+    if (found != m_dcs.end() && found->second.isMemoryDc && found->second.surface)
+        found->second.surface->SynchronizeDib();
     return found == m_dcs.end() ? nullptr : &found->second;
 }
 
 const GdiContext::DeviceContext* GdiContext::FindDc(DcHandle dc) const
 {
     const auto found = m_dcs.find(dc);
+    if (found != m_dcs.end() && found->second.isMemoryDc && found->second.surface)
+        found->second.surface->SynchronizeDib();
     return found == m_dcs.end() ? nullptr : &found->second;
 }
 
-const Pen& GdiContext::ResolvePen(ObjectHandle object) const
+const Pen& GdiContext::ResolvePen(const DeviceContext& dc) const
 {
-    const auto found = m_objects.find(object);
+    if (dc.pen != InvalidObject && dc.pen == m_stockObjects[DcPenIndex]) return dc.dcPen;
+    const auto found = m_objects.find(dc.pen);
     if (found == m_objects.end() || found->second.kind != ObjectKind::Pen)
     {
         return m_defaultPen;
@@ -2271,9 +2316,10 @@ const Pen& GdiContext::ResolvePen(ObjectHandle object) const
     return found->second.pen;
 }
 
-const Brush& GdiContext::ResolveBrush(ObjectHandle object) const
+const Brush& GdiContext::ResolveBrush(const DeviceContext& dc) const
 {
-    const auto found = m_objects.find(object);
+    if (dc.brush != InvalidObject && dc.brush == m_stockObjects[DcBrushIndex]) return dc.dcBrush;
+    const auto found = m_objects.find(dc.brush);
     if (found == m_objects.end() || found->second.kind != ObjectKind::Brush)
     {
         return m_defaultBrush;
@@ -2293,6 +2339,12 @@ const Font& GdiContext::ResolveFont(ObjectHandle object) const
     return found->second.font;
 }
 
+void GdiContext::FlushIndexedDibs()
+{
+    for (auto& item : m_objects)
+        if (item.second.bitmap) item.second.bitmap->SynchronizeDib();
+}
+
 Surface* GdiContext::ResolveBitmap(BitmapHandle bitmap)
 {
     const auto found = m_objects.find(bitmap);
@@ -2302,6 +2354,7 @@ Surface* GdiContext::ResolveBitmap(BitmapHandle bitmap)
         return nullptr;
     }
 
+    found->second.bitmap->SynchronizeDib();
     return found->second.bitmap.get();
 }
 
@@ -2314,6 +2367,7 @@ const Surface* GdiContext::ResolveBitmap(BitmapHandle bitmap) const
         return nullptr;
     }
 
+    found->second.bitmap->SynchronizeDib();
     return found->second.bitmap.get();
 }
 

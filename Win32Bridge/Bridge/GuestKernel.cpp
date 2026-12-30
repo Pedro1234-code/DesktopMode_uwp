@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Bridge\\GuestKernel.h"
 #include "Bridge/GuestIoCompletionPort.h"
+#include "Bridge/RuntimeDiagnostics.h"
 #include "Bridge/GuestModule.h"
 #include "Bridge/GuestRegistry.h"
 #include "Bridge/GuestRuntime.h"
@@ -225,7 +226,9 @@ void GuestKernelContext::FileSignal::Begin() const
 {
     if (!m_object) return;
     std::lock_guard<std::mutex> lock(s_dispatcherLock);
+    if (m_object->closed) return;
     m_object->signaled = false;
+    m_object->manualWait.Clear();
 }
 
 void GuestKernelContext::FileSignal::Complete() const
@@ -234,6 +237,7 @@ void GuestKernelContext::FileSignal::Complete() const
     std::lock_guard<std::mutex> lock(s_dispatcherLock);
     if (m_object->closed || m_object->suppressFileSignal) return;
     m_object->signaled = true;
+    m_object->manualWait.Notify();
     s_dispatcherChanged.notify_all();
 }
 
@@ -241,8 +245,10 @@ void GuestKernelContext::FileSignal::SuppressCompletion() const
 {
     if (!m_object) return;
     std::lock_guard<std::mutex> lock(s_dispatcherLock);
+    if (m_object->closed) return;
     m_object->suppressFileSignal = true;
     m_object->signaled = false;
+    m_object->manualWait.Clear();
 }
 
 void GuestKernelContext::FileSignal::Retire() const
@@ -251,6 +257,7 @@ void GuestKernelContext::FileSignal::Retire() const
     std::lock_guard<std::mutex> lock(s_dispatcherLock);
     m_object->closed = true;
     m_object->signaled = false;
+    m_object->manualWait.Retire();
     s_dispatcherChanged.notify_all();
 }
 
@@ -260,6 +267,8 @@ void GuestKernelContext::IoEvent::Set(bool signaled) const
     std::lock_guard<std::mutex> lock(s_dispatcherLock);
     if (m_object->closed) return;
     m_object->signaled = signaled;
+    if (signaled) m_object->manualWait.Notify();
+    else m_object->manualWait.Clear();
     if (signaled) s_dispatcherChanged.notify_all();
 }
 
@@ -1013,6 +1022,7 @@ void GuestKernelContext::Completion::Finish(DWORD exitCode) const
         ::GetSystemTimeAsFileTime(&m_object->times.exit);
         m_object->exitCode = exitCode;
         m_object->signaled = true;
+        m_object->manualWait.Notify();
     }
     s_dispatcherChanged.notify_all();
 }
@@ -1524,12 +1534,14 @@ DWORD GuestKernelContext::SignalSynchronizationObjectLocked(const std::shared_pt
     case ObjectKind::Event:
         if (!(access & SynchronizationModifyAccess)) return ERROR_ACCESS_DENIED;
         object->signaled = true;
+        object->manualWait.Notify();
         break;
     case ObjectKind::Semaphore:
         if (!(access & SynchronizationModifyAccess)) return ERROR_ACCESS_DENIED;
         if (releaseCount > object->semaphoreMaximum - object->semaphoreCount) return ERROR_TOO_MANY_POSTS;
         if (previousCount) *previousCount = object->semaphoreCount;
         object->semaphoreCount += releaseCount;
+        object->manualWait.Notify();
         break;
     case ObjectKind::Mutex:
         if (object->owner != std::this_thread::get_id() || !object->recursion) return ERROR_NOT_OWNER;
@@ -1934,6 +1946,7 @@ bool GuestKernelContext::ResetEvent(HANDLE guestHandle, DWORD* win32Error)
         return false;
     }
     object->signaled = false;
+    object->manualWait.Clear();
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return true;
 }
@@ -2051,8 +2064,15 @@ DWORD GuestKernelContext::AcquireWaitObjects(const WaitObjects& objects, DWORD f
             abandoned = abandoned || object.abandoned;
             object.abandoned = false;
         }
-        else if (object.kind == ObjectKind::Semaphore) --object.semaphoreCount;
-        else if (!object.manualReset) object.signaled = false;
+        else if (object.kind == ObjectKind::Semaphore)
+        {
+            if (--object.semaphoreCount == 0) object.manualWait.Clear();
+        }
+        else if (!object.manualReset)
+        {
+            object.signaled = false;
+            object.manualWait.Clear();
+        }
     }
     SetWin32Error(win32Error, ERROR_SUCCESS);
     return (abandoned ? WAIT_ABANDONED_0 : WAIT_OBJECT_0) + (waitAll ? 0 : first);
@@ -2139,6 +2159,18 @@ DWORD GuestKernelContext::WaitForResolvedObjects(const WaitObjects& objects, DWO
     const bool cancellable = CurrentGuestKernelContext() == this;
     const auto caller = std::this_thread::get_id();
     const auto end = objects.begin() + count;
+    const bool group = waitAll && count > 1;
+    bool useHostWait = cancellable && HostWaitSet::Eligible(count,
+        hasPendingApc != nullptr, inputReady != nullptr) &&
+        std::all_of(objects.begin(), end, [](const auto& object)
+        {
+            return !object->nativeWait && (object->kind == ObjectKind::Event ||
+                object->kind == ObjectKind::Semaphore || (object->manualReset &&
+                (object->kind == ObjectKind::File || object->kind == ObjectKind::Thread ||
+                 object->kind == ObjectKind::Process)));
+        });
+    const bool consumable = useHostWait && std::any_of(objects.begin(), end,
+        [](const auto& object) { return !object->manualReset || object->kind == ObjectKind::Semaphore; });
     for (;;)
     {
         if (cancellable && IsStopping())
@@ -2197,6 +2229,42 @@ DWORD GuestKernelContext::WaitForResolvedObjects(const WaitObjects& objects, DWO
             if (!object.nativeWait || object.signaled || object.nativeWait->armed) continue;
             object.nativeWait->armed = true;
             ::SetThreadpoolWait(object.nativeWait->wait, object.nativeWait->handle, nullptr);
+        }
+        if (useHostWait)
+        {
+            HostWaitSet signals;
+            bool prepared = signals.Begin(m_shutdownSignal);
+            for (DWORD i = 0; prepared && i < count; ++i)
+                prepared = signals.Add(objects[i]->manualWait, i, group && IsWaitReady(*objects[i], caller));
+            if (prepared)
+            {
+                const unsigned category = group ? 4u : consumable ? 8u : count > 1 ? 2u : 1u;
+                const bool report = !(m_reportedHostWait & category);
+                m_reportedHostWait |= category;
+                lock.unlock();
+                const DWORD response = signals.Wait(deadline);
+                if (report || response == WAIT_FAILED)
+                    RuntimeDiagnostics::Record(response == WAIT_FAILED ?
+                        L"HOST WAIT: failed, guest dispatcher fallback." :
+                        group ? L"HOST WAIT: WAIT_ALL native wake, atomic dispatcher acquisition." :
+                        consumable ? L"HOST WAIT: native wake for auto-reset event or semaphore." :
+                        count > 1 ? L"HOST WAIT: native WAIT_ANY and shutdown signal." :
+                        L"HOST WAIT: native single wait and shutdown signal.");
+                lock.lock();
+                // The shared object remains alive even if its final guest handle closed.
+                if (response == WAIT_FAILED) useHostWait = false;
+                // Only a manual WAIT_ANY is complete at wakeup. Contenders for
+                // a token or a group must recheck and consume under the lock.
+                if (!group && !consumable && response > WAIT_OBJECT_0 && response <= WAIT_OBJECT_0 + count &&
+                    !IsStopping() && std::none_of(objects.begin(), end,
+                        [](const auto& record) { return record->closed; }))
+                {
+                    SetWin32Error(win32Error, ERROR_SUCCESS);
+                    return response - 1;
+                }
+                continue;
+            }
+            useHostWait = false;
         }
         if (infinite) s_dispatcherChanged.wait(lock);
         else s_dispatcherChanged.wait_until(lock, deadline);
@@ -2411,7 +2479,12 @@ void GuestKernelContext::RetireThreadpoolCallbackLocked(HANDLE handle, const Thr
 {
     if (!wait.closed || wait.pending || wait.active) return;
     const auto& completion = wait.completion.m_object;
-    if (completion && !completion->closed) completion->signaled = true;
+    if (completion && !completion->closed)
+    {
+        completion->signaled = true;
+        completion->manualWait.Notify();
+        s_dispatcherChanged.notify_all();
+    }
     m_threadpoolCallbacks.erase(handle);
 }
 
@@ -2713,6 +2786,7 @@ void GuestKernelContext::ReleaseHandle(const std::shared_ptr<ObjectRecord>& obje
             return;
         object->closed = true;
         object->signaled = false;
+        object->manualWait.Retire();
         object->owner = std::thread::id();
         object->recursion = 0;
         object->semaphoreCount = 0;
@@ -2924,6 +2998,7 @@ void GuestKernelContext::BeginShutdown(){
     { std::lock_guard<std::mutex> guard(m_stopLock); m_stopChanged.notify_all(); }
     m_console.CancelReads();
     std::lock_guard<std::mutex> guard(s_dispatcherLock);
+    m_shutdownSignal.Notify();
     s_dispatcherChanged.notify_all();
 }
 bool GuestKernelContext::WaitForStop(DWORD milliseconds){

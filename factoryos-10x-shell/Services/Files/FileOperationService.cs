@@ -36,21 +36,23 @@ namespace factoryos_10x_shell.Services.Files
             return operation;
         }
 
-        internal FileOperationModel StartExtraction(StorageFile archive, StorageFolder destination)
+        internal FileOperationModel StartExtraction(StorageFile archive, StorageFolder destination,
+            bool testOnly = false, StorageFolder parent = null, string initialPassword = null)
         {
-            var operation = Create(ShellText.Format("Extracting {0}", archive.Name),
-                ShellText.Format("To: {0}", destination.DisplayName));
-            AddAffectedPath(operation, destination.Path);
+            var operation = Create(ShellText.Format(testOnly ? "Testing {0}" : "Extracting {0}", archive.Name),
+                testOnly ? archive.Name : ShellText.Format("To: {0}", destination.DisplayName));
+            if (!testOnly) AddAffectedPath(operation, destination.Path);
+            if (parent != null) AddAffectedPath(operation, parent.Path);
             var progress = ArchiveProgressFor(operation);
             operation.Completion = RunAsync(operation, async () =>
             {
-                string password = null;
+                string password = initialPassword;
                 while (true)
                 {
                     operation.Cancellation.Token.ThrowIfCancellationRequested();
                     try
                     {
-                        await ArchiveService.ExtractAsync(archive, destination, password, progress, operation.Cancellation.Token);
+                        await ArchiveService.ExtractAsync(archive, destination, password, progress, operation.Cancellation.Token, testOnly);
                         return new FileOperationResult();
                     }
                     catch (ArchivePasswordRequiredException)
