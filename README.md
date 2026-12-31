@@ -2,12 +2,9 @@
 
 ## Windows 11 Desktop Mode for Xbox
 
-<img width="1920" height="1080" alt="Screenshot_2026-09-27_18-09-01" src="https://github.com/user-attachments/assets/1cd6935c-8be1-410c-be71-29c23170463f" />
-<img width="1920" height="1080" alt="Screenshot_2026-09-27_18-19-07" src="https://github.com/user-attachments/assets/b9172422-2a87-4996-8c90-6ee677472254" />
-<img width="1920" height="1080" alt="Screenshot_2026-09-27_18-23-12" src="https://github.com/user-attachments/assets/9ab6e6e5-0fb1-4546-b713-b01afc43c067" />
-<img width="1920" height="1080" alt="Screenshot_2026-09-28_14-36-06" src="https://github.com/user-attachments/assets/2bcda159-101b-45a7-85a5-43a11845b8aa" />
-
-
+| ![](https://github.com/user-attachments/assets/2a20c178-2eba-4e71-b647-26d305fb7d6e) | ![](https://github.com/user-attachments/assets/5e326821-d7de-4d15-aa37-ef2afa5257d3) |
+|---|---|
+| ![](https://github.com/user-attachments/assets/7f5abaee-21ad-42dc-812b-7e9529a50799) | ![](https://github.com/user-attachments/assets/8374f78e-3cc7-46d9-8bda-30294ae8a751) |
 DesktopMode is a UWP shell inspired by the Windows 10X design language and adapted for both Windows and Xbox. It recreates a lightweight desktop experience inside a single application, including a Start menu, taskbar, window management, Task View, built-in apps, and Web Apps.
 
 > DesktopMode does not replace the Xbox operating system. It runs as a UWP application and operates within platform limitations. Desktop Mode is not affiliated with Microsoft.
