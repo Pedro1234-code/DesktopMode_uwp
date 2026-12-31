@@ -6,7 +6,7 @@
 |---|---|
 | ![](https://github.com/user-attachments/assets/7f5abaee-21ad-42dc-812b-7e9529a50799) | ![](https://github.com/user-attachments/assets/8374f78e-3cc7-46d9-8bda-30294ae8a751) |
 
-DesktopMode is a UWP shell inspired by the Windows 10X design language and adapted for both Windows and Xbox. It recreates a lightweight desktop experience inside a single application, including a Start menu, taskbar, window management, Task View, built-in apps, and Web Apps.
+DesktopMode is a UWP shell that recreates Windows 10X and Windows 11 UI and adapted for both Windows and Xbox. It recreates a lightweight desktop experience inside a single application, including a Start menu, taskbar, window management, Task View, built-in apps, and Web Apps.
 
 > DesktopMode does not replace the Xbox operating system. It runs as a UWP application and operates within platform limitations. Desktop Mode is not affiliated with Microsoft.
 
